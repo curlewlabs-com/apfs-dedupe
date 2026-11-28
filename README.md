@@ -398,7 +398,7 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 
 ```sh
 sh test/test.sh                              # integration tests (macOS 15+, real clonefile, fclones)
-pip install -r requirements-dev.txt && mypy  # strict type check of lib/apply.py
+pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
 
 `requirements-dev.txt` pins mypy; use the same one, since another release can

@@ -21,7 +21,9 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import apfs_syscalls
 import apply as engine
+import writer_scan
 
 OLD = b"same bytes\n" * 400
 NEW = b"NEW BYTES FROM THE WRITER\n"
@@ -86,7 +88,7 @@ class Fixture:
         self.canonical.write_bytes(OLD)
         self.dup.write_bytes(OLD)
         self.work_dir = engine.FullPath(str(self.dir / ".work"))
-        self.work_fd = engine._open_work_dir(self.work_dir)
+        self.work_fd = apfs_syscalls.open_work_dir(self.work_dir)
         self.logged: list[str] = []
         self.skips = engine._Skips(self.logged.append, False)
         self.swaps = engine._Swaps(
@@ -126,7 +128,7 @@ def with_hooks(
 ) -> Callable[[], None]:
     """Fire a writer's action once, just before the engine's next swap or scan.
     Returns the function that restores the engine."""
-    real_swap, real_scan = engine._swap, engine._scan_writers
+    real_swap, real_scan = apfs_syscalls.swap, writer_scan.scan_writers
     fired = {"swap": False, "scan": False}
 
     def swap(*a: Any) -> None:
@@ -141,10 +143,10 @@ def with_hooks(
             before_scan()
         return scan(maps) if scan else real_scan(maps)
 
-    engine._swap, engine._scan_writers = swap, scanner
+    apfs_syscalls.swap, writer_scan.scan_writers = swap, scanner
 
     def restore() -> None:
-        engine._swap, engine._scan_writers = real_swap, real_scan
+        apfs_syscalls.swap, writer_scan.scan_writers = real_swap, real_scan
 
     return restore
 
@@ -307,8 +309,8 @@ def main() -> int:
         f = Fixture(root, "blind-root")
         before = f.dup.stat().st_ino
         real_euid = os.geteuid
-        spot = engine._BlindSpot(4242, "stubborn-daemon", "Operation not permitted")
-        restore = with_hooks(scan=lambda maps: engine._WriterScan(set(), [spot]))
+        spot = writer_scan.BlindSpot(4242, "stubborn-daemon", "Operation not permitted")
+        restore = with_hooks(scan=lambda maps: writer_scan.WriterScan(set(), [spot]))
         os.geteuid = lambda: 0
         f.run()
         os.geteuid = real_euid
@@ -337,7 +339,9 @@ def main() -> int:
             "Nothing was lost" in report,
             report,
         )
-        f.swaps.blind = {pid: engine._BlindSpot(pid, "p", "x") for pid in range(1, 501)}
+        f.swaps.blind = {
+            pid: writer_scan.BlindSpot(pid, "p", "x") for pid in range(1, 501)
+        }
         report = "\n".join(f.swaps.blind_report(True, 1))
         check(
             "blind scan as root: a mass failure stays readable",
@@ -350,7 +354,7 @@ def main() -> int:
         # per-user run reclaim nothing, so it proceeds and the summary says so.
         f = Fixture(root, "blind-user")
         before = f.dup.stat().st_ino
-        restore = with_hooks(scan=lambda maps: engine._WriterScan(set(), [spot]))
+        restore = with_hooks(scan=lambda maps: writer_scan.WriterScan(set(), [spot]))
         os.geteuid = lambda: 501
         f.run()
         os.geteuid = real_euid
@@ -377,7 +381,7 @@ def main() -> int:
         )
 
         # The real scan, with no stubs, against what this process can really see.
-        scan = engine._scan_writers(maps=False)
+        scan = writer_scan.scan_writers(maps=False)
         if os.geteuid() == 0:
             check(
                 "real scan as root: every process readable",
@@ -394,11 +398,13 @@ def main() -> int:
         # The scan parses kernel structs. If they change, it must stop the run
         # rather than quietly report that nothing is open.
         f = Fixture(root, "self-check")
-        check("self-check passes on this macOS", engine._writer_scan_works(f.work_fd))
-        restore = with_hooks(scan=lambda maps: engine._WriterScan(set(), []))
+        check(
+            "self-check passes on this macOS", writer_scan.writer_scan_works(f.work_fd)
+        )
+        restore = with_hooks(scan=lambda maps: writer_scan.WriterScan(set(), []))
         check(
             "self-check fails if the scan finds nothing",
-            not engine._writer_scan_works(f.work_fd),
+            not writer_scan.writer_scan_works(f.work_fd),
         )
         restore()
         check("self-check leaves nothing behind", f.work_files() == [])
@@ -411,14 +417,14 @@ def main() -> int:
         for path in extra:
             path.write_bytes(OLD)
         scans: list[int] = []
-        real_scan = engine._scan_writers
+        real_scan = writer_scan.scan_writers
 
         def counting(maps: bool) -> Any:
             if not maps:
                 scans.append(1)
             return real_scan(maps)
 
-        engine._scan_writers = counting
+        writer_scan.scan_writers = counting
         engine.SETTLE_MAX_SECONDS, saved = 3600.0, engine.SETTLE_MAX_SECONDS
         paths = [engine.FullPath(str(p)) for p in [f.canonical, *extra]]
         engine.dedupe_group(
@@ -426,7 +432,7 @@ def main() -> int:
         )
         f.swaps.flush()
         engine.SETTLE_MAX_SECONDS = saved
-        engine._scan_writers = real_scan
+        writer_scan.scan_writers = real_scan
         check(
             "batch: every duplicate cloned",
             f.swaps.cloned == len(extra),

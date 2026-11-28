@@ -50,14 +50,12 @@ import argparse
 import collections
 import concurrent.futures
 import contextlib
-import ctypes
-import ctypes.util
 import enum
 import errno
 import fcntl
+import importlib.util
 import itertools
 import json
-import mmap
 import os
 import platform
 import secrets
@@ -65,8 +63,45 @@ import stat
 import struct
 import sys
 import time
-from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
-from typing import NamedTuple, NewType, NoReturn, TypedDict, cast
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import NamedTuple, NewType, TypedDict, cast
+
+
+def _load_sibling(name: str) -> None:
+    """Load a private engine dependency without adding its directory to sys.path."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), f"{name}.py")
+    previous = sys.modules.get(name)
+    if getattr(previous, "__file__", None) == path:
+        return
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {name} from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        if previous is None:
+            del sys.modules[name]
+        else:
+            sys.modules[name] = previous
+        raise
+
+
+# These imports used to be part of this file. Keep them from writing into
+# the checkout during direct runs, including as root.
+_previous_bytecode_setting = sys.dont_write_bytecode
+try:
+    sys.dont_write_bytecode = True
+    # A module launch searches the package root. Isolated and safe-path
+    # script launches also omit the engine directory from sys.path.
+    if __package__ or sys.flags.safe_path:
+        _load_sibling("apfs_syscalls")
+        _load_sibling("writer_scan")
+    import apfs_syscalls
+    import writer_scan
+finally:
+    sys.dont_write_bytecode = _previous_bytecode_setting
 
 # A path that resolves on its own -- absolute, or relative to the process cwd --
 # so it is safe to hand to a path-based syscall and to name a file in a
@@ -87,29 +122,6 @@ Basename = NewType("Basename", str)
 Log = Callable[[str], None]
 Emit = Callable[[str], None]
 
-# copyfile(3) flags, from <copyfile.h>:
-#   COPYFILE_ACL(1) | COPYFILE_STAT(2) | COPYFILE_XATTR(4) == METADATA, no DATA.
-# This is the one call that carries ACLs across, which is the gap in fclones.
-COPYFILE_METADATA = 0x0007
-# clonefile(2) flag (macOS 15+), from <sys/clonefile.h>: fail with ELOOP if *any*
-# component of the source or destination path is a symlink -- the final component
-# included (verified: CLONE_NOFOLLOW_ANY refuses a symlinked source, whereas the
-# weaker CLONE_NOFOLLOW would clone the link itself). This keeps a local user who
-# owns an ancestor of the clone source -- or the canonical itself -- from racing
-# in a symlink to redirect the read onto an arbitrary same-volume file; it is the
-# clone-side analog of O_NOFOLLOW_ANY. Firmlinks such as /Users still resolve.
-# It first appears in macOS 15 (Apple's <sys/clonefile.h> through macOS 14 defines
-# only CLONE_NOFOLLOW/NOOWNERCOPY/ACL), so 15 is the apply's floor -- the binding
-# one, since O_NOFOLLOW_ANY is older (macOS 11). See _supports_symlink_safe_clone.
-CLONE_NOFOLLOW_ANY = 0x0008
-# "Resolve relative paths against the current working directory" sentinel for
-# the *at syscalls, used for the clone's absolute-path source. <fcntl.h>
-AT_FDCWD = -2
-# open(2) flag (macOS 11+), from <fcntl.h>: fail with ELOOP if *any*
-# component of the path is a symlink -- the equivalent of Linux openat2's
-# RESOLVE_NO_SYMLINKS. O_NOFOLLOW only guards the final component. Firmlinks
-# (e.g. /Users) are not symlinks and still resolve, so the default scope works.
-O_NOFOLLOW_ANY = 0x20000000
 # fcntl(2) op (from <sys/fcntl.h>): F_LOG2PHYS_EXT maps a file offset+length to
 # the physical device offset and contiguous run length of the extent backing it.
 # Walking it from byte 0 to EOF yields the file's full extent map; two files on
@@ -137,32 +149,6 @@ _HOLE = -1
 # apply-path backstop for a file that reaches the engine unread -- a cached
 # fclones run, or direct invocation on hand-built JSON.
 SF_DATALESS = 0x40000000
-# renameatx_np(2) flag, from <sys/stdio.h>: exchange the two names atomically.
-# Unlike a plain rename it keeps the displaced file, which is what lets a swap be
-# verified and undone.
-RENAME_SWAP = 0x00000002
-# libproc, from <libproc.h> and <sys/proc_info.h>, the interface lsof is built on.
-# The sizes and offsets are the kernel's struct layouts, read with offsetof();
-# _writer_scan_works proves them at the start of every --apply, so a layout that
-# changes in a future macOS refuses the run rather than disabling the protection.
-PROC_PIDLISTFDS = 1
-PROC_PIDREGIONPATHINFO = 8
-PROC_PIDFDVNODEINFO = 1
-PROX_FDTYPE_VNODE = 1
-# fi_openflags bit, from the kernel's <sys/fcntl.h>: the fd was opened for writing.
-FWRITE = 0x0002
-VM_PROT_WRITE = 0x02
-_FDINFO = struct.Struct("=iI")  # struct proc_fdinfo: proc_fd, proc_fdtype
-_VNODE_FDINFO_SIZE = 176  # struct vnode_fdinfo
-_VNODE_FLAGS = struct.Struct("=I")  # pfi.fi_openflags, at offset 0
-_VNODE_ID = struct.Struct("=I4xQ")  # pvi.vi_stat.vst_dev, vst_ino, at offset 24
-_VNODE_ID_OFFSET = 24
-_REGION_SIZE = 1272  # struct proc_regionwithpathinfo
-_REGION_PROT = struct.Struct("=I")  # pri_protection, at offset 0
-_REGION_SPAN = struct.Struct("=QQ")  # pri_address, pri_size, at offset 80
-_REGION_SPAN_OFFSET = 80
-_REGION_ID = struct.Struct("=I4xQ")  # vst_dev, vst_ino, at offset 96
-_REGION_ID_OFFSET = 96
 # Displaced files wait in the work directory for one writer scan, so each scan
 # settles many swaps. A scan costs tens of milliseconds, and a first run over a
 # large tree can swap millions of files, so one scan per file could add a day.
@@ -187,153 +173,6 @@ INSPECT_QUEUE_PER_WORKER = 4
 # The apply prints nothing per file by default, so without this a healthy run of
 # an hour looks the same in the log as a hung one.
 PROGRESS_SECONDS = 60.0
-
-_lib = ctypes.CDLL(ctypes.util.find_library("System"), use_errno=True)
-# int clonefileat(int src_dirfd, const char *src, int dst_dirfd,
-#                 const char *dst, uint32_t flags)              <sys/clonefile.h>
-_lib.clonefileat.argtypes = (
-    ctypes.c_int,
-    ctypes.c_char_p,
-    ctypes.c_int,
-    ctypes.c_char_p,
-    ctypes.c_uint32,
-)
-_lib.clonefileat.restype = ctypes.c_int
-# int fcopyfile(int from_fd, int to_fd, copyfile_state_t, copyfile_flags_t)
-_lib.fcopyfile.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
-_lib.fcopyfile.restype = ctypes.c_int
-# int renameatx_np(int fromfd, const char *from, int tofd, const char *to,
-#                  unsigned int flags)                              <stdio.h>
-_lib.renameatx_np.argtypes = (
-    ctypes.c_int,
-    ctypes.c_char_p,
-    ctypes.c_int,
-    ctypes.c_char_p,
-    ctypes.c_uint,
-)
-_lib.renameatx_np.restype = ctypes.c_int
-# int proc_listallpids(void *buffer, int buffersize)                <libproc.h>
-_lib.proc_listallpids.argtypes = (ctypes.c_void_p, ctypes.c_int)
-_lib.proc_listallpids.restype = ctypes.c_int
-# int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buf, int size)
-_lib.proc_pidinfo.argtypes = (
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_uint64,
-    ctypes.c_void_p,
-    ctypes.c_int,
-)
-_lib.proc_pidinfo.restype = ctypes.c_int
-# int proc_pidfdinfo(int pid, int fd, int flavor, void *buf, int size)
-_lib.proc_pidfdinfo.argtypes = (
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_void_p,
-    ctypes.c_int,
-)
-_lib.proc_pidfdinfo.restype = ctypes.c_int
-# int proc_name(int pid, void *buffer, uint32_t buffersize)
-_lib.proc_name.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
-_lib.proc_name.restype = ctypes.c_int
-# int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
-#                  size_t newlen)                                   <sys/sysctl.h>
-_lib.sysctlbyname.argtypes = (
-    ctypes.c_char_p,
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_size_t),
-    ctypes.c_void_p,
-    ctypes.c_size_t,
-)
-_lib.sysctlbyname.restype = ctypes.c_int
-
-
-def _raise_errno() -> NoReturn:
-    e = ctypes.get_errno()
-    raise OSError(e, os.strerror(e))
-
-
-def _clonefileat(src_abs: FullPath, dst_dirfd: int, dst_name: Basename) -> None:
-    """Clone src_abs into dst_name relative to dst_dirfd. The destination
-    resolves against the dir fd, not a path, so a swapped parent component
-    cannot redirect where the clone lands; CLONE_NOFOLLOW_ANY refuses a symlink
-    anywhere in the source path (or as the destination), so the source cannot be
-    redirected either."""
-    if (
-        _lib.clonefileat(
-            AT_FDCWD,
-            os.fsencode(src_abs),
-            dst_dirfd,
-            os.fsencode(dst_name),
-            CLONE_NOFOLLOW_ANY,
-        )
-        != 0
-    ):
-        _raise_errno()
-
-
-def _fcopy_metadata(src_fd: int, dst_fd: int) -> None:
-    """Replicate src_fd's mode/owner/times/xattrs/ACLs onto dst_fd -- not its
-    data. Operating on open fds means no path is re-resolved mid-apply."""
-    if _lib.fcopyfile(src_fd, dst_fd, None, COPYFILE_METADATA) != 0:
-        _raise_errno()
-
-
-def _swap(
-    from_dirfd: int, from_name: Basename, to_dirfd: int, to_name: Basename
-) -> None:
-    """Exchange two names atomically. Both resolve against dir fds, for the same
-    reason every other step does."""
-    if (
-        _lib.renameatx_np(
-            from_dirfd,
-            os.fsencode(from_name),
-            to_dirfd,
-            os.fsencode(to_name),
-            RENAME_SWAP,
-        )
-        != 0
-    ):
-        _raise_errno()
-
-
-@contextlib.contextmanager
-def _openfd(name: Basename, flags: int, dirfd: int) -> Generator[int, None, None]:
-    """Open name relative to dirfd, never following a final-component symlink."""
-    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def _open_work_dir(path: FullPath) -> int:
-    """Create and open the private directory that holds clones before a swap and
-    displaced files after one. Temps live here rather than beside the duplicate
-    so that tools watching the tree never see one: a displaced file waits a
-    while, and `git status` reading it as untracked would fail a clean checkout.
-    It must be ours and closed to everyone else, because a root run moves other
-    users' files through it."""
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(path, 0o700)
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | O_NOFOLLOW_ANY | os.O_CLOEXEC)
-    st = os.fstat(fd)
-    if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
-        os.close(fd)
-        raise PermissionError(
-            errno.EPERM, "work directory is not private to this user", path
-        )
-    return fd
-
-
-def _open_parent_dir(dup: FullPath) -> int:
-    """Open dup's parent directory as a fd, refusing to traverse a symlink in
-    *any* path component (O_NOFOLLOW_ANY, not just the final one). This is what
-    makes the fd-anchored apply safe end to end: an attacker who owns an
-    ancestor of dup cannot swap an intermediate component for a symlink to hand
-    us a descriptor for a directory we never intended to touch."""
-    parent = os.path.dirname(dup) or "."
-    return os.open(parent, os.O_RDONLY | os.O_DIRECTORY | O_NOFOLLOW_ANY | os.O_CLOEXEC)
 
 
 def _human(n: int) -> str:
@@ -460,21 +299,9 @@ def _is_dataless(st_flags: int) -> bool:
     return bool(st_flags & SF_DATALESS)
 
 
-def _sysctl_int(name: str) -> int | None:
-    """The named 32-bit sysctl, or None if this Mac does not have it."""
-    value = ctypes.c_int32()
-    size = ctypes.c_size_t(ctypes.sizeof(value))
-    if (
-        _lib.sysctlbyname(
-            name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0
-        )
-        != 0
-    ):
-        return None
-    return value.value
-
-
-def _inspect_workers(read: Callable[[str], int | None] = _sysctl_int) -> int:
+def _inspect_workers(
+    read: Callable[[str], int | None] = apfs_syscalls.sysctl_int,
+) -> int:
     """How many threads inspect files: one per efficiency core, or 1 on a Mac
     without them. The scheduled run is a background job that macOS keeps on those
     cores, so more threads than that would only wait on each other, and a run
@@ -551,137 +378,6 @@ def _inspect_groups(
     stream = _inspect_stream(itertools.chain.from_iterable(groups), workers)
     for files in groups:
         yield files, list(itertools.islice(stream, len(files)))
-
-
-class _BlindSpot(NamedTuple):
-    """A process the scan could not read, kept as what a person needs to act on
-    it: which process, and why. A pid of 0 means the process list itself failed."""
-
-    pid: int
-    name: str
-    reason: str
-
-
-class _WriterScan(NamedTuple):
-    """Every file some process could still write, and each process we could not
-    inspect, which is every other user's process when not running as root."""
-
-    files: set[tuple[int, int]]
-    blind: list[_BlindSpot]
-
-
-_pid_buf = ctypes.create_string_buffer(4 * 65536)
-_fd_buf = ctypes.create_string_buffer(_FDINFO.size * 65536)
-_vnode_buf = ctypes.create_string_buffer(_VNODE_FDINFO_SIZE)
-_region_buf = ctypes.create_string_buffer(_REGION_SIZE)
-_name_buf = ctypes.create_string_buffer(256)
-
-
-def _process_name(pid: int) -> str:
-    used = _lib.proc_name(pid, _name_buf, len(_name_buf))
-    return _name_buf.value.decode(errors="replace") if used > 0 else "unknown"
-
-
-def _add_writable_maps(pid: int, files: set[tuple[int, int]]) -> None:
-    """Add every file pid has mapped writable. A process can close the fd and keep
-    writing through the mapping, which the fd walk cannot see. Private mappings
-    count too: telling them from shared ones gains little, and the only cost is
-    leaving a file that is in use out of this run."""
-    address = 0
-    while (
-        _lib.proc_pidinfo(
-            pid, PROC_PIDREGIONPATHINFO, address, _region_buf, _REGION_SIZE
-        )
-        == _REGION_SIZE
-    ):
-        if _REGION_PROT.unpack_from(_region_buf, 0)[0] & VM_PROT_WRITE:
-            dev, ino = _REGION_ID.unpack_from(_region_buf, _REGION_ID_OFFSET)
-            if ino:
-                files.add((dev, ino))
-        start, size = _REGION_SPAN.unpack_from(_region_buf, _REGION_SPAN_OFFSET)
-        if start + size <= address:
-            break
-        address = start + size
-
-
-def _scan_writers(maps: bool) -> _WriterScan:
-    """Find every file any process holds open for writing, and with maps=True
-    every file mapped writable too. It runs after the swap, when the displaced
-    files have no name in the tree, so the answer cannot go stale: nothing new
-    can open them, and a holder can only go away. A read-only fd is not a risk,
-    since a reader keeps the old inode and its bytes match."""
-    count = _lib.proc_listallpids(_pid_buf, len(_pid_buf))
-    if count <= 0:
-        reason = f"could not list processes: {os.strerror(ctypes.get_errno())}"
-        return _WriterScan(set(), [_BlindSpot(0, "the process list", reason)])
-    files: set[tuple[int, int]] = set()
-    blind: list[_BlindSpot] = []
-    for pid in struct.unpack_from(f"={count}i", _pid_buf):
-        # kernel_task holds no file descriptors, and refuses a non-root caller, so
-        # reporting it would flag a blind spot that is not one.
-        if pid == 0:
-            continue
-        ctypes.set_errno(0)
-        used = _lib.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, _fd_buf, len(_fd_buf))
-        if used <= 0:
-            # ESRCH, or no error at all, is a process that has since exited, so it
-            # holds nothing.
-            error = ctypes.get_errno()
-            if error not in (0, errno.ESRCH):
-                blind.append(_BlindSpot(pid, _process_name(pid), os.strerror(error)))
-            continue
-        if used >= len(_fd_buf):
-            blind.append(
-                _BlindSpot(
-                    pid, _process_name(pid), "more open files than the scan can read"
-                )
-            )
-        for fd, kind in _FDINFO.iter_unpack(memoryview(_fd_buf)[:used]):
-            if (
-                kind == PROX_FDTYPE_VNODE
-                and _lib.proc_pidfdinfo(
-                    pid, fd, PROC_PIDFDVNODEINFO, _vnode_buf, _VNODE_FDINFO_SIZE
-                )
-                == _VNODE_FDINFO_SIZE
-                and _VNODE_FLAGS.unpack_from(_vnode_buf, 0)[0] & FWRITE
-            ):
-                files.add(_VNODE_ID.unpack_from(_vnode_buf, _VNODE_ID_OFFSET))
-        if maps:
-            _add_writable_maps(pid, files)
-    return _WriterScan(files, blind)
-
-
-def _writer_scan_works(work_fd: int) -> bool:
-    """Prove the scan sees a real writer and a real writable mapping, using this
-    process as the subject. This is the protection that stops a run from losing
-    someone's data, and it fails silently if a future macOS changes the structs
-    it parses, so every --apply checks it first."""
-    opened = Basename(".apfsdedupe-" + secrets.token_hex(16))
-    mapped = Basename(".apfsdedupe-" + secrets.token_hex(16))
-    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC
-    open_fd = os.open(opened, flags, 0o600, dir_fd=work_fd)
-    map_fd = os.open(mapped, flags, 0o600, dir_fd=work_fd)
-    try:
-        os.write(map_fd, b"x")
-        mapping = mmap.mmap(map_fd, 1)
-        try:
-            os.close(map_fd)
-            map_fd = -1
-            st_opened = os.fstat(open_fd)
-            st_mapped = os.stat(mapped, dir_fd=work_fd)
-            files = _scan_writers(maps=True).files
-            return (st_opened.st_dev, st_opened.st_ino) in files and (
-                st_mapped.st_dev,
-                st_mapped.st_ino,
-            ) in files
-        finally:
-            mapping.close()
-    finally:
-        os.close(open_fd)
-        if map_fd >= 0:
-            os.close(map_fd)
-        os.unlink(opened, dir_fd=work_fd)
-        os.unlink(mapped, dir_fd=work_fd)
 
 
 class SkipKind(enum.Enum):
@@ -858,7 +554,7 @@ class _Swaps:
         self.cloned = 0
         self.reclaimed_logical = 0
         self.reclaimed_allocated = 0
-        self.blind: dict[int, _BlindSpot] = {}
+        self.blind: dict[int, writer_scan.BlindSpot] = {}
 
     def in_use(self, st: os.stat_result) -> bool:
         """True if a process already holds st for writing. Checking before the
@@ -867,7 +563,7 @@ class _Swaps:
         closed, which the settle scan does not walk maps to find."""
         now = time.monotonic()
         if now >= self._next_map_scan:
-            self._known_writers = _scan_writers(maps=True).files
+            self._known_writers = writer_scan.scan_writers(maps=True).files
             self._next_map_scan = now + WRITER_MAP_REFRESH_SECONDS
         return (st.st_dev, st.st_ino) in self._known_writers
 
@@ -896,14 +592,14 @@ class _Swaps:
                 # Clone first: tmp is a frozen copy-on-write snapshot of
                 # canonical's *current* bytes, so a write to canonical after this
                 # point cannot change what we install.
-                _clonefileat(canonical, self._work_fd, tmp_name)
+                apfs_syscalls.clonefileat(canonical, self._work_fd, tmp_name)
             except OSError as e:
                 self._skips.add(_oserror_kind(e), dup, str(e))
                 return
             try:
                 with (
-                    _openfd(dup_name, os.O_RDONLY, dirfd) as src_fd,
-                    _openfd(tmp_name, os.O_RDWR, self._work_fd) as dst_fd,
+                    apfs_syscalls.open_fd(dup_name, os.O_RDONLY, dirfd) as src_fd,
+                    apfs_syscalls.open_fd(tmp_name, os.O_RDWR, self._work_fd) as dst_fd,
                 ):
                     # Re-compare the exact bytes we are about to install (tmp)
                     # against the duplicate's *current* bytes, right before the
@@ -916,12 +612,12 @@ class _Swaps:
                             f"changed since scan, no longer identical to {canonical}",
                         )
                         return
-                    _fcopy_metadata(
+                    apfs_syscalls.copy_metadata(
                         src_fd, dst_fd
                     )  # the duplicate's own metadata (incl. ACL)
                     displaced = _file_id(os.fstat(src_fd))
                     clone = _file_id(os.fstat(dst_fd))
-                _swap(self._work_fd, tmp_name, dirfd, dup_name)  # atomic
+                apfs_syscalls.swap(self._work_fd, tmp_name, dirfd, dup_name)  # atomic
                 swapped = True
             except OSError as e:
                 # Immutable, deny-ACL, permission, cross-device, ... -- fail safe.
@@ -958,14 +654,17 @@ class _Swaps:
             self.flush()
 
     def flush(self) -> None:
-        """Settle every pending swap against one writer scan, taken after all of
-        them so its answer covers each. Without root the scan cannot see other
-        users' processes, and refusing on that would refuse every run, so that
-        case is only reported; a root run that cannot see a process undoes the
-        batch instead, and blind_report says which process and why."""
+        """Settle every pending swap against one writer scan after all swaps.
+
+        The displaced files have lost their names in the user tree, so a new
+        open there reaches the clone. A reader that already held a displaced
+        inode can keep reading the identical bytes. Without root, blind spots
+        are reported so per-user runs can proceed. A root run that cannot see
+        a process undoes the batch, and blind_report says which process and why.
+        """
         if not self._pending:
             return
-        scan = _scan_writers(maps=False)
+        scan = writer_scan.scan_writers(maps=False)
         self.blind.update((spot.pid, spot) for spot in scan.blind)
         unsure = bool(scan.blind) and os.geteuid() == 0
         for s in self._pending:
@@ -989,8 +688,8 @@ class _Swaps:
             # The ids cannot see a write through a mapping, which reaches mtime
             # late, so the bytes get the last word.
             with (
-                _openfd(s.tmp_name, os.O_RDONLY, self._work_fd) as tmp_fd,
-                _openfd(s.dup_name, os.O_RDONLY, s.dirfd) as dup_fd,
+                apfs_syscalls.open_fd(s.tmp_name, os.O_RDONLY, self._work_fd) as tmp_fd,
+                apfs_syscalls.open_fd(s.dup_name, os.O_RDONLY, s.dirfd) as dup_fd,
             ):
                 original_unchanged = _same_content_fd(tmp_fd, dup_fd)
         if original_unchanged:
@@ -1020,7 +719,7 @@ class _Swaps:
             self._keep(s, "the path and the original both changed during the swap")
 
     def _undo(self, s: _Swap, kind: SkipKind) -> None:
-        _swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
+        apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
         if _file_id_at(s.tmp_name, self._work_fd) == s.clone:
             os.unlink(s.tmp_name, dir_fd=self._work_fd)
             self._skips.add(
@@ -1259,7 +958,7 @@ def dedupe_group(
         # component cannot redirect them. See docs/architecture.md
         # "Symlink-safe, fd-anchored apply".
         try:
-            dirfd = _open_parent_dir(dup)
+            dirfd = apfs_syscalls.open_parent_dir(dup)
         except OSError as e:
             skips.add(_oserror_kind(e), dup, f"cannot open parent dir: {e}")
             continue
@@ -1384,8 +1083,8 @@ def main() -> int:
             print("error: --apply requires --work-dir.", file=sys.stderr)
             return 1
         try:
-            swaps_work_fd = _open_work_dir(args.work_dir)
-            if not _writer_scan_works(swaps_work_fd):
+            swaps_work_fd = apfs_syscalls.open_work_dir(args.work_dir)
+            if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
                     "error: cannot detect open files on this macOS version, so a swap "
                     "could lose a writer's data; refusing to apply.",
