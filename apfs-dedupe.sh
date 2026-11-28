@@ -348,8 +348,8 @@ if [ "$(id -u)" -ne 0 ] && [ "$SCOPE" = "/Users" ]; then
 fi
 
 # Clones and displaced files wait here, outside the trees being deduped; see
-# _open_work_dir in lib/apply.py. It sits under the scope so it is on the same
-# volume, which a swap needs.
+# open_work_dir in lib/apfs_syscalls.py. It sits under the scope to stay on
+# the same volume, which a swap needs.
 WORK_DIR="$SCOPE/.apfsdedupe-work"
 
 REPORT=$(mktemp)

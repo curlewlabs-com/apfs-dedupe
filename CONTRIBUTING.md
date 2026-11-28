@@ -19,7 +19,7 @@ own (see the README "Development" section):
 
 ```sh
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
-pip install -r requirements-dev.txt && mypy  # strict type check of lib/apply.py
+pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
 
 CI also runs the checks every Curlew Labs repository shares

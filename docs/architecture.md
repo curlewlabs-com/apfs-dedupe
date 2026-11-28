@@ -27,7 +27,10 @@ compare(work:tmp, dirfd:dup)                              # the original is unch
 unlinkat(work:tmp)                                        # or swap back
 ```
 
-`work` is a private directory under the scan scope. See
+`work` is a private directory under the scan scope. The engine owns the order
+above. The [native bindings](../lib/apfs_syscalls.py) own fd-relative file
+operations, and the [writer scan](../lib/writer_scan.py) owns process inspection
+and the startup probe that verifies it. See
 [Concurrent writers](#concurrent-writers) for why the checks follow the swap.
 
 Three properties fall out of this ordering that `fclones dedupe` does not have on

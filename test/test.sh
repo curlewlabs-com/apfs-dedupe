@@ -192,7 +192,7 @@ head -c 4096 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/real/dup"
 rc=0
 PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
-import apply, os, sys
+import apfs_syscalls, apply, os, sys
 base = sys.argv[1]
 real = os.path.join(base, "real")
 dirfd = os.open(real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -202,7 +202,7 @@ os.rename(real, os.path.join(base, "real_moved"))
 os.symlink(os.path.join(base, "attacker"), real)
 work_dir = os.path.join(base, ".work")
 skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apply._open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
+swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
 swaps.swap_in(os.path.join(base, "canon"), dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
 swaps.flush()
 sys.exit(0 if swaps.cloned == 1 else 4)
@@ -218,7 +218,7 @@ fi
 # ---- a symlink in an INTERMEDIATE path component is refused ----
 # O_NOFOLLOW guards only the final component, so an attacker who owns an
 # ancestor of the duplicate could swap an intermediate directory for a symlink
-# to redirect where the parent fd lands. _open_parent_dir uses O_NOFOLLOW_ANY,
+# to redirect where the parent fd lands. open_parent_dir uses O_NOFOLLOW_ANY,
 # so a symlink anywhere in the path makes the open fail (skip) instead. The
 # redirect target below EXISTS, so a final-component-only guard would wrongly
 # succeed -- this distinguishes O_NOFOLLOW_ANY from plain O_NOFOLLOW.
@@ -229,9 +229,9 @@ mv "$d/real" "$d/real_moved"
 ln -s "$d/attacker" "$d/real" # 'real' is now a symlink; real/sub resolves to attacker/sub (exists)
 rc=0
 PYTHONPATH="$HERE/../lib" python3 - "$d/real/sub/dup" <<'PY' || rc=$?
-import apply, os, sys
+import apfs_syscalls, os, sys
 try:
-    os.close(apply._open_parent_dir(sys.argv[1]))
+    os.close(apfs_syscalls.open_parent_dir(sys.argv[1]))
     sys.exit(0)   # opened => followed the intermediate symlink (vulnerable)
 except OSError:
     sys.exit(3)   # refused => safe
@@ -253,11 +253,11 @@ import errno
 import os
 import sys
 
-from apply import _openfd
+from apfs_syscalls import open_fd
 
 dirfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
 try:
-    with _openfd("link", os.O_RDONLY, dirfd):
+    with open_fd("link", os.O_RDONLY, dirfd):
         sys.exit("opened the symlink target")
 except OSError as error:
     if error.errno != errno.ELOOP:
@@ -286,13 +286,13 @@ dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
 ln -s "$d/secret" "$d/realsrc/link" # canonical path traverses this symlink
 rc=0
 PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
-import apply, os, sys
+import apfs_syscalls, apply, os, sys
 base = sys.argv[1]
-dirfd = apply._open_parent_dir(os.path.join(base, "dest", "dup"))
+dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
 canonical = os.path.join(base, "realsrc", "link", "canon")   # via realsrc/link -> secret
 work_dir = os.path.join(base, ".work")
 skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apply._open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
+swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
 swaps.swap_in(canonical, dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
 swaps.flush()
 sys.exit(0 if swaps.cloned == 1 else 3)   # not cloned (skipped) is the safe outcome
@@ -317,12 +317,12 @@ dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
 ln -s "$d/secret/realcanon" "$d/canon_link" # canonical's final component is a symlink
 rc=0
 PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
-import apply, os, sys
+import apfs_syscalls, apply, os, sys
 base = sys.argv[1]
-dirfd = apply._open_parent_dir(os.path.join(base, "dest", "dup"))
+dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
 work_dir = os.path.join(base, ".work")
 skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apply._open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
+swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
 swaps.swap_in(os.path.join(base, "canon_link"), dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
 swaps.flush()
 sys.exit(0 if swaps.cloned == 1 else 3)

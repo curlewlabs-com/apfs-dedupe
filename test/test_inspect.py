@@ -25,6 +25,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apfs_syscalls
 import apply as engine
 from test_concurrent_writers import MAP_WRITABLE, Writer
 
@@ -116,10 +117,10 @@ def test_worker_count() -> None:
         engine._inspect_workers(sysctls({"hw.nperflevels": 2})) == 1,
     )
     check("workers: this Mac gives at least 1", engine._inspect_workers() >= 1)
-    check("sysctl: reads a real value", (engine._sysctl_int("hw.ncpu") or 0) > 0)
+    check("sysctl: reads a real value", (apfs_syscalls.sysctl_int("hw.ncpu") or 0) > 0)
     check(
         "sysctl: a missing name is None",
-        engine._sysctl_int("hw.no.such.sysctl") is None,
+        apfs_syscalls.sysctl_int("hw.no.such.sysctl") is None,
     )
 
 
@@ -269,7 +270,7 @@ class Stale:
         self.work_dir = full(self.dir / ".work")
         self.skips = engine._Skips(lambda _: None, False)
         self.swaps = engine._Swaps(
-            engine._open_work_dir(self.work_dir),
+            apfs_syscalls.open_work_dir(self.work_dir),
             self.work_dir,
             False,
             self.skips,
