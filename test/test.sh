@@ -50,6 +50,31 @@ ino() { stat -f '%i' "$1"; }
 perms() { stat -f '%Lp' "$1"; }
 mtime() { stat -f '%m' "$1"; }
 
+# Exercise the standalone entry points from a clean checkout. With an
+# isolated import path, a file next to the engine cannot shadow the stdlib.
+d="$WORK/standalone"
+mkdir -p "$d/lib"
+cp "$HERE/../lib/"*.py "$d/lib"
+env -u PYTHONDONTWRITEBYTECODE python3 "$d/lib/apply.py" --help >"$d/normal" 2>"$d/normal.err"
+printf '%s\n' 'raise ImportError("local module loaded from the isolated engine directory")' >"$d/lib/ctypes.py"
+if python3 -I "$d/lib/apply.py" --help >"$d/isolated" 2>"$d/isolated.err" \
+    && cmp -s "$d/normal" "$d/isolated" && cmp -s "$d/normal.err" "$d/isolated.err"; then
+    pass "engine: isolated Python preserves help without loading a local stdlib name"
+else
+    fail "engine: isolated Python changed help output or status"
+fi
+if [ ! -e "$d/lib/__pycache__" ]; then
+    pass "engine: direct help leaves no bytecode cache"
+else
+    fail "engine: direct help wrote bytecode into the checkout"
+fi
+if (cd "$d" && python3 -m lib.apply --help) >"$d/module" 2>"$d/module.err" \
+    && grep -q -- '--apply' "$d/module" && [ ! -s "$d/module.err" ]; then
+    pass "engine: the module entry point prints help"
+else
+    fail "engine: the module entry point did not print help"
+fi
+
 # ---- --apply clones and preserves all metadata, including the ACL ----
 d="$WORK/meta"
 mkdir "$d"
@@ -215,6 +240,35 @@ if [ "$rc" -eq 3 ]; then
     pass "path: intermediate symlink component is refused (O_NOFOLLOW_ANY)"
 else
     fail "path: intermediate symlink component not refused (rc=$rc)"
+fi
+
+# ---- an fd-relative open refuses a symlink in the final component ----
+# A name can change after inspection, even under an already anchored parent.
+d="$WORK/open-link"
+mkdir "$d"
+touch "$d/file"
+ln -s file "$d/link"
+if PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY'
+import errno
+import os
+import sys
+
+from apply import _openfd
+
+dirfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    with _openfd("link", os.O_RDONLY, dirfd):
+        sys.exit("opened the symlink target")
+except OSError as error:
+    if error.errno != errno.ELOOP:
+        raise
+finally:
+    os.close(dirfd)
+PY
+then
+    pass "fd-anchor: a relative open refuses a final symlink"
+else
+    fail "fd-anchor: relative open did not refuse the symlink"
 fi
 
 # ---- a symlink in the clone SOURCE path is refused ----
@@ -1307,6 +1361,20 @@ assert_eq "work dir: a run does not delete what an earlier run kept" "$(cat "$d/
 case "$(cat "$d/out")" in
     *"left by an interrupted run"*) pass "work dir: a run reports what is left there" ;;
     *) fail "work dir: leftovers not reported" ;;
+esac
+
+# Displaced files may hold other users' data. Reject a pre-existing work
+# directory whose permissions would expose those files.
+d="$WORK/shared-workdir"
+mkdir "$d"
+chmod 755 "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+case "$rc:$err" in
+    1:*"work directory is not private to this user"*)
+        pass "work dir: a pre-existing non-private directory is refused"
+        ;;
+    *) fail "work dir: non-private directory not refused (rc=$rc, error=$err)" ;;
 esac
 
 echo
