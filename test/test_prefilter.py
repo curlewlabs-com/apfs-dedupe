@@ -529,12 +529,63 @@ def test_merge() -> None:
     )
 
 
+def test_multi_scope(root: Path) -> None:
+    """Multiple scopes share clone sets across trees, keep unsplit scopes whole,
+    and collapse duplicate/nested scopes so no file is paired with itself."""
+    d = root / "multi"
+    (d / "a" / "sub").mkdir(parents=True)
+    (d / "b").mkdir()
+    (d / "outside").mkdir()
+    body = os.urandom(65536)
+    (d / "a" / "shared").write_bytes(body)
+    clone(d / "a" / "shared", d / "b" / "shared")
+    (d / "b" / "other").write_bytes(b"other")
+    w = prefilter.Walk([str(d / "a"), str(d / "b")], 1, [])
+    offered: list[str] = []
+    w.run(offered.append, 2)
+    sets = [files for _size, files in w.sets()]
+    check(
+        "multi-scope: a cross-scope clone pair forms one set",
+        sets == [[str(d / "a" / "shared"), str(d / "b" / "shared")]],
+        str(sets),
+    )
+    check(
+        "multi-scope: a scope with nothing withheld is offered whole",
+        str(d / "a") in offered and str(d / "b" / "other") in offered,
+        str(offered),
+    )
+    check(
+        "multi-scope: the withheld clone in the second scope is not offered",
+        str(d / "b" / "shared") not in offered and str(d / "b") not in offered,
+        str(offered),
+    )
+
+    # A file with refcnt >= 2 (cloned outside the scopes) must not pair with
+    # itself when its parent and subdirectory are both passed as scopes.
+    (d / "a" / "sub" / "solo").write_bytes(os.urandom(65536))
+    clone(d / "a" / "sub" / "solo", d / "outside" / "twin")
+    w2 = prefilter.Walk([str(d / "a"), str(d / "a" / "sub"), str(d / "a")], 1, [])
+    offered2: list[str] = []
+    w2.run(offered2.append, 2)
+    sets2 = [files for _size, files in w2.sets()]
+    check(
+        "multi-scope: overlapping/duplicate scopes do not pair a file with itself",
+        not sets2 and offered2 == [str(d / "a")],
+        f"sets={sets2} offered={offered2}",
+    )
+    check(
+        "multi-scope: check refuses scopes on different volumes",
+        prefilter.check([str(d / "a"), "/dev"], "1", []) is not None,
+    )
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(dir="/private/tmp", prefix="apfsdedupe-prefilter."))
     try:
         test_clone_id_semantics(root)
         test_decoding(root)
         test_walk(root)
+        test_multi_scope(root)
         test_excludes_against_fclones(root)
         test_check(root)
         test_min()

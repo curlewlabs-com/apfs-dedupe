@@ -210,7 +210,9 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
 ```
 
 - `--scope PATH` - narrow the scan if you want (default `/Users`, which covers
-  every user; deduping across users is safe - see above).
+  every user; deduping across users is safe - see above). Repeatable to dedupe
+  across multiple directories on the same APFS volume (the work directory sits
+  under the first scope).
 - `--min SIZE` - ignore files smaller than this (default `1M`). A bare number is
   **bytes** (`--min 100000` ~ 98 KiB); add a suffix for units - `500K`, `1M`,
   `2G` (decimal) or `KiB`/`MiB`/`GiB` (binary). The default bounds _work_, not
@@ -324,7 +326,7 @@ over your home directory:
 
 ```sh
 ./install-daily.sh                  # scope defaults to $HOME
-./install-daily.sh --scope ~/code   # or a narrower scope
+./install-daily.sh --scope ~/code   # or narrower scope(s); repeatable
 ./install-daily.sh --min 1M         # override the default --git / --min 1 preset
 ./install-daily.sh --print          # preview what would be installed; install nothing
 ./install-daily.sh --uninstall      # remove it

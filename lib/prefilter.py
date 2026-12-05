@@ -438,8 +438,22 @@ class _Listed(NamedTuple):
     subdirs: list[str]
 
 
+def _normalize_scopes(scopes: str | Sequence[str]) -> list[str]:
+    """Collapse duplicate and nested scopes so each directory is walked once.
+    Walking a descendant twice would record every file under it twice in
+    Walk.clones and turn a single file into a false clone set with itself."""
+    raw = [scopes] if isinstance(scopes, str) else list(scopes)
+    normalized = [s.rstrip("/") or "/" for s in raw]
+    kept: list[str] = []
+    for s in sorted(set(normalized), key=len):
+        if any(k == "/" or s.startswith(k + "/") for k in kept):
+            continue
+        kept.append(s)
+    return kept
+
+
 class Walk:
-    """The scope's files split into fclones' input and the withheld clone sets.
+    """The scopes' files split into fclones' input and the withheld clone sets.
 
     Two passes. The first lists every directory and records the clone candidates.
     The second offers fclones as few paths as it can: a directory whose subtree
@@ -448,12 +462,14 @@ class Walk:
     stdin costs it two, serially); only the directories on the way to a withheld
     file are split into their files and subdirectories."""
 
-    def __init__(self, scope: str, min_size: int, excludes: Sequence[str]) -> None:
-        self.scope = scope.rstrip("/") or "/"
+    def __init__(
+        self, scopes: str | Sequence[str], min_size: int, excludes: Sequence[str]
+    ) -> None:
+        self.scopes = _normalize_scopes(scopes)
         self.min_size = max(1, min_size)
         self.prune = _Prune(excludes)
         self.might_exclude = _MightExclude(excludes)
-        self.scope_dev = os.lstat(self.scope).st_dev
+        self.scope_dev = os.lstat(self.scopes[0]).st_dev
         # (dev, clone id, size) -> (inode, path) of the files sharing that stream.
         self.clones: dict[tuple[int, int, int], list[tuple[int, str]]] = {}
         self.listed: dict[str, _Listed] = {}
@@ -475,21 +491,27 @@ class Walk:
         sets()."""
         self._list_all(workers)
         withheld = {p for _size, files in self.sets() for p in files[1:]}
+        scope_set = set(self.scopes)
         split: set[str] = set()
         for p in withheld:
             d = os.path.dirname(p)
             while d not in split:
                 split.add(d)
-                if d == self.scope or len(d) <= len(self.scope):
+                if d in scope_set:
                     break
-                d = os.path.dirname(d)
+                parent = os.path.dirname(d)
+                if parent == d:
+                    break
+                d = parent
         offered_clones = {
             p for files in self.clones.values() for _ino, p in files
         } - withheld
-        if self.scope not in split:
-            out(self.scope)  # nothing withheld: fclones walks the whole scope
-            return
-        stack = [self.scope]
+        stack: list[str] = []
+        for scope in self.scopes:
+            if scope not in split:
+                out(scope)  # nothing withheld: fclones walks the whole scope
+            else:
+                stack.append(scope)
         while stack:
             d = stack.pop()
             listed = self.listed[d]
@@ -507,7 +529,7 @@ class Walk:
                 out(p)  # elsewhere it is under a directory already offered
 
     def _list_all(self, workers: int) -> None:
-        """List every directory under the scope into self.listed and self.clones.
+        """List every directory under the scopes into self.listed and self.clones.
         Directories are listed on worker threads, since listing waits on the disk
         and getattrlistbulk releases the GIL; the bookkeeping stays on this thread.
         Plain queues rather than futures: waiting on a set of futures rescans the
@@ -531,8 +553,9 @@ class Walk:
         for t in threads:
             t.start()
         try:
-            todo.put(self.scope)
-            outstanding = 1
+            for s in self.scopes:
+                todo.put(s)
+            outstanding = len(self.scopes)
             while outstanding:
                 d, listed = done.get()
                 outstanding -= 1
@@ -610,21 +633,31 @@ class Walk:
 _UNREAD_GLOB = re.compile(r"[?*+@!]\(|\{[^}]*[{\[\\]")
 
 
-def check(scope: str, min_text: str, excludes: Sequence[str]) -> str | None:
+def check(
+    scopes: str | Sequence[str], min_text: str, excludes: Sequence[str]
+) -> str | None:
     """Why the prefilter cannot run here, or None if it can."""
+    scope_list = [scopes] if isinstance(scopes, str) else list(scopes)
+    if not scope_list:
+        return "no --scope given"
     if parse_min(min_text) is None:
         return f"cannot read --min {min_text!r}"
     for glob in excludes:
         if _UNREAD_GLOB.search(glob):
             return f"cannot read --exclude {glob!r} the way fclones does"
-    # Every path offered to fclones starts with the scope, so a scope a line of
-    # stdin cannot carry would arrive as other paths, some outside it.
-    if _describable(os.fsencode(scope)) is None:
-        return f"cannot give fclones the scope {scope!r} on stdin"
-    try:
-        list_dir(scope)
-    except OSError as e:
-        return f"cannot list {scope}: {e.strerror}"
+    devs: set[int] = set()
+    for scope in scope_list:
+        # Every path offered to fclones starts with a scope, so a scope a line of
+        # stdin cannot carry would arrive as other paths, some outside it.
+        if _describable(os.fsencode(scope)) is None:
+            return f"cannot give fclones the scope {scope!r} on stdin"
+        try:
+            devs.add(os.lstat(scope).st_dev)
+            list_dir(scope)
+        except OSError as e:
+            return f"cannot list {scope}: {e.strerror}"
+    if len(devs) > 1:
+        return "scopes are on different volumes"
     return None
 
 
@@ -632,7 +665,7 @@ def main(argv: Sequence[str] | None = None, stdout: IO[str] = sys.stdout) -> int
     p = argparse.ArgumentParser(
         description="List fclones' input, withholding proven clones."
     )
-    p.add_argument("--scope", required=True)
+    p.add_argument("--scope", action="append", required=True)
     p.add_argument("--min", required=True)
     p.add_argument("--exclude", action="append", default=[])
     p.add_argument("--shared-out", help="where to write the withheld clone sets (JSON)")

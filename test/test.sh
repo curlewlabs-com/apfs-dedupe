@@ -1377,6 +1377,163 @@ case "$rc:$err" in
     *) fail "work dir: non-private directory not refused (rc=$rc, error=$err)" ;;
 esac
 
+# ---- repeatable --scope dedupes across multiple directories on one volume ----
+# Real fclones + real clonefile: two scoped directories with an identical file
+# each, plus a third unscoped sibling holding another copy. Dry-run and --apply
+# must dedupe across the two scopes, leave the unscoped sibling untouched, keep
+# the work directory under the first scope, and let the prefilter withhold the
+# cross-scope clone on a re-run.
+d="$WORK/multi-scope"
+mkdir -p "$d/first" "$d/second" "$d/outside"
+head -c 1048576 /dev/urandom >"$d/first/blob.bin"
+cp "$d/first/blob.bin" "$d/second/blob.bin"
+cp "$d/first/blob.bin" "$d/outside/blob.bin"
+a_before=$(ino "$d/first/blob.bin")
+b_before=$(ino "$d/second/blob.bin")
+out_before=$(ino "$d/outside/blob.bin")
+dry=$("$SCRIPT" --scope "$d/first" --scope="$d/second" --min 1 2>/dev/null)
+case "$dry" in
+    *"would clone"*"across 1 files"*) pass "multi-scope: dry-run plans the cross-scope duplicate only" ;;
+    *) fail "multi-scope: dry-run missed the cross-scope duplicate or included outside (got: $dry)" ;;
+esac
+"$SCRIPT" --apply --scope "$d/first" --scope="$d/second" --min 1 >/dev/null 2>&1
+if cmp -s "$d/first/blob.bin" "$d/second/blob.bin" \
+    && { [ "$(ino "$d/first/blob.bin")" != "$a_before" ] || [ "$(ino "$d/second/blob.bin")" != "$b_before" ]; }; then
+    pass "multi-scope: apply clones the duplicate across both scopes"
+else
+    fail "multi-scope: apply did not clone across scopes"
+fi
+assert_eq "multi-scope: unscoped sibling left untouched" "$(ino "$d/outside/blob.bin")" "$out_before"
+if [ -d "$d/first/.apfsdedupe-work" ] && [ ! -e "$d/second/.apfsdedupe-work" ]; then
+    pass "multi-scope: work directory sits under the first scope"
+else
+    fail "multi-scope: unexpected work directory placement"
+fi
+rerun=$("$SCRIPT" --scope "$d/first" --scope="$d/second" --min 1 2>/dev/null)
+case "$rerun" in
+    *"not re-hashed: 1 files"*"already saved by earlier clones:"*"across 1 files"*)
+        pass "multi-scope: prefilter withholds cross-scope clones on a re-run"
+        ;;
+    *) fail "multi-scope: re-run did not withhold cross-scope clone (got: $rerun)" ;;
+esac
+
+# ---- repeatable --scope with spaces and interleaved --exclude survives whole --
+# Stub fclones to record its argv, invoke from a cwd containing a decoy match,
+# and verify both spaced scopes and interleaved excludes arrive unsplit and
+# unexpanded.
+d="$WORK/multi-scope-argv"
+mkdir -p "$d/bin" "$d/dir one" "$d/dir two"
+cat >"$d/bin/fclones" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '%s\n' "\$a"; done > "$d/argv"
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+chmod +x "$d/bin/fclones"
+touch "$d/dir one/decoy.log"
+real_one=$(cd -- "$d/dir one" && pwd -P)
+real_two=$(cd -- "$d/dir two" && pwd -P)
+(cd "$d/dir one" && PATH="$d/bin:$PATH" "$SCRIPT" \
+    --scope "$d/dir one" --exclude 'App Support' \
+    --scope="$d/dir two" --exclude '*.log') >/dev/null 2>&1 || true
+if grep -qxF "$real_one" "$d/argv" 2>/dev/null \
+    && grep -qxF "$real_two" "$d/argv" 2>/dev/null \
+    && grep -qxF 'App Support' "$d/argv" 2>/dev/null \
+    && grep -qxF '*.log' "$d/argv" 2>/dev/null; then
+    pass "multi-scope: spaced scopes and interleaved --exclude survive whole"
+else
+    fail "multi-scope: argv mangled (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
+fi
+
+# ---- multi-scope validation: root guard, missing, empty, dangling, cross-vol --
+# Every scope must pass the root guard, existence check, and same-volume check;
+# empty --scope= must not silently fall back to cwd, and a dangling --scope at
+# the end of argv must not consume a previously rotated flag.
+d="$WORK/multi-scope-guards"
+mkdir -p "$d/ok"
+rc=0
+err=$("$SCRIPT" --scope "$d/ok" --scope / 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*) fail "multi-scope: accepted / as a second --scope" ;;
+    *"refusing to dedupe '/' "*) pass "multi-scope: root guard refuses / even as a second scope" ;;
+    *) fail "multi-scope: unexpected error for second scope / (rc=$rc, err=$err)" ;;
+esac
+rc=0
+err=$("$SCRIPT" --scope "$d/ok" --scope "$d/missing" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*) fail "multi-scope: accepted nonexistent second --scope" ;;
+    *"scope not found"*) pass "multi-scope: nonexistent second scope is refused" ;;
+    *) fail "multi-scope: unexpected error for missing scope (rc=$rc, err=$err)" ;;
+esac
+rc=0
+err=$("$SCRIPT" --scope= 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*) fail "multi-scope: empty --scope= silently succeeded" ;;
+    *"scope not found"*) pass "multi-scope: empty --scope= is refused" ;;
+    *) fail "multi-scope: unexpected error for empty --scope= (rc=$rc, err=$err)" ;;
+esac
+rc=0
+err=$("$SCRIPT" --exclude '*.log' --scope 2>&1 >/dev/null) || rc=$?
+if [ "$rc" -ne 0 ]; then
+    pass "multi-scope: dangling --scope after another flag is refused"
+else
+    fail "multi-scope: dangling --scope was accepted (consumed a rotated arg)"
+fi
+# /dev is devfs on macOS, always a different st_dev from the APFS data volume.
+rc=0
+err=$("$SCRIPT" --scope "$d/ok" --scope /dev 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*) fail "multi-scope: accepted scopes on different filesystems" ;;
+    *"same volume"*) pass "multi-scope: cross-volume scopes are refused" ;;
+    *) fail "multi-scope: unexpected error for cross-volume scopes (rc=$rc, err=$err)" ;;
+esac
+
+# ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
+d="$WORK/install-multi-scope"
+mkdir -p "$d/bin" "$d/dir one" "$d/R&D"
+cat >"$d/bin/fclones" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '%s\n' "\$a"; done > "$d/argv"
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+cat >"$d/bin/pmset" <<'EOF'
+#!/bin/sh
+echo "Now drawing from 'AC Power'"
+EOF
+chmod +x "$d/bin/fclones" "$d/bin/pmset"
+rc=0
+"$HERE/../install-daily.sh" --print \
+    --scope "$d/dir one" --scope="$d/R&D" >"$d/job.plist" || rc=$?
+assert_eq "install multi-scope: --print accepts both --scope spellings" "$rc" "0"
+if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
+    pass "install multi-scope: the rendered job is a valid plist"
+else
+    fail "install multi-scope: the rendered job is not a valid plist"
+fi
+(
+    i=0
+    set --
+    while arg=$(plutil -extract "ProgramArguments.$i" raw -o - "$d/job.plist" 2>/dev/null); do
+        set -- "$@" "$arg"
+        i=$((i + 1))
+    done
+    PATH="$d/bin:$PATH" "$@"
+) >/dev/null 2>&1 || true
+real_one=$(cd -- "$d/dir one" && pwd -P)
+real_rd=$(cd -- "$d/R&D" && pwd -P)
+if grep -qxF -- "$real_one" "$d/argv" 2>/dev/null \
+    && grep -qxF -- "$real_rd" "$d/argv" 2>/dev/null; then
+    pass "install multi-scope: spaced and '&' scopes reach fclones whole"
+else
+    fail "install multi-scope: scopes mangled (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
+fi
+rc=0
+err=$("$HERE/../install-daily.sh" --print --scope "$d/dir one" --scope /dev 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*) fail "install multi-scope: accepted cross-volume scopes" ;;
+    *"same volume"*) pass "install multi-scope: cross-volume scopes are refused" ;;
+    *) fail "install multi-scope: unexpected error for cross-volume scopes (rc=$rc, err=$err)" ;;
+esac
+
 echo
 if [ "$FAILED" -eq 0 ]; then echo "all tests passed"; else echo "some tests FAILED"; fi
 [ "$FAILED" -eq 0 ] || exit "$FAILED"
