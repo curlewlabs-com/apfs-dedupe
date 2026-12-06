@@ -8,7 +8,7 @@
 #                       of /Users (every account). Needs sudo to install.
 #
 #   ./install-daily.sh                            # per-user agent; scope defaults to $HOME
-#   ./install-daily.sh --scope DIR                # per-user agent, custom scope
+#   ./install-daily.sh --scope DIR                # per-user agent, custom scope (repeatable)
 #   ./install-daily.sh --print                    # preview what would be installed; install nothing
 #   ./install-daily.sh --uninstall                # remove the per-user agent
 #   sudo ./install-daily.sh --system              # all-users daemon; scope defaults to /Users
@@ -71,17 +71,56 @@ xml_escape() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
-# POSIX sh has no arrays, so the excludes accumulate straight into their slice of
-# the plist's ProgramArguments: one --exclude <string> and one glob <string> each,
-# in the order given, so launchd hands the wrapper every glob as a single
-# argument that no shell expands.
+# POSIX sh has no arrays, so repeatable options (--exclude and --scope)
+# accumulate straight into their slice of the plist's ProgramArguments: one flag
+# <string> and one value <string> each, in the order given, so launchd hands the
+# wrapper every glob or path as a single argument that no shell expands.
 EXCLUDE_XML=""
 add_exclude() {
     EXCLUDE_XML="$EXCLUDE_XML$(printf '\n        <string>--exclude</string>\n        <string>%s</string>' "$(xml_escape "$1")")"
 }
 
+# Resolve each --scope to an absolute, real path (validating it exists) and
+# check all scopes sit on one volume. launchd runs the job from its own working
+# directory, so a relative scope stored in the plist would later resolve against
+# the wrong directory; checking same-volume here catches misconfigured jobs at
+# install time instead of failing silently at 02:00.
+SCOPE_XML=""
+SCOPES_DISPLAY=""
+FIRST_SCOPE=""
+FIRST_SCOPE_DEV=""
+add_scope() {
+    _raw="$1"
+    # Guard non-empty: macOS /bin/sh treats `cd ""` as a no-op rather than an error.
+    _resolved=$(
+        unset CDPATH
+        [ -n "$_raw" ] && cd -- "$_raw" 2>/dev/null && pwd -P
+    ) \
+        || {
+            echo "error: scope not found: $_raw" >&2
+            exit 1
+        }
+    _dev=$(/usr/bin/stat -f %d "$_resolved") || {
+        echo "error: cannot stat scope: $_resolved" >&2
+        exit 1
+    }
+    if [ -z "$FIRST_SCOPE" ]; then
+        FIRST_SCOPE="$_resolved"
+        FIRST_SCOPE_DEV="$_dev"
+        SCOPES_DISPLAY="$_resolved"
+    else
+        if [ "$_dev" != "$FIRST_SCOPE_DEV" ]; then
+            echo "error: all --scope paths must be on the same volume:" >&2
+            echo "       '$FIRST_SCOPE' and '$_resolved' are on different filesystems." >&2
+            echo "       APFS clonefile cannot clone across volumes; scan one volume per job." >&2
+            exit 1
+        fi
+        SCOPES_DISPLAY="$SCOPES_DISPLAY, $_resolved"
+    fi
+    SCOPE_XML="$SCOPE_XML$(printf '\n        <string>--scope</string>\n        <string>%s</string>' "$(xml_escape "$_resolved")")"
+}
+
 MODE="user"
-SCOPE=""
 MIN=""
 ACTION="install"
 while [ $# -gt 0 ]; do
@@ -91,11 +130,11 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --scope)
-            SCOPE="${2:?--scope needs a PATH}"
+            add_scope "${2:?--scope needs a PATH}"
             shift 2
             ;;
         --scope=*)
-            SCOPE="${1#--scope=}"
+            add_scope "${1#--scope=}"
             shift
             ;;
         --min)
@@ -148,7 +187,7 @@ if [ "$MODE" = "system" ]; then
     NEWSYSLOG_CONF="/etc/newsyslog.d/com.curlewlabs.apfs-dedupe.conf"
     LOG_ENV_XML=""
     DOMAIN="system"
-    : "${SCOPE:=/Users}"
+    DEFAULT_SCOPE="/Users"
     : "${MIN:=1M}"
     WORK_FLAGS_XML=$(printf '        <string>--min</string>\n        <string>%s</string>' "$(xml_escape "$MIN")")
 else
@@ -158,7 +197,7 @@ else
     NEWSYSLOG_CONF=""
     LOG_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
     DOMAIN="gui/$(id -u)"
-    : "${SCOPE:=$HOME}"
+    DEFAULT_SCOPE="$HOME"
     if [ -n "$MIN" ]; then
         WORK_FLAGS_XML=$(printf '        <string>--min</string>\n        <string>%s</string>' "$(xml_escape "$MIN")")
     else
@@ -166,18 +205,9 @@ else
     fi
 fi
 
-# Resolve the scope to an absolute, real path (validating it exists). launchd
-# runs the job from its own working directory, so a relative scope stored in
-# the plist would later resolve against the wrong directory.
-RAW_SCOPE="$SCOPE"
-SCOPE=$(
-    unset CDPATH
-    cd -- "$RAW_SCOPE" 2>/dev/null && pwd -P
-) \
-    || {
-        echo "error: scope not found: $RAW_SCOPE" >&2
-        exit 1
-    }
+if [ -z "$SCOPE_XML" ]; then
+    add_scope "$DEFAULT_SCOPE"
+fi
 
 # The interpreter the scheduled job runs the engine with, recorded by absolute
 # path in APFS_DEDUPE_PYTHON: launchd starts the job with a PATH of its own, on
@@ -235,9 +265,7 @@ gen_plist() {
         <string>$(xml_escape "$TOOL")</string>
         <string>--apply</string>
         <string>--require-ac</string>
-$WORK_FLAGS_XML$EXCLUDE_XML
-        <string>--scope</string>
-        <string>$(xml_escape "$SCOPE")</string>
+$WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -376,7 +404,7 @@ rc=0
 err=$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1) || rc=$?
 if [ "$MODE" = "system" ]; then who=root; else who=$(id -un); fi
 if [ "$rc" -eq 0 ]; then
-    echo "Installed: apfs-dedupe will run daily at 02:00 over $SCOPE (as $who), when on AC power."
+    echo "Installed: apfs-dedupe will run daily at 02:00 over $SCOPES_DISPLAY (as $who), when on AC power."
 else
     echo "Installed the plist at $PLIST, but launchctl could not load it from here" >&2
     echo "(rc=$rc)${err:+: $err}" >&2

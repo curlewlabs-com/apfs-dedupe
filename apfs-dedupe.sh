@@ -8,12 +8,13 @@
 #   sudo ./apfs-dedupe.sh                  # dry-run over /Users
 #   sudo ./apfs-dedupe.sh --apply          # actually reclaim
 #   ./apfs-dedupe.sh --scope ~/projects    # narrower scope, no sudo
+#   ./apfs-dedupe.sh --scope ~/a --scope ~/b  # multiple scopes (same volume)
 #
 # The default scope is all of /Users. Deduping across users is safe: each file
 # keeps its own owner/mode/ACL and only storage is shared -- see README.md.
 set -eu
 
-SCOPE="/Users"
+SCOPE_COUNT=0
 MIN="1M"
 MIN_SET=""
 APPLY=""
@@ -33,7 +34,8 @@ apfs-dedupe -- APFS clone deduplication for macOS.
 Usage: apfs-dedupe.sh [options]
 
   --apply          actually clone duplicates (default: dry-run, changes nothing)
-  --scope PATH     directory to scan (default: /Users)
+  --scope PATH     directory to scan (default: /Users); repeatable to dedupe
+                   across multiple directories on the same APFS volume
   --min SIZE       ignore files smaller than SIZE (default: 1M). A bare number
                    is BYTES (--min 100000 = ~98 KiB); add a suffix for units:
                    500K, 1M, 2G (decimal) or KiB/MiB/GiB (binary). The default
@@ -107,13 +109,13 @@ just the plan with a redirect and still watch progress on screen:
 EOF
 }
 
-# Parse options by rotating the positional parameters: each --exclude GLOB is
-# pushed back onto $@ as two words, so a glob containing spaces (e.g.
-# "Application Support") stays a single argument and is never word-split or
-# expanded against the cwd; every other option is consumed into a scalar and
-# dropped. argc counts only the original args, so when it hits zero the loop has
-# processed them all and $@ holds exactly the fclones --exclude pass-through
-# args (which must survive untouched until the fclones call below).
+# Parse options by rotating the positional parameters: each --exclude GLOB and
+# --scope PATH is pushed back onto $@ as a tagged pair, so paths or globs
+# containing spaces (e.g. "Application Support") stay a single argument and are
+# never word-split or expanded against the cwd; every other option is consumed
+# into a scalar and dropped. argc counts only the original args, so checking it
+# before reading $2 stops a dangling flag from consuming a rotated argument, and
+# when argc hits zero $@ holds exactly the user's --exclude and --scope pairs.
 argc=$#
 while [ "$argc" -gt 0 ]; do
     argc=$((argc - 1))
@@ -155,6 +157,10 @@ while [ "$argc" -gt 0 ]; do
             shift
             ;;
         --min)
+            [ "$argc" -gt 0 ] || {
+                echo "error: --min needs a SIZE" >&2
+                exit 2
+            }
             MIN="${2:?--min needs a SIZE}"
             MIN_SET=1
             shift 2
@@ -166,15 +172,25 @@ while [ "$argc" -gt 0 ]; do
             shift
             ;;
         --scope)
-            SCOPE="${2:?--scope needs a PATH}"
+            [ "$argc" -gt 0 ] || {
+                echo "error: --scope needs a PATH" >&2
+                exit 2
+            }
+            set -- "$@" --scope "$2"
+            SCOPE_COUNT=$((SCOPE_COUNT + 1))
             shift 2
             argc=$((argc - 1))
             ;;
         --scope=*)
-            SCOPE="${1#--scope=}"
+            set -- "$@" --scope "${1#--scope=}"
+            SCOPE_COUNT=$((SCOPE_COUNT + 1))
             shift
             ;;
         --exclude)
+            [ "$argc" -gt 0 ] || {
+                echo "error: --exclude needs a GLOB" >&2
+                exit 2
+            }
             set -- "$@" --exclude "${2:?--exclude needs a GLOB}"
             shift 2
             argc=$((argc - 1))
@@ -298,29 +314,90 @@ if [ -n "$APPLY" ]; then
     fi
 fi
 
-# Resolve to a canonical path (this also validates existence), then refuse the
-# whole-machine roots unless explicitly allowed. /Users (the default) and any
-# subdirectory are fine. The system volume is a sealed, read-only snapshot, so
-# Apple's system files cannot be modified regardless; but the writable
-# data-volume root would sweep /Library, /Applications, etc. -- not the point.
-RAW_SCOPE="$SCOPE"
-SCOPE=$(
-    unset CDPATH
-    cd -- "$RAW_SCOPE" 2>/dev/null && pwd -P
-) \
-    || {
-        echo "error: scope not found: $RAW_SCOPE" >&2
-        exit 1
-    }
-if [ -z "$ALLOW_ROOT" ]; then
-    case "$SCOPE" in
-        / | /System | /System/Volumes/Data)
-            echo "error: refusing to dedupe '$SCOPE' -- that sweeps system/Apple areas." >&2
-            echo "       Use /Users (the default) or a subdirectory; pass --allow-root to override." >&2
-            exit 1
+# Default to /Users when no --scope was given.
+if [ "$SCOPE_COUNT" -eq 0 ]; then
+    set -- "$@" --scope "/Users"
+fi
+
+# Resolve every --scope to a canonical path (this also validates existence),
+# refuse whole-machine roots unless explicitly allowed, and verify all scopes
+# sit on the same filesystem. /Users (the default) and any subdirectory are
+# fine. The system volume is a sealed, read-only snapshot, so Apple's system
+# files cannot be modified regardless; but the writable data-volume root would
+# sweep /Library, /Applications, etc. -- not the point.
+#
+# Same-volume check: APFS clonefile and renameatx_np (into WORK_DIR) cannot
+# cross volumes. Checking st_dev up front (even in dry-run) keeps the dry-run
+# plan honest and guarantees every file fclones finds under --one-fs shares
+# WORK_DIR's volume. /usr/bin/stat avoids GNU coreutils stat on PATH.
+#
+# This pass also replaces each raw scope with its canonical path (always
+# starting with /) while keeping both --scope PATH and --exclude GLOB pairs
+# tagged in $@, so prefilter.py can consume them directly and the fclones call
+# below can either drop the scopes (with --stdin) or strip the --scope tags.
+FIRST_SCOPE=""
+FIRST_SCOPE_DEV=""
+HAS_USERS_SCOPE=""
+SCOPES_DISPLAY=""
+WORK_DIR=""
+argc=$#
+while [ "$argc" -gt 0 ]; do
+    case "$1" in
+        --exclude)
+            set -- "$@" --exclude "$2"
+            shift 2
+            argc=$((argc - 2))
+            ;;
+        --scope)
+            RAW_SCOPE="$2"
+            # Guard non-empty: macOS /bin/sh treats `cd ""` as a no-op rather than an error.
+            SCOPE=$(
+                unset CDPATH
+                [ -n "$RAW_SCOPE" ] && cd -- "$RAW_SCOPE" 2>/dev/null && pwd -P
+            ) \
+                || {
+                    echo "error: scope not found: $RAW_SCOPE" >&2
+                    exit 1
+                }
+            if [ -z "$ALLOW_ROOT" ]; then
+                case "$SCOPE" in
+                    / | /System | /System/Volumes/Data)
+                        echo "error: refusing to dedupe '$SCOPE' -- that sweeps system/Apple areas." >&2
+                        echo "       Use /Users (the default) or a subdirectory; pass --allow-root to override." >&2
+                        exit 1
+                        ;;
+                esac
+            fi
+            SCOPE_DEV=$(/usr/bin/stat -f %d "$SCOPE") || {
+                echo "error: cannot stat scope: $SCOPE" >&2
+                exit 1
+            }
+            if [ -z "$FIRST_SCOPE" ]; then
+                FIRST_SCOPE="$SCOPE"
+                FIRST_SCOPE_DEV="$SCOPE_DEV"
+                # Clones and displaced files wait here, outside the trees being deduped; see
+                # open_work_dir in lib/apfs_syscalls.py. It sits under the first scope to
+                # stay on the same volume as every scope, which a swap needs.
+                WORK_DIR="$SCOPE/.apfsdedupe-work"
+                SCOPES_DISPLAY="$SCOPE"
+            else
+                if [ "$SCOPE_DEV" != "$FIRST_SCOPE_DEV" ]; then
+                    echo "error: all --scope paths must be on the same volume:" >&2
+                    echo "       '$FIRST_SCOPE' and '$SCOPE' are on different filesystems." >&2
+                    echo "       APFS clonefile cannot clone across volumes; run separately per volume." >&2
+                    exit 1
+                fi
+                SCOPES_DISPLAY="$SCOPES_DISPLAY, $SCOPE"
+            fi
+            if [ "$SCOPE" = "/Users" ]; then
+                HAS_USERS_SCOPE=1
+            fi
+            set -- "$@" --scope "$SCOPE"
+            shift 2
+            argc=$((argc - 2))
             ;;
     esac
-fi
+done
 
 command -v fclones >/dev/null 2>&1 || {
     echo "error: fclones not found -- install with: brew install fclones" >&2
@@ -343,14 +420,9 @@ find_python || exit 1
 
 # Reading other users' files under /Users requires root; without it fclones
 # silently skips what it cannot read, undercounting savings.
-if [ "$(id -u)" -ne 0 ] && [ "$SCOPE" = "/Users" ]; then
+if [ "$(id -u)" -ne 0 ] && [ -n "$HAS_USERS_SCOPE" ]; then
     echo "note: not running as root; files you cannot read will be skipped. Use sudo for /Users." >&2
 fi
-
-# Clones and displaced files wait here, outside the trees being deduped; see
-# open_work_dir in lib/apfs_syscalls.py. It sits under the scope to stay on
-# the same volume, which a swap needs.
-WORK_DIR="$SCOPE/.apfsdedupe-work"
 
 REPORT=$(mktemp)
 FCERR=$(mktemp)
@@ -437,14 +509,14 @@ set -- "$@" \
     --exclude '**/.Trash/**' \
     --exclude '**/.Trashes/**'
 
-echo "Scanning $SCOPE (files >= $MIN) with fclones..." >&2
+echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # --no-ignore --hidden: build caches and dotfiles are exactly where the dupes
 #   live, and fclones honours .gitignore + skips hidden by default.
 # --one-fs: never group across volumes, where clonefile would silently fall
 #   back to a full copy.
-# "$@" holds the --exclude pairs (the cloud-root and app-private defaults above
-# plus any the user passed), quoted so a glob with spaces stays one argument and
-# is not expanded against the cwd.
+# "$@" holds the canonicalized scope paths and all --exclude pairs (user-passed
+# plus the cloud-root, app-private, and Trash defaults), quoted so paths or
+# globs with spaces stay single arguments and are never expanded against cwd.
 #
 # fclones' stderr is captured rather than streamed. A run without Full Disk Access
 # is denied at readdir on every TCC-protected folder it meets (Desktop, Documents,
@@ -462,26 +534,26 @@ echo "Scanning $SCOPE (files >= $MIN) with fclones..." >&2
 # before it changes anything. fclones never prunes the cache.
 fclones_group() {
     if [ -n "$CACHE" ]; then
-        fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" "$@" --format json
+        fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
     else
-        fclones group --no-ignore --hidden --one-fs --min "$MIN" "$@" --format json
+        fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
     fi
 }
 
-# The prefilter (lib/prefilter.py) lists the scope first and holds back all but
+# The prefilter (lib/prefilter.py) lists the scopes first and holds back all but
 # one file of each set that already shares one data stream -- the clones an
 # earlier run made -- so a re-run does not hash them again. It gives fclones the
 # rest on stdin: the directories holding nothing withheld, which fclones walks as
-# usual, and the files of the few that do. It reads the same --exclude arguments,
-# and fclones still applies every filter to what it is given. When nothing is
-# withheld, or the prefilter cannot run here (status 3, reason on stderr), the
-# scan is the plain fclones walk.
+# usual, and the files of the few that do. It reads the same --scope and --exclude
+# arguments, and fclones still applies every filter to what it is given. When
+# nothing is withheld, or the prefilter cannot run here (status 3, reason on
+# stderr), the scan is the plain fclones walk.
 rc=0
 prc=0
 USE_SHARED=""
 scan_start=$(date +%s)
 if [ -n "$PREFILTER" ]; then
-    "$PYTHON" "$PREFILTER_ENGINE" --scope "$SCOPE" --min "$MIN" --shared-out "$SHARED" "$@" \
+    "$PYTHON" "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
         >"$ROOTS" 2>"$PFERR" || prc=$?
     if [ "$prc" -eq 0 ] && [ -s "$ROOTS" ]; then
         USE_SHARED=1
@@ -490,9 +562,42 @@ if [ -n "$PREFILTER" ]; then
     fi
 fi
 if [ -n "$USE_SHARED" ]; then
+    # fclones reads its paths from --stdin ($ROOTS); drop the --scope pairs so
+    # it does not walk the full scopes on top of the prefiltered list.
+    argc=$#
+    while [ "$argc" -gt 0 ]; do
+        case "$1" in
+            --exclude)
+                set -- "$@" --exclude "$2"
+                shift 2
+                argc=$((argc - 2))
+                ;;
+            --scope)
+                shift 2
+                argc=$((argc - 2))
+                ;;
+        esac
+    done
     fclones_group "$@" --stdin <"$ROOTS" >"$REPORT" 2>"$FCERR" || rc=$?
 else
-    fclones_group "$@" "$SCOPE" >"$REPORT" 2>"$FCERR" || rc=$?
+    # Plain walk: strip the --scope tags so each canonical path (always starting
+    # with /) becomes a positional path argument for fclones.
+    argc=$#
+    while [ "$argc" -gt 0 ]; do
+        case "$1" in
+            --exclude)
+                set -- "$@" --exclude "$2"
+                shift 2
+                argc=$((argc - 2))
+                ;;
+            --scope)
+                set -- "$@" "$2"
+                shift 2
+                argc=$((argc - 2))
+                ;;
+        esac
+    done
+    fclones_group "$@" >"$REPORT" 2>"$FCERR" || rc=$?
 fi
 scan_secs=$(($(date +%s) - scan_start))
 if [ -n "$PREFILTER" ] && [ -s "$PFERR" ]; then
