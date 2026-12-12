@@ -54,7 +54,7 @@ jobs:
       - name: install Rust
         env:
           # renovate: datasource=github-releases depName=rust-lang/rust
-          RUST_VERSION: 1.100.0
+          RUST_VERSION: 1.100.1
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
