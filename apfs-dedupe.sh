@@ -342,12 +342,9 @@ fi
 # a firmlink gives /Users a second path under /System/Volumes/Data.
 PROTECTED_IDS=""
 if [ -z "$ALLOW_ROOT" ]; then
+    # Every supported Mac (Apple silicon, so macOS 11 or later) has all three; a
+    # root that cannot be identified stops the run, so the guard never opens.
     for root in / /System /System/Volumes/Data; do
-        # The separate data volume first appears in macOS 10.15; a root that
-        # exists but cannot be identified stops the run, so the guard never opens.
-        if [ "$root" = /System/Volumes/Data ] && [ ! -e "$root" ]; then
-            continue
-        fi
         root_id=$(/usr/bin/stat -f '%d:%i' "$root") || {
             echo "error: cannot stat $root to keep it out of the scan; pass --allow-root to skip this check." >&2
             exit 1

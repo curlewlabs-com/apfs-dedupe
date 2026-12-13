@@ -179,7 +179,9 @@ fi
 # exist and there is nothing to refuse. PATH leaves out fclones, so a guard that
 # regresses stops at the missing scanner instead of scanning the machine.
 for root in / /System /System/Volumes/Data /system/volumes/data /SYSTEM; do
-    [ -d "$root" ] || continue
+    case "$root" in
+        /system/* | /SYSTEM) [ -d "$root" ] || continue ;;
+    esac
     rc=0
     err=$(PATH=/usr/bin:/bin "$SCRIPT" --scope "$root" 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
@@ -1462,7 +1464,7 @@ fi
 d="$WORK/multi-scope-guards"
 mkdir -p "$d/ok"
 rc=0
-err=$("$SCRIPT" --scope "$d/ok" --scope / 2>&1 >/dev/null) || rc=$?
+err=$(PATH=/usr/bin:/bin "$SCRIPT" --scope "$d/ok" --scope / 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     0:*) fail "multi-scope: accepted / as a second --scope" ;;
     *"refusing to dedupe '/' "*) pass "multi-scope: root guard refuses / even as a second scope" ;;
