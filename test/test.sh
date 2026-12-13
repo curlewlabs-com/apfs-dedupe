@@ -174,9 +174,19 @@ fi
 
 # ---- the /Users-not-/ guard refuses whole-machine roots ----
 # (the guard runs before the fclones check, so this needs no fclones on PATH)
-rc=0
-"$SCRIPT" --scope / >/dev/null 2>&1 || rc=$?
-if [ "$rc" -ne 0 ]; then pass "guard: refuses --scope /"; else fail "guard: did not refuse --scope /"; fi
+# A case variant names the same directory on a case-insensitive volume, so the
+# guard has to match it by identity; on a case-sensitive one the variant does not
+# exist and there is nothing to refuse.
+for root in / /System /System/Volumes/Data /system/volumes/data /SYSTEM; do
+    [ -d "$root" ] || continue
+    rc=0
+    err=$("$SCRIPT" --scope "$root" 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        0:*) fail "guard: did not refuse --scope $root" ;;
+        *"refusing to dedupe"*) pass "guard: refuses --scope $root" ;;
+        *) fail "guard: --scope $root failed for another reason (got: $err)" ;;
+    esac
+done
 
 # ---- privileged ops are fd-anchored, so a swapped parent directory
 # cannot redirect the clone (root symlink/TOCTOU privilege-escalation guard) ----

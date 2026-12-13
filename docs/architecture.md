@@ -502,7 +502,8 @@ Documents`), third-party File Providers (`~/Library/CloudStorage`), and Photos
   is one APFS volume, so there is no cross-volume hazard either.
 - **Refuses whole-machine roots.** `--scope /` and the data-volume root
   (`/System/Volumes/Data`) are rejected unless `--allow-root`, to keep the tool
-  aimed at user data. The system volume is a sealed read-only snapshot, so Apple's
+  aimed at user data. A scope is matched to them by device and inode, so a case
+  variant such as `/system/volumes/data` is refused too. The system volume is a sealed read-only snapshot, so Apple's
   system files cannot be modified in any case - they would error and be skipped.
 
 ## Bounding the scheduled-run log

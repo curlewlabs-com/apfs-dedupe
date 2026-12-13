@@ -335,6 +335,18 @@ fi
 # starting with /) while keeping both --scope PATH and --exclude GLOB pairs
 # tagged in $@, so prefilter.py can consume them directly and the fclones call
 # below can either drop the scopes (with --stdin) or strip the --scope tags.
+#
+# Scopes are matched against the protected roots and /Users by device and inode,
+# not by path text: on a case-insensitive volume `pwd -P` keeps the case that was
+# typed, so /system/volumes/data is the data-volume root under another name, and
+# a firmlink gives /Users a second path under /System/Volumes/Data.
+PROTECTED_IDS=""
+for root in / /System /System/Volumes/Data; do
+    if root_id=$(/usr/bin/stat -f '%d:%i' "$root" 2>/dev/null); then
+        PROTECTED_IDS="$PROTECTED_IDS $root_id"
+    fi
+done
+USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
 FIRST_SCOPE=""
 FIRST_SCOPE_DEV=""
 HAS_USERS_SCOPE=""
@@ -359,19 +371,20 @@ while [ "$argc" -gt 0 ]; do
                     echo "error: scope not found: $RAW_SCOPE" >&2
                     exit 1
                 }
+            SCOPE_ID=$(/usr/bin/stat -f '%d:%i' "$SCOPE") || {
+                echo "error: cannot stat scope: $SCOPE" >&2
+                exit 1
+            }
+            SCOPE_DEV=${SCOPE_ID%%:*}
             if [ -z "$ALLOW_ROOT" ]; then
-                case "$SCOPE" in
-                    / | /System | /System/Volumes/Data)
+                case " $PROTECTED_IDS " in
+                    *" $SCOPE_ID "*)
                         echo "error: refusing to dedupe '$SCOPE' -- that sweeps system/Apple areas." >&2
                         echo "       Use /Users (the default) or a subdirectory; pass --allow-root to override." >&2
                         exit 1
                         ;;
                 esac
             fi
-            SCOPE_DEV=$(/usr/bin/stat -f %d "$SCOPE") || {
-                echo "error: cannot stat scope: $SCOPE" >&2
-                exit 1
-            }
             if [ -z "$FIRST_SCOPE" ]; then
                 FIRST_SCOPE="$SCOPE"
                 FIRST_SCOPE_DEV="$SCOPE_DEV"
@@ -389,7 +402,7 @@ while [ "$argc" -gt 0 ]; do
                 fi
                 SCOPES_DISPLAY="$SCOPES_DISPLAY, $SCOPE"
             fi
-            if [ "$SCOPE" = "/Users" ]; then
+            if [ "$SCOPE_ID" = "$USERS_ID" ]; then
                 HAS_USERS_SCOPE=1
             fi
             set -- "$@" --scope "$SCOPE"
