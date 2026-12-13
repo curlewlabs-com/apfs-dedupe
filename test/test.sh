@@ -176,11 +176,12 @@ fi
 # (the guard runs before the fclones check, so this needs no fclones on PATH)
 # A case variant names the same directory on a case-insensitive volume, so the
 # guard has to match it by identity; on a case-sensitive one the variant does not
-# exist and there is nothing to refuse.
+# exist and there is nothing to refuse. PATH leaves out fclones, so a guard that
+# regresses stops at the missing scanner instead of scanning the machine.
 for root in / /System /System/Volumes/Data /system/volumes/data /SYSTEM; do
     [ -d "$root" ] || continue
     rc=0
-    err=$("$SCRIPT" --scope "$root" 2>&1 >/dev/null) || rc=$?
+    err=$(PATH=/usr/bin:/bin "$SCRIPT" --scope "$root" 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
         0:*) fail "guard: did not refuse --scope $root" ;;
         *"refusing to dedupe"*) pass "guard: refuses --scope $root" ;;
