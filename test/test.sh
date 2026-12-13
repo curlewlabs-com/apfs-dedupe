@@ -1485,12 +1485,12 @@ case "$rc:$err" in
     *) fail "multi-scope: unexpected error for empty --scope= (rc=$rc, err=$err)" ;;
 esac
 rc=0
-err=$("$SCRIPT" --exclude '*.log' --scope 2>&1 >/dev/null) || rc=$?
-if [ "$rc" -ne 0 ]; then
-    pass "multi-scope: dangling --scope after another flag is refused"
-else
-    fail "multi-scope: dangling --scope was accepted (consumed a rotated arg)"
-fi
+err=$(PATH=/usr/bin:/bin "$SCRIPT" --exclude '*.log' --scope 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*) fail "multi-scope: dangling --scope was accepted (consumed a rotated arg)" ;;
+    *"--scope needs a PATH"*) pass "multi-scope: dangling --scope after another flag is refused" ;;
+    *) fail "multi-scope: unexpected error for a dangling --scope (rc=$rc, err=$err)" ;;
+esac
 # /dev is devfs on macOS, always a different st_dev from the APFS data volume.
 rc=0
 err=$("$SCRIPT" --scope "$d/ok" --scope /dev 2>&1 >/dev/null) || rc=$?
