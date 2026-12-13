@@ -688,8 +688,11 @@ def check(
     # clone set with itself. Collapsed to one spelling, an --exclude that tells the
     # spellings apart would select other files than fclones does from the scopes
     # as given. The same text given twice is one scope.
+    distinct = list(dict.fromkeys(s.rstrip("/") or "/" for s in scope_list))
+    if len(distinct) < 2:
+        return None
     seen: list[tuple[str, str]] = []
-    for scope in dict.fromkeys(s.rstrip("/") or "/" for s in scope_list):
+    for scope in distinct:
         try:
             key = _volume_key(scope)
         except OSError as e:

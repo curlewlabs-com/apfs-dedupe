@@ -608,42 +608,15 @@ def test_multi_scope(root: Path) -> None:
             reason is not None and "overlap" in reason,
             str(reason),
         )
-    for name, scopes in (
-        ("the same text twice", [d / "a", d / "a"]),
-        ("a trailing slash", [d / "a", Path(str(d / "a") + "/")]),
-        ("a sibling whose name extends another's", [d / "a", d / "ab"]),
+    a = str(d / "a")
+    for name, texts in (
+        ("one scope", [a]),
+        ("the same text twice", [a, a]),
+        ("a trailing slash", [a, a + "/"]),
+        ("a sibling whose name extends another's", [a, str(d / "ab")]),
     ):
-        reason = prefilter.check([str(p) for p in scopes], "1", [])
+        reason = prefilter.check(texts, "1", [])
         check(f"multi-scope: check accepts {name}", reason is None, str(reason))
-
-    # The case the overlap rule exists for, end to end: the inner scope sits
-    # behind a directory that can be entered but not listed, so the outer walk
-    # cannot reach it, and the prefilter must leave the scan to fclones.
-    gate = d / "a" / "gate"
-    (gate / "inner").mkdir(parents=True)
-    gate.chmod(0o111)
-    try:
-        with open(os.devnull, "w") as devnull:
-            rc = prefilter.main(
-                [
-                    "--scope",
-                    str(d / "a"),
-                    "--scope",
-                    str(gate / "inner"),
-                    "--min",
-                    "1",
-                    "--shared-out",
-                    str(root / "multi-gate.json"),
-                ],
-                stdout=devnull,
-            )
-    finally:
-        gate.chmod(0o755)
-    check(
-        "multi-scope: an inner scope behind an unlistable directory leaves the scan to fclones",
-        rc == prefilter.FALLBACK,
-        f"rc={rc}",
-    )
 
 
 def main() -> int:

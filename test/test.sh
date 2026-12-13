@@ -1390,6 +1390,25 @@ case "$rc:$err" in
     *) fail "work dir: non-private directory not refused (rc=$rc, error=$err)" ;;
 esac
 
+# ---- an inner scope behind an unlistable directory is still scanned ----
+# The prefilter used to reach a scope nested in another only through the outer
+# walk, which stops at a directory that can be entered but not listed, so the
+# inner scope was never scanned. The clone pair in the outer tree is what makes
+# the prefilter hand fclones a list instead of the scopes.
+d="$WORK/gated-scope"
+mkdir -p "$d/outer/gate/inner"
+head -c 65536 /dev/urandom >"$d/outer/c1"
+cp -c "$d/outer/c1" "$d/outer/c2"
+head -c 65536 /dev/urandom >"$d/outer/gate/inner/d1"
+cp "$d/outer/gate/inner/d1" "$d/outer/gate/inner/d2"
+chmod 111 "$d/outer/gate"
+out=$("$SCRIPT" --scope "$d/outer" --scope "$d/outer/gate/inner" --min 1 2>/dev/null) || true
+chmod 755 "$d/outer/gate"
+case "$out" in
+    *"would clone $d/outer/gate/inner/d1 -> $d/outer/gate/inner/d2"*) pass "multi-scope: an inner scope behind an unlistable directory is scanned" ;;
+    *) fail "multi-scope: an inner scope behind an unlistable directory was not scanned (got: $out)" ;;
+esac
+
 # ---- repeatable --scope dedupes across multiple directories on one volume ----
 # Real fclones + real clonefile: two scoped directories with an identical file
 # each, plus a third unscoped sibling holding another copy. Dry-run and --apply

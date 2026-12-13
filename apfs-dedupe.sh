@@ -80,6 +80,7 @@ Usage: apfs-dedupe.sh [options]
                    files that already share all their storage with an identical
                    file (APFS clones from an earlier run) are not given to
                    fclones to hash; the apply still checks each one.
+                   Overlapping scopes are always hashed in full.
   --require-ac     skip the run (exit 0, changing nothing) if not on AC power. For
                    unattended/scheduled use so a laptop on battery -- e.g. during a
                    power outage -- defers this best-effort sweep to the next run on
