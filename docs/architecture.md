@@ -170,6 +170,13 @@ included. A process scan before the swap is racy for the same reason a compare i
 
 **The order that works: swap, then check.** After the swap the original is in the
 private work directory, with no name in the user's tree, so nothing new can open it.
+Private means owned by the running user, mode 0700, and no ACL entries: an entry,
+set on the directory or inherited from the one above when it was made, can let
+another user into a 0700 directory, so a work directory with any is refused and
+the run stops, leaving the ACL for the operator to deal with. These checks rely
+on the volume honouring ownership: on a volume mounted with "Ignore ownership on
+this volume", macOS can treat another local user as the owner, so a root run
+should not be pointed at one.
 Anyone still able to write it already holds it, and those holders are visible to
 `libproc`, so a scan taken after the swap cannot go stale. Each pending swap settles
 against one scan:
@@ -301,6 +308,23 @@ cache. A stale entry (a file changed without its mtime moving) can only put a
 file in the wrong group; the apply compares the bytes before it changes anything,
 so the cost is a skipped file, and a dry-run could list it. `fclones` never prunes
 the cache, so it grows with every file it has seen; deleting the directory resets it.
+`fclones` also locks the cache's database when it opens it, so of two runs at
+once the second used to fail outright. The wrapper starts the cached `fclones`
+through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache
+directory and then becomes `fclones` by `exec`, so the lock is on a descriptor
+`fclones` itself holds and lasts exactly as long as the database is open. A run
+that finds it held when it reaches its hashing step, after the prefilter's
+listing, stops there with a note on stderr, no plan or summary and exit status
+0, having changed nothing: two runs over one scope would share its work
+directory, where the second could take the first one's displaced originals for
+leftovers. The lock is held only while `fclones` hashes, so this stops a run
+that starts while another is hashing, not one that starts while another is
+applying. A run that cannot take the lock at all hashes without the cache.
+Locking the directory rather than a file beside it adds nothing to the tree for
+a scan to find. The lock follows the directory it opened, so deleting or
+replacing the cache while a run uses it would let the next run lock a new
+directory while the old database is still open; the cache is deleted by hand
+only when no run is using it.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which
@@ -492,6 +516,9 @@ Documents`), third-party File Providers (`~/Library/CloudStorage`), and Photos
   logging, and a log that goes quiet for an hour looks the same whether the run is
   healthy or hung. The lines give a percentage rather than a time remaining, since a
   report starts with its biggest files and the early rate says little about the rest.
+- **A run that finds another run holding the hash cache prints one note.** It
+  stops before the apply engine starts, so there is no plan and no summary: one
+  stderr line and exit status 0 (see "fclones' hash cache" above).
 - **An `--apply` run prints a summary, not a line per clone.** A nightly `/Users`
   sweep can clone tens of thousands of files, and one `cloned ...` line each would
   bury the log. So `--apply` emits only the run summary by default, and `--verbose`

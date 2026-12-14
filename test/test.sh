@@ -20,6 +20,11 @@ HERE=$(
 ENGINE="$HERE/../lib/apply.py"
 SCRIPT="$HERE/../apfs-dedupe.sh"
 WORK=$(mktemp -d /private/tmp/apfsdedupe-test.XXXXXX)
+# A home of the suite's own: fclones keeps its hash cache, which the wrapper
+# locks, under HOME, and a test run must neither use nor contend for the invoking user's.
+HOME="$WORK/home"
+mkdir -p "$HOME"
+export HOME
 # shellcheck disable=SC2329  # invoked indirectly via the trap below
 cleanup() {
     chflags -R nouchg "$WORK" 2>/dev/null || true
@@ -1108,6 +1113,97 @@ case "$note2" in
     *) pass "snapshots: no note when there are no local snapshots" ;;
 esac
 
+# ---- a run that overlaps another does nothing and says so ----
+# fclones locks its hash database on open, so the second of two runs sharing it
+# failed outright, and two runs over one scope would share its work directory.
+# The cached fclones now starts holding a lock on the cache directory, and a run
+# that finds it held stops, changing nothing. The first run here is a real
+# wrapper run whose stub fclones parks mid-hash until released; the wrapper is
+# then killed, so the lock under test is the one fclones holds. Its temp files
+# go to the scratch tree, since the kill skips its cleanup.
+d="$WORK/cachelock"
+mkdir -p "$d/bin" "$d/scope" "$d/home" "$d/tmp"
+cat >"$d/bin/fclones" <<EOF
+#!/bin/sh
+if mv "$d/park" "$d/parked" 2>/dev/null; then
+    printf '%s\n' "\$@" >"$d/argv.first"
+    printf '%s\n' "\$\$" >"$d/started.tmp"
+    mv "$d/started.tmp" "$d/started"
+    # Parked until released, or until the scratch tree is gone with the suite;
+    # the bound is only a backstop for a broken fixture.
+    i=0
+    while [ ! -f "$d/release" ] && [ -d "$d" ] && [ "\$i" -lt 3000 ]; do
+        sleep 0.1
+        i=\$((i + 1))
+    done
+else
+    printf '%s\n' "\$@" >"$d/argv"
+fi
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+chmod +x "$d/bin/fclones"
+: >"$d/park"
+TMPDIR="$d/tmp" HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 &
+first=$!
+# Bounded wait for the first run to be hashing; it normally takes well under a second.
+i=0
+while [ ! -f "$d/started" ] && [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+if [ -f "$d/started" ]; then
+    # The lock is fclones' own, not the wrapper's: with the first wrapper gone
+    # and its fclones still hashing, the cache is still taken.
+    kill -KILL "$first" 2>/dev/null || true
+    wait "$first" 2>/dev/null || true
+    if kill -0 "$(cat "$d/started")" 2>/dev/null; then
+        pass "cache lock: the first run's fclones outlives its wrapper"
+    else
+        fail "cache lock: the first run's fclones did not outlive its wrapper"
+    fi
+    rm -f "$d/argv"
+    rc=0
+    err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+    assert_eq "cache lock: a run overlapping another exits cleanly" "$rc" 0
+    case "$err" in
+        *"another apfs-dedupe run is in progress"*"this run did nothing"*) pass "cache lock: the overlapping run says another run is in progress" ;;
+        *) fail "cache lock: the overlapping run did not say so (got: $err)" ;;
+    esac
+    if [ -f "$d/argv" ]; then
+        fail "cache lock: the overlapping run went on to scan"
+    else
+        pass "cache lock: the overlapping run does not scan"
+    fi
+else
+    fail "cache lock: the first run never reached fclones"
+fi
+: >"$d/release"
+if grep -qx -- '--cache' "$d/argv.first"; then pass "cache lock: the run holding the lock uses the cache"; else fail "cache lock: the run holding the lock did not use the cache"; fi
+# A lock that cannot be taken at all (here the cache directory cannot be made)
+# also leaves the scan uncached rather than failing it.
+mkdir -p "$d/locked-home"
+chmod 555 "$d/locked-home"
+rm -f "$d/argv"
+rc=0
+err=$(HOME="$d/locked-home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+chmod 755 "$d/locked-home"
+assert_eq "cache lock: a run that cannot take the lock succeeds" "$rc" 0
+case "$err" in
+    *"cannot lock the hash cache"*"$d/locked-home"*) pass "cache lock: a run that cannot take the lock says why" ;;
+    *) fail "cache lock: a run that cannot take the lock did not say why (got: $err)" ;;
+esac
+if [ ! -f "$d/argv" ]; then
+    fail "cache lock: a run that cannot take the lock never ran fclones"
+elif grep -qx -- '--cache' "$d/argv"; then
+    fail "cache lock: a run that cannot take the lock still used the cache"
+else
+    pass "cache lock: a run that cannot take the lock hashes without the cache"
+fi
+case "$err" in
+    *"could not be read"*) fail "cache lock: the lock failure was counted as an unreadable folder (got: $err)" ;;
+    *) pass "cache lock: the lock failure is not counted as an unreadable folder" ;;
+esac
+
 # ---- the per-user agent caps its own log so a daily scheduled run cannot grow it
 # without bound. When APFS_DEDUPE_LOGFILE names a file over the size cap, the run
 # gzips a copy aside and truncates the original in place (copytruncate -- the agent
@@ -1445,8 +1541,52 @@ cp "$d/tree/.apfsdedupe-work/kept" "$d/tree/a/also"
 sh "$SCRIPT" --scope "$d/tree" --min 1 --apply >"$d/out" 2>&1
 assert_eq "work dir: a run does not delete what an earlier run kept" "$(cat "$d/tree/.apfsdedupe-work/kept")" "planted"
 case "$(cat "$d/out")" in
-    *"left by an interrupted run"*) pass "work dir: a run reports what is left there" ;;
+    *"left by an interrupted run"*"once no apfs-dedupe run is using this directory"*) pass "work dir: a run reports what is left there" ;;
     *) fail "work dir: leftovers not reported" ;;
+esac
+
+# Mode bits are not the whole of privacy: an ACL entry, set on the directory or
+# inherited when it was made, can let another user add, rename or remove entries
+# in a 0700 directory that a root run moves other users' files through. Such a
+# work directory is refused and its ACL left as it is, both for one that already
+# exists and for one the run makes under a directory with an inheritable entry.
+d="$WORK/acl-workdir"
+mkdir -m 700 "$d"
+chmod +a "everyone allow list,add_file,delete_child" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+# shellcheck disable=SC2012  # ls -le is how the shell reads a directory's ACL
+acl_after=$(ls -led "$d" | tail -n +2)
+case "$rc:$err" in
+    1:*"work directory has ACL entries"*) pass "work dir: one with an ACL entry is refused" ;;
+    *) fail "work dir: one with an ACL entry was not refused (rc=$rc, error=$err)" ;;
+esac
+case "$acl_after" in
+    *"allow list,add_file,delete_child"*) pass "work dir: a refused directory keeps its ACL" ;;
+    *) fail "work dir: a refused directory lost its ACL (got: $acl_after)" ;;
+esac
+d="$WORK/acl-parent"
+mkdir "$d"
+chmod +a "everyone allow list,add_file,delete_child,directory_inherit" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1) || rc=$?
+case "$rc:$err" in
+    1:*"work directory has ACL entries"*) pass "work dir: one that inherits an ACL entry is refused" ;;
+    *) fail "work dir: one that inherits an ACL entry was not refused (rc=$rc, error=$err)" ;;
+esac
+
+# An ACL that cannot be read is not taken as no ACL: the run stops on the error.
+# The owner is denied reading the directory's security record, so the read
+# itself fails.
+d="$WORK/acl-unreadable"
+mkdir -m 700 "$d"
+chmod +a "user:$(id -un) deny readsecurity" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+chmod -N "$d"
+case "$rc:$err" in
+    1:*"cannot use work directory $d"*"Permission denied"*) pass "work dir: one whose ACL cannot be read is refused, with the read error" ;;
+    *) fail "work dir: one whose ACL cannot be read was not refused (rc=$rc, error=$err)" ;;
 esac
 
 # Displaced files may hold other users' data. Reject a pre-existing work

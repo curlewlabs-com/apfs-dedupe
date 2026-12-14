@@ -8,8 +8,9 @@ import ctypes.util
 import errno
 import os
 import stat
+import struct
 from collections.abc import Generator
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
     from apply import Basename, FullPath
@@ -57,6 +58,16 @@ ACL_FIRST_ENTRY = 0
 ACL_NEXT_ENTRY = -1
 ACL_EXTENDED_DENY = 2
 ACL_DELETE = 1 << 4
+# getattrlist(2) for a file's ACL, from <sys/attr.h>, and the layout of what it
+# returns, from <sys/kauth.h>: a kauth_filesec whose ACL entry count follows a
+# magic number and two GUIDs, NOACL meaning the file has none.
+ATTR_BIT_MAP_COUNT = 5
+ATTR_CMN_RETURNED_ATTRS = 0x80000000
+ATTR_CMN_OWNERID = 0x00008000
+ATTR_CMN_ACCESSMASK = 0x00020000
+ATTR_CMN_EXTENDED_SECURITY = 0x00400000
+KAUTH_FILESEC_MAGIC = 0x012CC16D
+KAUTH_FILESEC_NOACL = 0xFFFFFFFF
 
 libsystem = ctypes.CDLL(ctypes.util.find_library("System"), use_errno=True)
 # int clonefileat(int src_dirfd, const char *src, int dst_dirfd,
@@ -124,6 +135,28 @@ libsystem.acl_get_perm_np.argtypes = (ctypes.c_void_p, ctypes.c_int)
 libsystem.acl_get_perm_np.restype = ctypes.c_int
 libsystem.acl_free.argtypes = (ctypes.c_void_p,)
 libsystem.acl_free.restype = ctypes.c_int
+# int fgetattrlist(int fd, struct attrlist *, void *buf, size_t, uint32_t options)
+#                                                                  <sys/attr.h>
+libsystem.fgetattrlist.argtypes = (
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_uint32,
+)
+libsystem.fgetattrlist.restype = ctypes.c_int
+
+
+class _AttrList(ctypes.Structure):
+    _fields_ = [
+        ("bitmapcount", ctypes.c_ushort),
+        ("reserved", ctypes.c_uint16),
+        ("commonattr", ctypes.c_uint32),
+        ("volattr", ctypes.c_uint32),
+        ("dirattr", ctypes.c_uint32),
+        ("fileattr", ctypes.c_uint32),
+        ("forkattr", ctypes.c_uint32),
+    ]
 
 
 def _raise_errno() -> NoReturn:
@@ -225,21 +258,101 @@ def open_fd(name: Basename, flags: int, dirfd: int) -> Generator[int, None, None
         os.close(fd)
 
 
+class _Privacy(NamedTuple):
+    owner: int
+    mode: int
+    has_acl: bool
+
+
+def _privacy(fd: int) -> _Privacy | None:
+    """The owner, mode and whether there is any ACL entry, for the directory open
+    on fd, from one read of the kernel's record, so the three describe the same
+    moment. None when the record cannot be read as complete; a failed read
+    raises. A security record counts as an ACL unless it explicitly says none."""
+    want = (
+        ATTR_CMN_RETURNED_ATTRS
+        | ATTR_CMN_OWNERID
+        | ATTR_CMN_ACCESSMASK
+        | ATTR_CMN_EXTENDED_SECURITY
+    )
+    attrs = _AttrList(ATTR_BIT_MAP_COUNT, 0, want)
+    buf = ctypes.create_string_buffer(4096)
+    if libsystem.fgetattrlist(fd, ctypes.byref(attrs), buf, len(buf), 0) != 0:
+        _raise_errno()
+    raw = buf.raw
+    # u_int32_t length (what the kernel filled); attribute_set_t returned (five
+    # words); then the requested attributes in bit order: owner uid, access
+    # mask, and the attrreference_t for the security record. Nothing is read
+    # past what the kernel says it filled.
+    (filled,) = struct.unpack_from("<I", raw, 0)
+    if filled < 32 or filled > len(raw):
+        return None
+    (returned,) = struct.unpack_from("<I", raw, 4)
+    needed = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OWNERID | ATTR_CMN_ACCESSMASK
+    if returned & needed != needed:
+        return None
+    owner, mode = struct.unpack_from("<II", raw, 24)
+    if not returned & ATTR_CMN_EXTENDED_SECURITY:
+        # No security record. The attribute would also be left out by a
+        # filesystem without ACL support, but the apply runs only on APFS, which
+        # has it; on any other volume no clone is made and nothing passes through
+        # the work directory.
+        return _Privacy(owner, mode, False)
+    if filled < 40:
+        return None
+    offset, length = struct.unpack_from("<iI", raw, 32)
+    start = 32 + offset
+    # kauth_filesec: magic, owner GUID, group GUID, then the kauth_acl header
+    # (entry count, flags). The whole header, and the whole record as declared,
+    # must lie within what the kernel filled.
+    header = 4 + 32 + 4 + 4
+    if length < header or start < 40 or start + length > filled:
+        return None
+    (magic,) = struct.unpack_from("<I", raw, start)
+    (count,) = struct.unpack_from("<I", raw, start + 36)
+    if magic != KAUTH_FILESEC_MAGIC:
+        return _Privacy(owner, mode, True)
+    return _Privacy(owner, mode, count not in (0, KAUTH_FILESEC_NOACL))
+
+
 def open_work_dir(path: FullPath) -> int:
     """Create and open the private directory that holds clones before a swap and
     displaced files after one. Temps live here rather than beside the duplicate
     so that tools watching the tree never see one: a displaced file waits a
     while, and `git status` reading it as untracked would fail a clean checkout.
     It must be ours and closed to everyone else, because a root run moves other
-    users' files through it."""
+    users' files through it. Mode bits are not the whole answer: an ACL entry,
+    set on it or inherited from its parent when it was made, can let another
+    user add, rename or remove entries in a 0700 directory. One with any entry is
+    refused and left as it is; the tool does not clear ACLs."""
     with contextlib.suppress(FileExistsError):
         os.mkdir(path, 0o700)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | O_NOFOLLOW_ANY | os.O_CLOEXEC)
-    st = os.fstat(fd)
-    if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+    try:
+        seen = _privacy(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    if seen is None:
+        os.close(fd)
+        raise PermissionError(
+            errno.EPERM,
+            "cannot read the work directory's owner, mode and ACL as a whole",
+            path,
+        )
+    if seen.owner != os.geteuid() or stat.S_IMODE(seen.mode) & 0o077:
         os.close(fd)
         raise PermissionError(
             errno.EPERM, "work directory is not private to this user", path
+        )
+    if seen.has_acl:
+        os.close(fd)
+        raise PermissionError(
+            errno.EPERM,
+            "work directory has ACL entries, which can open it to other users; "
+            "inspect this directory's ACL (ls -led) and have it corrected, "
+            "then run again",
+            path,
         )
     return fd
 
