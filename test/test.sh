@@ -200,6 +200,13 @@ case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a locked member of a shared pair still counts as already saved" ;;
     *) fail "fail-safe: a locked member of a shared pair lost its already-saved count (got: $dry)" ;;
 esac
+chflags uchg "$d/canon"
+dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+chflags nouchg "$d/canon"
+case "$dry" in
+    *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a shared pair with a locked canonical still counts as already saved" ;;
+    *) fail "fail-safe: a shared pair with a locked canonical lost its already-saved count (got: $dry)" ;;
+esac
 
 # ---- false-equal guard -- same size, different bytes, must NOT clone ----
 d="$WORK/falseeq"
