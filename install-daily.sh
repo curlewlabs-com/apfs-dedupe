@@ -138,6 +138,14 @@ ACTION="install"
 # uninstall uses no scope and is never refused over one (gone, inside the cache,
 # on another volume), while --uninstall ... --print still checks them.
 argc=$#
+# An option's value has to be among the arguments still to be read, not a scope
+# already put on the end.
+need_value() {
+    [ "$argc" -ge 2 ] || {
+        echo "$1" >&2
+        exit 2
+    }
+}
 while [ "$argc" -gt 0 ]; do
     case "$1" in
         --system)
@@ -146,7 +154,8 @@ while [ "$argc" -gt 0 ]; do
             argc=$((argc - 1))
             ;;
         --scope)
-            set -- "$@" "${2:?--scope needs a PATH}"
+            need_value "--scope needs a PATH"
+            set -- "$@" "$2"
             shift 2
             argc=$((argc - 2))
             ;;
@@ -156,7 +165,8 @@ while [ "$argc" -gt 0 ]; do
             argc=$((argc - 1))
             ;;
         --min)
-            MIN="${2:?--min needs a SIZE}"
+            need_value "--min needs a SIZE"
+            MIN="$2"
             shift 2
             argc=$((argc - 2))
             ;;
@@ -166,7 +176,8 @@ while [ "$argc" -gt 0 ]; do
             argc=$((argc - 1))
             ;;
         --exclude)
-            add_exclude "${2:?--exclude needs a GLOB}"
+            need_value "--exclude needs a GLOB"
+            add_exclude "$2"
             shift 2
             argc=$((argc - 2))
             ;;
