@@ -588,6 +588,9 @@ class _Swaps:
         dup_name = Basename(os.path.basename(dup))
         tmp_name = Basename(".apfsdedupe-" + secrets.token_hex(16))
         swapped = False
+        # Set once this swap's clone exists: only a clone it made is its to
+        # remove, so no failure before that point touches the work directory.
+        made = False
         try:
             # The protection check again, on the files as they are now: the
             # inspection that last passed it can be seconds old, and a clone made
@@ -618,6 +621,7 @@ class _Swaps:
             except OSError as e:
                 self._skips.add(_oserror_kind(e), dup, str(e))
                 return
+            made = True
             try:
                 with (
                     apfs_syscalls.open_fd(dup_name, os.O_RDONLY, dirfd) as src_fd,
@@ -658,15 +662,16 @@ class _Swaps:
                 # and only _settle may touch it. A protection added in the
                 # instant after the last check can still refuse this; the run
                 # says so rather than leave the clone unexplained.
-                try:
-                    os.unlink(tmp_name, dir_fd=self._work_fd)
-                except FileNotFoundError:
-                    pass
-                except OSError as e:
-                    self._log(
-                        f"warning: {dup}: could not remove the unused clone "
-                        f"{self._work_dir}/{tmp_name}: {e}"
-                    )
+                if made:
+                    try:
+                        os.unlink(tmp_name, dir_fd=self._work_fd)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as e:
+                        self._log(
+                            f"warning: {dup}: could not remove the unused clone "
+                            f"{self._work_dir}/{tmp_name}: {e}"
+                        )
                 os.close(dirfd)
         if not self._pending:
             self._oldest = time.monotonic()
