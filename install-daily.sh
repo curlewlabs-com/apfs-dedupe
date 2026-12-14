@@ -132,43 +132,58 @@ add_scope() {
 MODE="user"
 MIN=""
 ACTION="install"
-while [ $# -gt 0 ]; do
+# Each option is taken off the front of the arguments as it is read; a scope's
+# raw path goes back on the end, so after the loop the arguments are the scopes,
+# in order. They are checked only then, once the last action given is known: an
+# uninstall uses no scope and is never refused over one (gone, inside the cache,
+# on another volume), while --uninstall ... --print still checks them.
+argc=$#
+while [ "$argc" -gt 0 ]; do
     case "$1" in
         --system)
             MODE="system"
             shift
+            argc=$((argc - 1))
             ;;
         --scope)
-            add_scope "${2:?--scope needs a PATH}"
+            set -- "$@" "${2:?--scope needs a PATH}"
             shift 2
+            argc=$((argc - 2))
             ;;
         --scope=*)
-            add_scope "${1#--scope=}"
+            set -- "$@" "${1#--scope=}"
             shift
+            argc=$((argc - 1))
             ;;
         --min)
             MIN="${2:?--min needs a SIZE}"
             shift 2
+            argc=$((argc - 2))
             ;;
         --min=*)
             MIN="${1#--min=}"
             shift
+            argc=$((argc - 1))
             ;;
         --exclude)
             add_exclude "${2:?--exclude needs a GLOB}"
             shift 2
+            argc=$((argc - 2))
             ;;
         --exclude=*)
             add_exclude "${1#--exclude=}"
             shift
+            argc=$((argc - 1))
             ;;
         --print)
             ACTION="print"
             shift
+            argc=$((argc - 1))
             ;;
         --uninstall)
             ACTION="uninstall"
             shift
+            argc=$((argc - 1))
             ;;
         -h | --help)
             sed -n '2,/^set -eu/p' "$0" | sed -e '/^set -eu/d' -e 's/^# \{0,1\}//'
@@ -214,8 +229,13 @@ else
     fi
 fi
 
-if [ -z "$SCOPE_XML" ]; then
-    add_scope "$DEFAULT_SCOPE"
+if [ "$ACTION" != "uninstall" ]; then
+    for scope in "$@"; do
+        add_scope "$scope"
+    done
+    if [ -z "$SCOPE_XML" ]; then
+        add_scope "$DEFAULT_SCOPE"
+    fi
 fi
 
 # The interpreter the scheduled job runs the engine with, recorded by absolute
