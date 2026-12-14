@@ -344,8 +344,8 @@ the run would still get the lock afterwards; that window is narrowed, not
 closed. It is accepted rather than closed with more machinery: it needs the
 user's own second process stalled between two adjacent system calls for a
 whole run, and its worst outcome is a cache the next run cannot open, which
-`fclones` reports and the user clears by hand, the same files in the same
-order. No user file is involved, and the cache is rebuilt from nothing by
+`fclones` reports and the user clears by hand, following the README's steps
+under `--no-cache`, which apply the same checks and order as the clear. No user file is involved, and the cache is rebuilt from nothing by
 design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
 same files under the same lock (`cache_lock.py --clear`) and leaves the emptied

@@ -280,8 +280,9 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   never prunes it, so it grows with every file it has seen; one cold run over
   4.35M entries left about 1.1 GB. Once it passes **4 GiB**, a run clears it
   before hashing and says so, and that run hashes from scratch. Clearing removes
-  only `fclones`' own files there: `snap.*`, then `db`, then `conf`, never
-  following a link and never anything else in the directory. The same cache
+  only `fclones`' own files there: its snapshots (`snap.` plus 16 hex digits,
+  with or without `.generating`), then `db`, then `conf`, never following a
+  link and never anything else in the directory. The same cache
   serves anyone who runs `fclones --cache` by hand, so their next run is cold
   too. `install-daily.sh --uninstall` removes the same files and leaves the
   emptied directory. A run or an uninstall that finds the cache in use, or
@@ -291,10 +292,13 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   and then stalls at exactly the wrong point for as long as that run lasts, can
   leave a cache the next run cannot open, and `fclones` then says it failed to
   open its hash database. Clearing it by hand is safe once nothing is using it,
-  since it holds only hashes and is rebuilt from nothing: remove the plain
-  files named `snap.` plus 16 hex digits (with or without `.generating`), then
-  `db`, then `conf`, stopping if one cannot be removed, and leave the directory
-  and anything else in it. No file of yours is touched. When a run reaches its hashing step (after
+  since it holds only hashes and is rebuilt from nothing. First check that
+  every entry whose name starts with `snap.` is a plain file named `snap.` plus
+  16 hex digits (with or without `.generating`), and that `db` and `conf` are
+  plain files; if anything else starts with `snap.`, leave everything, since
+  `fclones` would still read it. Then remove those snapshots, then `db`, then
+  `conf`, stopping if one cannot be removed, and leave the directory and
+  anything else in it. No file of yours is touched. When a run reaches its hashing step (after
   the listing) and another run holds the cache, it stops there and changes
   nothing: one note on stderr saying another run is in progress, no plan or
   summary, exit status 0.
