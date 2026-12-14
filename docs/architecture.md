@@ -62,10 +62,18 @@ closes the ACL gap.
 
 ### 3. Fail-safe
 
-A file that cannot be modified - `uchg` immutable, a deny-write ACL, or plain
-permission denied - makes `clonefileat`/`fcopyfile`/`renameatx_np` error. The engine
-catches per file, logs a warning, removes any temp, and moves on. It never clears
-a flag or overrides an ACL to force a dedup.
+A file that cannot be modified - a deny-write ACL, or plain permission denied -
+makes `clonefileat`/`fcopyfile`/`renameatx_np` error. The engine catches per file,
+logs a warning, removes any temp, and moves on. It never clears a flag or
+overrides an ACL to force a dedup.
+
+A protected file is caught before any of that, because the temp would inherit its
+protection and could not be removed: a duplicate that is immutable or
+append-only, or whose ACL has an entry denying delete (whoever it names, since
+resolving group membership is not worth the risk), is skipped before a clone is
+made, and so is a group whose canonical is immutable or append-only, since
+`clonefile` gives the clone the source's flags. The summary counts them as
+protected and `--verbose` names each with its reason.
 
 ### 4. Symlink-safe, fd-anchored apply
 

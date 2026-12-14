@@ -393,6 +393,7 @@ class SkipKind(enum.Enum):
     IN_USE = "in_use"
     UNVERIFIED = "unverified"
     DATALESS = "dataless"
+    PROTECTED = "protected"
     UNREADABLE = "unreadable"
     KEPT = "kept"
 
@@ -407,6 +408,7 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.IN_USE: "open for writing by another process",
     SkipKind.UNVERIFIED: "restored: a process could not be checked (see the warning below)",
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
+    SkipKind.PROTECTED: "immutable, or an ACL entry denies deleting them (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
     SkipKind.KEPT: "changed by two writers at once (kept, see the warnings above)",
 }
@@ -824,6 +826,27 @@ def _clone_candidate(
             "dataless (cloud-evicted); skipped to avoid forcing a download",
         )
         return False
+    # A protected duplicate cannot be swapped, and the clone made for the swap
+    # would take its protection with the rest of its metadata, so the clone could
+    # not be removed either. Skip it before anything is made; the tool never
+    # clears a flag or overrides an ACL.
+    if dst.st_flags & apfs_syscalls.LOCKED_FLAGS:
+        skips.add(
+            SkipKind.PROTECTED, dup, "immutable or append-only; skipped without cloning"
+        )
+        return False
+    try:
+        protected = apfs_syscalls.denies_delete(dup)
+    except OSError as e:
+        skips.add(_oserror_kind(e), dup, f"cannot read its ACL: {e}")
+        return False
+    if protected:
+        skips.add(
+            SkipKind.PROTECTED,
+            dup,
+            "an ACL entry denies deleting it; skipped without cloning",
+        )
+        return False
     # dup and canonical are already the same inode (fclones listed two names
     # for one file, or they are hard links to each other): nothing to
     # reclaim, and cloning would needlessly split them. Leave them intact.
@@ -891,6 +914,19 @@ def dedupe_group(
             canonical,
             "dataless (cloud-evicted); skipping group to avoid forcing a download",
         )
+        return _GroupResult(0, 0, 0, 0, 0, 0)
+    # clonefile(2) gives a clone the source's file flags, so a clone of an
+    # immutable canonical is immutable too: it could neither take the
+    # duplicate's metadata nor be removed afterwards. Skip the group before
+    # anything is made, as the duplicate check does for a protected duplicate.
+    if cst.st_flags & apfs_syscalls.LOCKED_FLAGS:
+        for dup in files[1:]:
+            skips.add(
+                SkipKind.PROTECTED,
+                dup,
+                f"its canonical {canonical} is immutable or append-only; "
+                "skipped without cloning",
+            )
         return _GroupResult(0, 0, 0, 0, 0, 0)
 
     # The canonical's full extent map, computed once (None if it is compressed,

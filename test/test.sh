@@ -120,7 +120,7 @@ ino_before=$(ino "$d/dup")
 # per-file skip line (the full-path diagnostic asserted below) reach stderr;
 # without it skips are only counted in the summary.
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" --verbose 2>&1 1>/dev/null) || rc=$?
+err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
 chflags nouchg "$d/dup"
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$rc" -eq 0 ]; then
     pass "fail-safe: immutable file skipped, clean exit"
@@ -134,6 +134,51 @@ case "$err" in
     *"$d/dup"*) pass "diagnostics: skip warning names the full duplicate path" ;;
     *) fail "diagnostics: skip warning lacks full path (got: $err)" ;;
 esac
+# A protected file is skipped before any clone is made. The clone made for a
+# swap takes the duplicate's metadata, flags and ACL included, and a clone of the
+# canonical takes its flags, so the protection that refused the swap used to
+# refuse the clone's removal too, leaving one in the work directory every run.
+case "$err" in
+    *"$d/dup: immutable or append-only; skipped without cloning"*) pass "fail-safe: an immutable duplicate is skipped with its reason" ;;
+    *) fail "fail-safe: an immutable duplicate was not skipped with its reason (got: $err)" ;;
+esac
+assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+d="$WORK/deny-delete"
+mkdir "$d"
+head -c 1048576 /dev/urandom >"$d/canon"
+cp "$d/canon" "$d/dup"
+chmod +a "everyone deny delete" "$d/dup"
+ino_before=$(ino "$d/dup")
+rc=0
+err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
+# shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
+acl_after=$(ls -le "$d/dup" | tail -n +2)
+chmod -N "$d/dup"
+assert_eq "fail-safe: a deny-delete duplicate is left as it is" "$rc:$(ino "$d/dup")" "0:$ino_before"
+case "$err" in
+    *"$d/dup: an ACL entry denies deleting it; skipped without cloning"*) pass "fail-safe: a deny-delete duplicate is skipped with its reason" ;;
+    *) fail "fail-safe: a deny-delete duplicate was not skipped with its reason (got: $err)" ;;
+esac
+case "$acl_after" in
+    *"deny delete"*) pass "fail-safe: a deny-delete duplicate keeps its ACL" ;;
+    *) fail "fail-safe: a deny-delete duplicate lost its ACL (got: $acl_after)" ;;
+esac
+assert_eq "fail-safe: a deny-delete duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+d="$WORK/locked-canonical"
+mkdir "$d"
+head -c 1048576 /dev/urandom >"$d/canon"
+cp "$d/canon" "$d/dup"
+chflags uchg "$d/canon"
+ino_before=$(ino "$d/dup")
+rc=0
+err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
+chflags nouchg "$d/canon"
+assert_eq "fail-safe: a group with an immutable canonical is left as it is" "$rc:$(ino "$d/dup")" "0:$ino_before"
+case "$err" in
+    *"$d/dup: its canonical $d/canon is immutable or append-only; skipped without cloning"*) pass "fail-safe: a group with an immutable canonical is skipped with its reason" ;;
+    *) fail "fail-safe: a group with an immutable canonical was not skipped with its reason (got: $err)" ;;
+esac
+assert_eq "fail-safe: an immutable canonical leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
 
 # ---- false-equal guard -- same size, different bytes, must NOT clone ----
 d="$WORK/falseeq"

@@ -42,6 +42,15 @@ O_NOFOLLOW_ANY = 0x20000000
 # Unlike a plain rename it keeps the displaced file, which is what lets a swap be
 # verified and undone.
 RENAME_SWAP = 0x00000002
+# File flags that forbid replacing or deleting a file. <sys/stat.h>
+LOCKED_FLAGS = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
+# From <sys/acl.h>: the extended ACL type, the entry iteration ids, the deny tag,
+# and the delete permission.
+ACL_TYPE_EXTENDED = 0x00000100
+ACL_FIRST_ENTRY = 0
+ACL_NEXT_ENTRY = -1
+ACL_EXTENDED_DENY = 2
+ACL_DELETE = 1 << 4
 
 libsystem = ctypes.CDLL(ctypes.util.find_library("System"), use_errno=True)
 # int clonefileat(int src_dirfd, const char *src, int dst_dirfd,
@@ -82,6 +91,30 @@ libsystem.sysctlbyname.argtypes = (
     ctypes.c_size_t,
 )
 libsystem.sysctlbyname.restype = ctypes.c_int
+# acl_t acl_get_link_np(const char *path, acl_type_t);
+# int acl_get_entry(acl_t, int entry_id, acl_entry_t *);
+# int acl_get_tag_type(acl_entry_t, acl_tag_t *);
+# int acl_get_permset(acl_entry_t, acl_permset_t *);
+# int acl_get_perm_np(acl_permset_t, acl_perm_t); int acl_free(void *)   <sys/acl.h>
+libsystem.acl_get_link_np.argtypes = (ctypes.c_char_p, ctypes.c_int)
+libsystem.acl_get_link_np.restype = ctypes.c_void_p
+libsystem.acl_get_entry.argtypes = (
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.c_void_p),
+)
+libsystem.acl_get_entry.restype = ctypes.c_int
+libsystem.acl_get_tag_type.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_int))
+libsystem.acl_get_tag_type.restype = ctypes.c_int
+libsystem.acl_get_permset.argtypes = (
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_void_p),
+)
+libsystem.acl_get_permset.restype = ctypes.c_int
+libsystem.acl_get_perm_np.argtypes = (ctypes.c_void_p, ctypes.c_int)
+libsystem.acl_get_perm_np.restype = ctypes.c_int
+libsystem.acl_free.argtypes = (ctypes.c_void_p,)
+libsystem.acl_free.restype = ctypes.c_int
 
 
 def _raise_errno() -> NoReturn:
@@ -113,6 +146,36 @@ def copy_metadata(src_fd: int, dst_fd: int) -> None:
     data. Operating on open fds means no path is re-resolved mid-apply."""
     if libsystem.fcopyfile(src_fd, dst_fd, None, COPYFILE_METADATA) != 0:
         _raise_errno()
+
+
+def denies_delete(path: FullPath) -> bool:
+    """Whether path's own ACL has an entry denying delete, whoever it names. Such
+    a file cannot be swapped by anyone the entry covers, and working out who that
+    is would mean resolving group membership, so any such entry counts. Reads the
+    ACL without following a final symlink."""
+    acl = libsystem.acl_get_link_np(os.fsencode(path), ACL_TYPE_EXTENDED)
+    if not acl:
+        e = ctypes.get_errno()
+        if e == errno.ENOENT:
+            return False  # no extended ACL at all
+        raise OSError(e, os.strerror(e), path)
+    try:
+        entry = ctypes.c_void_p()
+        which = ACL_FIRST_ENTRY
+        while libsystem.acl_get_entry(acl, which, ctypes.byref(entry)) == 0:
+            which = ACL_NEXT_ENTRY
+            tag = ctypes.c_int()
+            permset = ctypes.c_void_p()
+            if (
+                libsystem.acl_get_tag_type(entry, ctypes.byref(tag)) == 0
+                and tag.value == ACL_EXTENDED_DENY
+                and libsystem.acl_get_permset(entry, ctypes.byref(permset)) == 0
+                and libsystem.acl_get_perm_np(permset, ACL_DELETE) == 1
+            ):
+                return True
+        return False
+    finally:
+        libsystem.acl_free(acl)
 
 
 def swap(
