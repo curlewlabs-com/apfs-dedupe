@@ -254,8 +254,10 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   hashes it computes in `~/Library/Caches/fclones` (`/var/root/Library/Caches/fclones`
   when run as root), keyed by inode, size and mtime, so an unchanged file is not
   read again on the next run. `fclones` never prunes it; delete the directory to
-  reclaim the space, while no run is using it. A run that starts while another is
-  hashing does nothing and says another run is in progress.
+  reclaim the space, while no run is using it. When a run reaches its hashing
+  step (after the listing) and another run holds the cache, it stops there and
+  changes nothing: one note on stderr saying another run is in progress, no plan
+  or summary, exit status 0.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always
@@ -280,7 +282,9 @@ that summary by default - the per-file `cloned` lines are **opt-in** under
 and one line each would bury the log. Reclaim figures lead with estimated allocated
 bytes and show logical duplicate bytes in parentheses, because sparse or compressed
 files can occupy fewer blocks than their logical size. So a plain redirect saves
-just the report while progress still shows on screen:
+just the report while progress still shows on screen. A run that stops because
+another run holds the hash cache prints only its note on stderr, with nothing on
+stdout, and exits 0 (see `--no-cache`):
 
 ```sh
 ./apfs-dedupe.sh > plan.txt                      # dry-run plan + summary saved; progress on screen

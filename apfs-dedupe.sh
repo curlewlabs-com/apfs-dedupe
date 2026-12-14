@@ -76,6 +76,8 @@ Usage: apfs-dedupe.sh [options]
                    inode, size and modification time, so an unchanged file is
                    not read again on the next run. The cache is never pruned;
                    delete that directory to reclaim it, while no run is using it.
+                   A run whose hashing step finds another run holding the cache
+                   stops there: a note on stderr, no plan or summary, status 0.
   --no-prefilter   hash every file. By default the scope is listed first and
                    files that already share all their storage with an identical
                    file (APFS clones from an earlier run) are not given to

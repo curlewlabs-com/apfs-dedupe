@@ -291,8 +291,9 @@ the second used to fail outright. The wrapper starts the cached `fclones` throug
 `lib/cache_lock.py`, which takes an exclusive `flock` on the cache directory and
 then becomes `fclones` by `exec`, so the lock is on a descriptor `fclones` itself
 holds and lasts exactly as long as the database is open. A run that finds it
-held stops there and says another run is in progress, having changed nothing:
-two runs over one scope would share its work directory, where the second could
+held when it reaches its hashing step, after the prefilter's listing, stops
+there with a note on stderr, no plan or summary and exit status 0, having changed
+nothing: two runs over one scope would share its work directory, where the second could
 take the first one's displaced originals for leftovers. The lock is held only
 while `fclones` hashes, so this stops a run that starts while another is hashing,
 not one that starts while another is applying. A run that cannot take the lock at
@@ -493,6 +494,9 @@ Documents`), third-party File Providers (`~/Library/CloudStorage`), and Photos
   logging, and a log that goes quiet for an hour looks the same whether the run is
   healthy or hung. The lines give a percentage rather than a time remaining, since a
   report starts with its biggest files and the early rate says little about the rest.
+- **A run that finds another run holding the hash cache prints one note.** It
+  stops before the apply engine starts, so there is no plan and no summary: one
+  stderr line and exit status 0 (see "fclones' hash cache" above).
 - **An `--apply` run prints a summary, not a line per clone.** A nightly `/Users`
   sweep can clone tens of thousands of files, and one `cloned ...` line each would
   bury the log. So `--apply` emits only the run summary by default, and `--verbose`

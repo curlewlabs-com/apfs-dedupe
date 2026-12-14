@@ -1056,9 +1056,10 @@ if mv "$d/park" "$d/parked" 2>/dev/null; then
     printf '%s\n' "\$@" >"$d/argv.first"
     printf '%s\n' "\$\$" >"$d/started.tmp"
     mv "$d/started.tmp" "$d/started"
-    # Parked until released; the bound is only a backstop for a broken fixture.
+    # Parked until released, or until the scratch tree is gone with the suite;
+    # the bound is only a backstop for a broken fixture.
     i=0
-    while [ ! -f "$d/release" ] && [ "\$i" -lt 3000 ]; do
+    while [ ! -f "$d/release" ] && [ -d "$d" ] && [ "\$i" -lt 3000 ]; do
         sleep 0.1
         i=\$((i + 1))
     done
