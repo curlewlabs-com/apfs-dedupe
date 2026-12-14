@@ -2066,6 +2066,32 @@ case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: the installer refuses the real path of a linked cache" ;;
     *) fail "scope in cache: the installer accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
 esac
+# The same cache through a relative HOME, as fclones takes it.
+rc=0
+err=$(cd "$d" && HOME=link-home "$SCRIPT" --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: a relative HOME's linked cache is refused" ;;
+    *) fail "scope in cache: a relative HOME's linked cache was accepted (rc=$rc, got: $err)" ;;
+esac
+# Through the firmlinked data-volume path to the same directory.
+data_alias="/System/Volumes/Data$d/store/fclones/sub"
+if [ -d "$data_alias" ]; then
+    rc=0
+    err=$(HOME="$d/link-home" "$SCRIPT" --scope "$data_alias" 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        1:*"refusing"*) pass "scope in cache: the cache through the data volume's path is refused" ;;
+        *) fail "scope in cache: the cache through the data volume's path was accepted (rc=$rc, got: $err)" ;;
+    esac
+fi
+# A link on fclones itself, below a real Caches directory.
+mkdir -p "$d/fc-link-home/Library/Caches" "$d/elsewhere/sub"
+ln -s "$d/elsewhere" "$d/fc-link-home/Library/Caches/fclones"
+rc=0
+err=$(HOME="$d/fc-link-home" "$HERE/../install-daily.sh" --print --scope "$d/elsewhere/sub" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: a cache that is itself a link is refused at its target" ;;
+    *) fail "scope in cache: a cache that is itself a link was accepted at its target (rc=$rc, got: $err)" ;;
+esac
 # A path that is not valid in the caller's locale (UTF-8 bytes under EUC-JP)
 # must neither slip past the check nor fail a scope outside the cache.
 emoji=$(printf '\360\237\230\200')
