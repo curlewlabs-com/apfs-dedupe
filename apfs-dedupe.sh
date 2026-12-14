@@ -457,7 +457,8 @@ ROOTS=$(mktemp)
 # Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
 LOCKWHY=$(mktemp)
 # What lib/cache_lock.py has to say about the cache's size, when it has anything.
-# Best effort: without it a run only loses the size note.
+# Best effort: without it a run only loses the size note (an empty --note is
+# no note to lib/cache_lock.py).
 LOCKNOTE=$(mktemp 2>/dev/null) || LOCKNOTE=""
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
@@ -578,7 +579,7 @@ fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
         "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
-            ${LOCKNOTE:+--note "$LOCKNOTE"} -- \
+            --note "$LOCKNOTE" -- \
             fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
         case "$lock_rc" in
