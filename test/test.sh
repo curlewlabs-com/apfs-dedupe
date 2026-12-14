@@ -1472,6 +1472,50 @@ case "$(cat "$d/out")" in
     *) fail "work dir: leftovers not reported" ;;
 esac
 
+# Mode bits are not the whole of privacy: an ACL entry, set on the directory or
+# inherited when it was made, can let another user add, rename or remove entries
+# in a 0700 directory that a root run moves other users' files through. Such a
+# work directory is refused and its ACL left as it is, both for one that already
+# exists and for one the run makes under a directory with an inheritable entry.
+d="$WORK/acl-workdir"
+mkdir -m 700 "$d"
+chmod +a "everyone allow list,add_file,delete_child" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+# shellcheck disable=SC2012  # ls -le is how the shell reads a directory's ACL
+acl_after=$(ls -led "$d" | tail -n +2)
+case "$rc:$err" in
+    1:*"work directory has ACL entries"*) pass "work dir: one with an ACL entry is refused" ;;
+    *) fail "work dir: one with an ACL entry was not refused (rc=$rc, error=$err)" ;;
+esac
+case "$acl_after" in
+    *"allow list,add_file,delete_child"*) pass "work dir: a refused directory keeps its ACL" ;;
+    *) fail "work dir: a refused directory lost its ACL (got: $acl_after)" ;;
+esac
+d="$WORK/acl-parent"
+mkdir "$d"
+chmod +a "everyone allow list,add_file,delete_child,directory_inherit" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1) || rc=$?
+case "$rc:$err" in
+    1:*"work directory has ACL entries"*) pass "work dir: one that inherits an ACL entry is refused" ;;
+    *) fail "work dir: one that inherits an ACL entry was not refused (rc=$rc, error=$err)" ;;
+esac
+
+# An ACL that cannot be read is not taken as no ACL: the run stops on the error.
+# The owner is denied reading the directory's security record, so the read
+# itself fails.
+d="$WORK/acl-unreadable"
+mkdir -m 700 "$d"
+chmod +a "user:$(id -un) deny readsecurity" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+chmod -N "$d"
+case "$rc:$err" in
+    1:*"cannot use work directory $d"*"Permission denied"*) pass "work dir: one whose ACL cannot be read is refused, with the read error" ;;
+    *) fail "work dir: one whose ACL cannot be read was not refused (rc=$rc, error=$err)" ;;
+esac
+
 # Displaced files may hold other users' data. Reject a pre-existing work
 # directory whose permissions would expose those files.
 d="$WORK/shared-workdir"
