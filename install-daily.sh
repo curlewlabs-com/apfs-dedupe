@@ -352,7 +352,8 @@ if [ "$ACTION" = "uninstall" ]; then
     # fclones' hash cache is left in place: it is shared with anyone who runs
     # fclones --cache by hand. Say where it is, the running account's home taken
     # from the user database (root's for the daemon, whose cache is root's).
-    user=$(id -un)
+    # Only a message: an account with no name just goes without it.
+    user=$(id -un 2>/dev/null) || user=""
     cache_home=""
     case "$user" in
         '' | *[!A-Za-z0-9._-]*) ;;
@@ -362,10 +363,12 @@ if [ "$ACTION" = "uninstall" ]; then
         /*)
             if [ -d "$cache_home/Library/Caches/fclones" ]; then
                 echo "The fclones hash cache at $cache_home/Library/Caches/fclones was left in place."
-                echo "To reclaim its space: let any running apfs-dedupe (or fclones --cache of"
-                echo "your own) finish, check that nothing anywhere under it is an .apfsdedupe-work"
-                echo "directory (that would hold originals left by an interrupted --apply) or"
-                echo "anything else of yours, then remove the directory."
+                echo "To reclaim its space: check that no apfs-dedupe job is still scheduled"
+                echo "(launchctl print $DOMAIN/$LABEL finds nothing), let any running"
+                echo "apfs-dedupe (or fclones --cache of your own) finish, check that nothing"
+                echo "anywhere under it is an .apfsdedupe-work directory (that would hold"
+                echo "originals left by an interrupted --apply) or anything else of yours, then"
+                echo "remove the directory."
             fi
             ;;
     esac

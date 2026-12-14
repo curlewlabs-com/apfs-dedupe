@@ -826,7 +826,7 @@ names_dir="$names_home/Library/Caches/fclones"
 snapshots=0
 unexpected=""
 have=""
-for entry in "$names_dir"/* "$names_dir"/.[!.]*; do
+for entry in "$names_dir"/* "$names_dir"/.[!.]* "$names_dir"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name=${entry##*/}
     have="$have $name"
@@ -838,15 +838,19 @@ for entry in "$names_dir"/* "$names_dir"/.[!.]*; do
             ;;
         blobs)
             # Counted as nothing, so it has to hold nothing.
-            if [ ! -d "$entry" ] || [ -L "$entry" ] || [ -n "$(find "$entry" -mindepth 1 -print -quit)" ]; then
+            blobs_held=$(find "$entry" -mindepth 1 -print -quit) || blobs_held="(find failed)"
+            if [ ! -d "$entry" ] || [ -L "$entry" ] || [ -n "$blobs_held" ]; then
                 unexpected="$unexpected $name"
             fi
             ;;
         snap.*)
             suffix=${name#snap.}
             suffix=${suffix%.generating}
-            if [ "${#suffix}" -eq 16 ] && [ -z "$(printf '%s' "$suffix" | tr -d '0-9A-F')" ] \
-                && [ -f "$entry" ] && [ ! -L "$entry" ]; then
+            case "$suffix" in
+                *[!0-9A-F]*) hex=no ;;
+                *) hex=yes ;;
+            esac
+            if [ "${#suffix}" -eq 16 ] && [ "$hex" = yes ] && [ -f "$entry" ] && [ ! -L "$entry" ]; then
                 snapshots=$((snapshots + 1))
             else
                 unexpected="$unexpected $name"
