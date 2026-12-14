@@ -330,6 +330,63 @@ def test_stale_inspections(root: Path) -> None:
     s.apply()
     check("stale: an unchanged file still clones", s.swaps.cloned == 1)
 
+    # Protection set after the apply's fresh look at the path, just before the
+    # swap, is caught on the opened duplicate before a clone is made.
+    s = Stale(root, "locked-after-look")
+    open_parent = apfs_syscalls.open_parent_dir
+
+    def lock_then_open(dup: "engine.FullPath") -> int:
+        os.chflags(s.dup, stat.UF_IMMUTABLE)
+        return open_parent(dup)
+
+    apfs_syscalls.open_parent_dir = lock_then_open
+    try:
+        s.apply()
+        work = os.listdir(s.work_dir)
+    finally:
+        apfs_syscalls.open_parent_dir = open_parent
+        os.chflags(s.dup, 0)
+    check(
+        "stale: a dup locked after the fresh look is skipped before a clone is made",
+        s.skips.counts == {engine.SkipKind.PROTECTED: 1}
+        and s.swaps.cloned == 0
+        and not work,
+        f"cloned={s.swaps.cloned} skips={s.skips.counts} work={work}",
+    )
+
+    # A deny-delete entry added after the clone is made is caught on the
+    # duplicate's descriptor before its metadata (and that entry) is copied, so
+    # the clone stays removable.
+    s = Stale(root, "acl-after-clone")
+    ino = s.dup.stat().st_ino
+    clonefileat = apfs_syscalls.clonefileat
+
+    def clone_then_protect(
+        src: "engine.FullPath", dirfd: int, name: "engine.Basename"
+    ) -> None:
+        clonefileat(src, dirfd, name)
+        subprocess.run(["chmod", "+a", "everyone deny delete", str(s.dup)], check=True)
+
+    apfs_syscalls.clonefileat = clone_then_protect
+    try:
+        s.apply()
+        work = os.listdir(s.work_dir)
+        acl = subprocess.run(
+            ["ls", "-le", str(s.dup)], capture_output=True, text=True
+        ).stdout
+    finally:
+        apfs_syscalls.clonefileat = clonefileat
+        subprocess.run(["chmod", "-N", str(s.dup)], check=False)
+    check(
+        "stale: a deny-delete entry added after the clone stops the swap, clone removed",
+        s.skips.counts == {engine.SkipKind.PROTECTED: 1}
+        and s.swaps.cloned == 0
+        and not work
+        and s.dup.stat().st_ino == ino
+        and "deny delete" in acl,
+        f"cloned={s.swaps.cloned} skips={s.skips.counts} work={work} acl={acl!r}",
+    )
+
     # Protection set after inspection is caught by the apply's own look, before a
     # clone is made: a clone made for a protected file could not be removed.
     for name, locked in (("locked-dup", "dup"), ("locked-canonical", "canonical")):
