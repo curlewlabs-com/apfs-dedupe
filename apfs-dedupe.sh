@@ -430,6 +430,7 @@ HERE=$(
 )
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
+CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
 
 # The engine needs Python 3.12 or newer. A scheduled job names the interpreter
 # install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
@@ -450,11 +451,13 @@ FCERR=$(mktemp)
 PFERR=$(mktemp)
 SHARED=$(mktemp)
 ROOTS=$(mktemp)
+# Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
+LOCKWHY=$(mktemp)
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
 RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
-trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS"; exit "$_trap_rc"' EXIT INT TERM
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY"; exit "$_trap_rc"' EXIT INT TERM
 
 # Cloud-backed files (iCloud Drive, third-party File Providers, Photos library
 # originals) can be "dataless" -- evicted to the cloud, holding no local bytes.
@@ -473,9 +476,6 @@ fi
 
 # The apply's own work directory: anything left there is not a duplicate to act on.
 set -- "$@" --exclude '**/.apfsdedupe-work/**'
-# The hash cache lock (see fclones_group) sits in the home a per-user job scans,
-# and another run may hold it: never a file to act on, in any home.
-set -- "$@" --exclude '**/Library/Caches/apfs-dedupe.lock'
 
 # Protected, churning, or machine-managed ~/Library data, excluded by default
 # and re-included with --include-app-data. Two classes, same rationale (TCC-
@@ -532,31 +532,6 @@ set -- "$@" \
     --exclude '**/.Trash/**' \
     --exclude '**/.Trashes/**'
 
-# fclones locks its hash database when it opens it, so of two runs sharing the
-# cache (a manual run during the daily job, say) the second used to fail outright.
-# The cached fclones runs under lockf(1) holding this lock, beside the cache rather
-# than in it; see fclones_group for a run that finds it held.
-cache_lock=""
-if [ -n "$CACHE" ]; then
-    lock_home=${HOME:-}
-    if [ -z "$lock_home" ]; then
-        # fclones falls back to the user database for an unset HOME; so does this.
-        user=$(id -un)
-        case "$user" in
-            '' | *[!A-Za-z0-9._-]*) ;;
-            *) eval "lock_home=~$user" ;;
-        esac
-    fi
-    case "$lock_home" in
-        /*)
-            cache_lock="$lock_home/Library/Caches/apfs-dedupe.lock"
-            # lockf creates the file but not its directory; if this fails, lockf
-            # reports it and the scan goes uncached.
-            mkdir -p "$lock_home/Library/Caches" 2>/dev/null || true
-            ;;
-    esac
-fi
-
 echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # --no-ignore --hidden: build caches and dotfiles are exactly where the dupes
 #   live, and fclones honours .gitignore + skips hidden by default.
@@ -581,26 +556,25 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # entry can only put a file in the wrong group, and the apply compares the bytes
 # before it changes anything. fclones never prunes the cache.
 #
-# The lock lives exactly as long as the cached fclones, which is what holds the
-# database open. A run that finds it held, or cannot take it, hashes without the
-# cache: the same result, only slower, and a scheduled run does not queue behind
-# a manual one. lockf's own failures are its sysexits(3) codes, which fclones
-# never exits with; anything else is fclones' status, passed on as it is.
+# The cached fclones is started through lib/cache_lock.py, which locks the cache
+# and becomes fclones, so of two runs at once the second no longer fails on
+# fclones' own database lock. A run that finds the cache locked, or cannot lock
+# it, hashes without it: the same result, only slower, and a scheduled run does
+# not queue behind a manual one. Its two codes are ones fclones never exits
+# with; anything else is fclones' status, passed on as it is. LOCK_RC carries the
+# outcome out of the stderr capture around this call, for the note after it.
+LOCK_RC=0
 fclones_group() {
-    if [ -n "$CACHE" ] && [ -n "$cache_lock" ]; then
+    if [ -n "$CACHE" ]; then
         lock_rc=0
-        /usr/bin/lockf -k -s -t 0 "$cache_lock" \
+        "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" -- \
             fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
         case "$lock_rc" in
-            64 | 71 | 73 | 75) ;;
+            73 | 75) ;;
             *) return "$lock_rc" ;;
         esac
-        if [ "$lock_rc" -eq 75 ]; then
-            echo "note: another apfs-dedupe run is using the hash cache; this scan hashes without it." >&2
-        else
-            echo "note: cannot lock the hash cache ($cache_lock, lockf status $lock_rc); this scan hashes without it." >&2
-        fi
+        LOCK_RC=$lock_rc
         CACHE=""
     fi
     fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
@@ -666,6 +640,10 @@ else
     fclones_group "$@" >"$REPORT" 2>"$FCERR" || rc=$?
 fi
 scan_secs=$(($(date +%s) - scan_start))
+case "$LOCK_RC" in
+    75) echo "note: another apfs-dedupe run was using the hash cache; this scan hashed without it." >&2 ;;
+    73) echo "note: cannot lock the hash cache ($(head -n1 "$LOCKWHY")); this scan hashed without it." >&2 ;;
+esac
 if [ -n "$PREFILTER" ] && [ -s "$PFERR" ]; then
     cat "$PFERR" >&2
 fi

@@ -20,8 +20,8 @@ HERE=$(
 ENGINE="$HERE/../lib/apply.py"
 SCRIPT="$HERE/../apfs-dedupe.sh"
 WORK=$(mktemp -d /private/tmp/apfsdedupe-test.XXXXXX)
-# A home of the suite's own: the wrapper keeps fclones' hash cache and its lock
-# under HOME, and a test run must neither use nor contend for the invoking user's.
+# A home of the suite's own: fclones keeps its hash cache, which the wrapper
+# locks, under HOME, and a test run must neither use nor contend for the invoking user's.
 HOME="$WORK/home"
 mkdir -p "$HOME"
 export HOME
@@ -1042,8 +1042,8 @@ esac
 
 # ---- a run that overlaps another hashes without the shared cache ----
 # fclones locks its hash database on open, so the second of two runs sharing it
-# failed outright. The cached fclones now runs under a lock beside the cache, and
-# a run that finds it held goes uncached instead. The first run here is a real
+# failed outright. The cached fclones now starts holding a lock on the cache
+# directory, and a run that finds it held goes uncached instead. The first run here is a real
 # wrapper run whose stub fclones parks mid-hash until released, so the lock is the
 # one the wrapper itself holds while hashing; the second run's stub records the
 # arguments it was given.
@@ -1076,14 +1076,17 @@ while [ ! -f "$d/started" ] && [ "$i" -lt 300 ]; do
     i=$((i + 1))
 done
 if [ -f "$d/started" ]; then
+    rm -f "$d/argv"
     rc=0
     err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
     assert_eq "cache lock: a run overlapping another succeeds" "$rc" 0
     case "$err" in
-        *"another apfs-dedupe run is using the hash cache"*) pass "cache lock: the overlapping run says it hashes without the cache" ;;
+        *"another apfs-dedupe run was using the hash cache"*) pass "cache lock: the overlapping run says it hashes without the cache" ;;
         *) fail "cache lock: the overlapping run did not say so (got: $err)" ;;
     esac
-    if grep -qx -- '--cache' "$d/argv"; then
+    if [ ! -f "$d/argv" ]; then
+        fail "cache lock: the overlapping run never ran fclones"
+    elif grep -qx -- '--cache' "$d/argv"; then
         fail "cache lock: the overlapping run still used the cache"
     else
         pass "cache lock: the overlapping run hashes without the cache"
@@ -1095,17 +1098,29 @@ fi
 wait "$first" || first_rc=$?
 assert_eq "cache lock: the run holding the cache succeeds" "$first_rc" 0
 if grep -qx -- '--cache' "$d/argv.first"; then pass "cache lock: the run holding the lock uses the cache"; else fail "cache lock: the run holding the lock did not use the cache"; fi
-# A lock that cannot be taken at all (here its directory cannot be made) also
-# leaves the scan uncached rather than failing it.
+# A lock that cannot be taken at all (here the cache directory cannot be made)
+# also leaves the scan uncached rather than failing it.
 mkdir -p "$d/locked-home"
 chmod 555 "$d/locked-home"
+rm -f "$d/argv"
 rc=0
 err=$(HOME="$d/locked-home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 chmod 755 "$d/locked-home"
 assert_eq "cache lock: a run that cannot take the lock succeeds" "$rc" 0
 case "$err" in
-    *"cannot lock the hash cache"*) pass "cache lock: a run that cannot take the lock says so" ;;
-    *) fail "cache lock: a run that cannot take the lock did not say so (got: $err)" ;;
+    *"cannot lock the hash cache"*"$d/locked-home"*) pass "cache lock: a run that cannot take the lock says why" ;;
+    *) fail "cache lock: a run that cannot take the lock did not say why (got: $err)" ;;
+esac
+if [ ! -f "$d/argv" ]; then
+    fail "cache lock: a run that cannot take the lock never ran fclones"
+elif grep -qx -- '--cache' "$d/argv"; then
+    fail "cache lock: a run that cannot take the lock still used the cache"
+else
+    pass "cache lock: a run that cannot take the lock hashes without the cache"
+fi
+case "$err" in
+    *"could not be read"*) fail "cache lock: the lock failure was counted as an unreadable folder (got: $err)" ;;
+    *) pass "cache lock: the lock failure is not counted as an unreadable folder" ;;
 esac
 
 # ---- the per-user agent caps its own log so a daily scheduled run cannot grow it

@@ -287,11 +287,13 @@ file in the wrong group; the apply compares the bytes before it changes anything
 so the cost is a skipped file, and a dry-run could list it. `fclones` never prunes
 the cache, so it grows with every file it has seen; deleting the directory resets it.
 `fclones` also locks the cache's database when it opens it, so of two runs at once
-the second used to fail outright. The wrapper runs the cached `fclones` under
-`lockf -k -t 0` on `Library/Caches/apfs-dedupe.lock` beside the cache, so the lock
-lives exactly as long as the process holding the database open, and a run that
-finds it held, or cannot take it, hashes without the cache: the same result, only
-slower. The lock file is excluded from every scan.
+the second used to fail outright. The wrapper starts the cached `fclones` through
+`lib/cache_lock.py`, which takes an exclusive `flock` on the cache directory and
+then becomes `fclones` by `exec`, so the lock is on a descriptor `fclones` itself
+holds and lasts exactly as long as the database is open. A run that finds it
+held, or cannot take it, hashes without the cache: the same result, only slower.
+Locking the directory rather than a file beside it adds nothing to the tree for a
+scan to find.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which
