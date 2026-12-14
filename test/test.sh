@@ -139,7 +139,7 @@ esac
 # canonical takes its flags, so the protection that refused the swap used to
 # refuse the clone's removal too, leaving one in the work directory every run.
 case "$err" in
-    *"$d/dup: immutable or append-only; skipped without cloning"*) pass "fail-safe: an immutable duplicate is skipped with its reason" ;;
+    *"$d/dup: immutable or undeletable; skipped without cloning"*) pass "fail-safe: an immutable duplicate is skipped with its reason" ;;
     *) fail "fail-safe: an immutable duplicate was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
@@ -183,7 +183,7 @@ err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work
 chflags nouchg "$d/canon"
 assert_eq "fail-safe: a group with an immutable canonical is left as it is" "$rc:$(ino "$d/dup")" "0:$ino_before"
 case "$err" in
-    *"$d/dup: its canonical $d/canon is immutable or append-only; skipped without cloning"*) pass "fail-safe: a group with an immutable canonical is skipped with its reason" ;;
+    *"$d/dup: its canonical $d/canon is immutable or undeletable; skipped without cloning"*) pass "fail-safe: a group with an immutable canonical is skipped with its reason" ;;
     *) fail "fail-safe: a group with an immutable canonical was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable canonical leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"

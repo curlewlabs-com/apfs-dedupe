@@ -43,7 +43,13 @@ O_NOFOLLOW_ANY = 0x20000000
 # verified and undone.
 RENAME_SWAP = 0x00000002
 # File flags that forbid replacing or deleting a file. <sys/stat.h>
-LOCKED_FLAGS = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
+LOCKED_FLAGS = (
+    stat.UF_IMMUTABLE
+    | stat.UF_APPEND
+    | stat.SF_IMMUTABLE
+    | stat.SF_APPEND
+    | stat.SF_NOUNLINK
+)
 # From <sys/acl.h>: the extended ACL type, the entry iteration ids, the deny tag,
 # and the delete permission.
 ACL_TYPE_EXTENDED = 0x00000100
@@ -98,6 +104,9 @@ libsystem.sysctlbyname.restype = ctypes.c_int
 # int acl_get_perm_np(acl_permset_t, acl_perm_t); int acl_free(void *)   <sys/acl.h>
 libsystem.acl_get_link_np.argtypes = (ctypes.c_char_p, ctypes.c_int)
 libsystem.acl_get_link_np.restype = ctypes.c_void_p
+# acl_t acl_get_fd_np(int fd, acl_type_t)                           <sys/acl.h>
+libsystem.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
+libsystem.acl_get_fd_np.restype = ctypes.c_void_p
 libsystem.acl_get_entry.argtypes = (
     ctypes.c_void_p,
     ctypes.c_int,
@@ -153,12 +162,22 @@ def denies_delete(path: FullPath) -> bool:
     a file cannot be swapped by anyone the entry covers, and working out who that
     is would mean resolving group membership, so any such entry counts. Reads the
     ACL without following a final symlink."""
-    acl = libsystem.acl_get_link_np(os.fsencode(path), ACL_TYPE_EXTENDED)
+    return _denies_delete(
+        libsystem.acl_get_link_np(os.fsencode(path), ACL_TYPE_EXTENDED)
+    )
+
+
+def denies_delete_fd(fd: int) -> bool:
+    """denies_delete for the file open on fd."""
+    return _denies_delete(libsystem.acl_get_fd_np(fd, ACL_TYPE_EXTENDED))
+
+
+def _denies_delete(acl: int | None) -> bool:
     if not acl:
         e = ctypes.get_errno()
         if e == errno.ENOENT:
             return False  # no extended ACL at all
-        raise OSError(e, os.strerror(e), path)
+        raise OSError(e, os.strerror(e))
     try:
         entry = ctypes.c_void_p()
         which = ACL_FIRST_ENTRY

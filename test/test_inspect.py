@@ -14,6 +14,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -328,6 +329,25 @@ def test_stale_inspections(root: Path) -> None:
     s = Stale(root, "plain")
     s.apply()
     check("stale: an unchanged file still clones", s.swaps.cloned == 1)
+
+    # Protection set after inspection is caught by the apply's own look, before a
+    # clone is made: a clone made for a protected file could not be removed.
+    for name, locked in (("locked-dup", "dup"), ("locked-canonical", "canonical")):
+        s = Stale(root, name)
+        target = s.dup if locked == "dup" else s.canonical
+        os.chflags(target, stat.UF_IMMUTABLE)
+        try:
+            s.apply()
+            work = os.listdir(s.work_dir)
+        finally:
+            os.chflags(target, 0)
+        check(
+            f"stale: a {locked} locked after inspection is skipped without a clone",
+            s.skips.counts == {engine.SkipKind.PROTECTED: 1}
+            and s.swaps.cloned == 0
+            and not work,
+            f"cloned={s.swaps.cloned} skips={s.skips.counts} work={work}",
+        )
 
 
 def test_progress() -> None:
