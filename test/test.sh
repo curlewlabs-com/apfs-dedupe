@@ -2073,6 +2073,21 @@ case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: a relative HOME's linked cache is refused" ;;
     *) fail "scope in cache: a relative HOME's linked cache was accepted (rc=$rc, got: $err)" ;;
 esac
+# A relative HOME that starts with a dash is still a path, to both entry points.
+mkdir -p "$d/-link-home/Library"
+ln -s "$d/store" "$d/-link-home/Library/Caches"
+rc=0
+err=$(cd "$d" && HOME=-link-home "$SCRIPT" --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: the wrapper refuses a dash-led relative HOME's cache" ;;
+    *) fail "scope in cache: the wrapper accepted a dash-led relative HOME's cache (rc=$rc, got: $err)" ;;
+esac
+rc=0
+err=$(cd "$d" && HOME=-link-home "$HERE/../install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: the installer refuses a dash-led relative HOME's cache" ;;
+    *) fail "scope in cache: the installer accepted a dash-led relative HOME's cache (rc=$rc, got: $err)" ;;
+esac
 # Through the firmlinked data-volume path to the same directory.
 data_alias="/System/Volumes/Data$d/store/fclones/sub"
 if [ -d "$data_alias" ]; then

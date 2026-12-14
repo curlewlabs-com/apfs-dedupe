@@ -331,8 +331,9 @@ is: the user's `~/Library/Caches/fclones`, or root's,
 installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
-account and of root, wherever links lead. A cache reached some other way is not
-recognised, which is why the advice above still says to look before deleting.
+account and of root, wherever links lead. A cache reached some other way, or one
+this account cannot see (under a home it cannot enter), is not recognised, which
+is why the advice above still says to look before deleting.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`
 through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache

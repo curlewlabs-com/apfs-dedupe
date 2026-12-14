@@ -361,8 +361,8 @@ HERE=$(
     unset CDPATH
     cd -- "$(dirname -- "$0")" && pwd
 )
-# The first scope is never fclones' hash cache or inside it; install-daily.sh
-# refuses the same at install time.
+# A first scope that lib/cache_scope.sh recognises as fclones' hash cache, or
+# inside it, is refused; install-daily.sh refuses the same at install time.
 # shellcheck source=lib/cache_scope.sh
 . "$HERE/lib/cache_scope.sh"
 FIRST_SCOPE=""
