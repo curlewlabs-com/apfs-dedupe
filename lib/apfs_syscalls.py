@@ -193,6 +193,8 @@ def has_acl(fd: int) -> bool:
     if filled < 24 or filled > len(raw):
         return True
     (returned,) = struct.unpack_from("<I", raw, 4)
+    if not returned & ATTR_CMN_RETURNED_ATTRS:
+        return True  # no mask to read an omission from
     if not returned & ATTR_CMN_EXTENDED_SECURITY:
         # No security record. The attribute would also be left out by a
         # filesystem without ACL support, but the apply runs only on APFS, which
@@ -203,8 +205,11 @@ def has_acl(fd: int) -> bool:
         return True
     offset, length = struct.unpack_from("<iI", raw, 24)
     start = 24 + offset
-    # kauth_filesec: magic, owner GUID, group GUID, then the ACL's entry count.
-    if length < 4 + 32 + 4 or start < 32 or start + 40 > filled:
+    # kauth_filesec: magic, owner GUID, group GUID, then the kauth_acl header
+    # (entry count, flags). The whole header, and the whole record as declared,
+    # must lie within what the kernel filled.
+    header = 4 + 32 + 4 + 4
+    if length < header or start < 32 or start + length > filled:
         return True
     (magic,) = struct.unpack_from("<I", raw, start)
     (count,) = struct.unpack_from("<I", raw, start + 36)

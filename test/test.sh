@@ -1416,7 +1416,7 @@ rc=0
 err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
 chmod -N "$d"
 case "$rc:$err" in
-    1:*"cannot use work directory $d"*) pass "work dir: one whose ACL cannot be read is refused" ;;
+    1:*"cannot use work directory $d"*"Permission denied"*) pass "work dir: one whose ACL cannot be read is refused, with the read error" ;;
     *) fail "work dir: one whose ACL cannot be read was not refused (rc=$rc, error=$err)" ;;
 esac
 
