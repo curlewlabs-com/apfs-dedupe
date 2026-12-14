@@ -75,8 +75,8 @@ Usage: apfs-dedupe.sh [options]
                    /var/root/Library/Caches/fclones for root), keyed by device,
                    inode, size and modification time, so an unchanged file is
                    not read again on the next run. The cache is never pruned; a
-                   run says so past 4 GiB. To reclaim it, check it holds no
-                   .apfsdedupe-work, then delete it while no run is using it.
+                   run says so past 4 GiB, with how to clear it safely (see the
+                   README: pause runs, check for .apfsdedupe-work anywhere in it).
                    A run whose hashing step finds another run holding the cache
                    stops there: a note on stderr, no plan or summary, status 0.
   --no-prefilter   hash every file. By default the scope is listed first and

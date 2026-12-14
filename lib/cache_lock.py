@@ -32,6 +32,7 @@ anyone who runs fclones --cache by hand, and clearing it is theirs to decide.
 Usage: cache_lock.py --why FILE [--note FILE] -- fclones ARG...
 """
 
+import errno
 import fcntl
 import os
 import pwd
@@ -100,18 +101,28 @@ def check_size(path: str, note: str) -> None:
             return
         text = (
             f"note: the hash cache ({path}) holds {size / (1024 * 1024):.1f} GiB, past "
-            "4 GiB; fclones never prunes it. To clear it, first check it holds no "
-            ".apfsdedupe-work directory (that would hold originals left by an "
-            "interrupted --apply), then remove the directory while no apfs-dedupe run "
-            "(or fclones --cache) is using it; the next run hashes from scratch."
+            "4 GiB; fclones never prunes it. To clear it, pause any scheduled run and "
+            "let running ones (apfs-dedupe, or fclones --cache of your own) finish; "
+            "check nothing anywhere under it is an .apfsdedupe-work directory (that "
+            "would hold originals left by an interrupted --apply) or anything else "
+            "of yours; then remove the directory. The next run hashes from scratch."
         )
     try:
         with open(note, "w", encoding="utf-8", errors="backslashreplace") as f:
             f.write(text + "\n")
     except OSError as e:
         # The note is best effort, but its loss is said, on the stderr the
-        # wrapper replays as fclones' own.
-        print(f"cache_lock: cannot write the cache size note: {e}", file=sys.stderr)
+        # wrapper replays as fclones' own. The errno's name, not its message, so
+        # the wrapper's count of unreadable folders does not take it for one;
+        # and a failure to say so (a full disk) does not stop the run either.
+        name = errno.errorcode.get(e.errno or 0, "unknown error")
+        try:
+            print(
+                f"cache_lock: cannot write the cache size note ({name})",
+                file=sys.stderr,
+            )
+        except OSError:
+            pass
 
 
 def main(argv: Sequence[str]) -> int:

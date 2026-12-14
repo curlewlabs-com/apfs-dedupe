@@ -826,15 +826,27 @@ names_dir="$names_home/Library/Caches/fclones"
 snapshots=0
 unexpected=""
 have=""
-for entry in "$names_dir"/*; do
+for entry in "$names_dir"/* "$names_dir"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
     name=${entry##*/}
     have="$have $name"
     case "$name" in
-        conf | db | blobs) ;;
+        conf | db)
+            if [ ! -f "$entry" ] || [ -L "$entry" ]; then
+                unexpected="$unexpected $name"
+            fi
+            ;;
+        blobs)
+            # Counted as nothing, so it has to hold nothing.
+            if [ ! -d "$entry" ] || [ -L "$entry" ] || [ -n "$(find "$entry" -mindepth 1 -print -quit)" ]; then
+                unexpected="$unexpected $name"
+            fi
+            ;;
         snap.*)
             suffix=${name#snap.}
             suffix=${suffix%.generating}
-            if [ "${#suffix}" -eq 16 ] && [ -z "$(printf '%s' "$suffix" | tr -d '0-9A-F')" ]; then
+            if [ "${#suffix}" -eq 16 ] && [ -z "$(printf '%s' "$suffix" | tr -d '0-9A-F')" ] \
+                && [ -f "$entry" ] && [ ! -L "$entry" ]; then
                 snapshots=$((snapshots + 1))
             else
                 unexpected="$unexpected $name"
@@ -1290,7 +1302,7 @@ done
 rc=0
 err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
-    0:*"the hash cache ($fc) holds"*"past 4 GiB"*".apfsdedupe-work"*"remove the directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
+    0:*"the hash cache ($fc) holds"*"past 4 GiB"*"pause any scheduled run"*".apfsdedupe-work"*"then remove the directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
     *) fail "cache size: a cache past 4 GiB was not reported (rc=$rc, got: $err)" ;;
 esac
 assert_eq "cache size: nothing in the cache is deleted" "$(find "$fc" -type f | wc -l | tr -d ' ')" "67"
