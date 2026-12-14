@@ -398,6 +398,15 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 ## What it does not do (yet)
 
 - **Non-APFS / Linux.** APFS `clonefile` only.
+- **Count a file once when the scopes reach it under two names.** A file
+  reachable by two paths within the scopes, such as a directory given once under
+  `/Users` and once through its firmlink under `/System/Volumes/Data`, can be
+  listed and counted twice in the plan. Under `--apply` the second listing can
+  swap the file again: if that happens before the first swap settles, the first
+  is counted as "changed between the scan and the clone" though nothing wrote to
+  the file, and if the two settle separately both can count toward the reclaimed
+  totals. In testing the file ended with one clone of the canonical, with the same
+  contents, mode, mtime, owner, flags, extended attributes and ACL as before.
 
 ## Development
 
