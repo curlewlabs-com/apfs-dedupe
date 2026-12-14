@@ -286,23 +286,23 @@ cache. A stale entry (a file changed without its mtime moving) can only put a
 file in the wrong group; the apply compares the bytes before it changes anything,
 so the cost is a skipped file, and a dry-run could list it. `fclones` never prunes
 the cache, so it grows with every file it has seen; deleting the directory resets it.
-`fclones` also locks the cache's database when it opens it, so of two runs at once
-the second used to fail outright. The wrapper starts the cached `fclones` through
-`lib/cache_lock.py`, which takes an exclusive `flock` on the cache directory and
-then becomes `fclones` by `exec`, so the lock is on a descriptor `fclones` itself
-holds and lasts exactly as long as the database is open. A run that finds it
-held when it reaches its hashing step, after the prefilter's listing, stops
-there with a note on stderr, no plan or summary and exit status 0, having changed
-nothing: two runs over one scope would share its work directory, where the second could
-take the first one's displaced originals for leftovers. The lock is held only
-while `fclones` hashes, so this stops a run that starts while another is hashing,
-not one that starts while another is applying. A run that cannot take the lock at
-all hashes without the cache.
-Locking the directory rather than a file beside it adds nothing to the tree for a
-scan to find. The lock follows the directory it opened, so deleting or replacing
-the cache while a run uses it would let the next run lock a new directory while
-the old database is still open; the cache is deleted by hand only when no run is
-using it.
+`fclones` also locks the cache's database when it opens it, so of two runs at
+once the second used to fail outright. The wrapper starts the cached `fclones`
+through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache
+directory and then becomes `fclones` by `exec`, so the lock is on a descriptor
+`fclones` itself holds and lasts exactly as long as the database is open. A run
+that finds it held when it reaches its hashing step, after the prefilter's
+listing, stops there with a note on stderr, no plan or summary and exit status
+0, having changed nothing: two runs over one scope would share its work
+directory, where the second could take the first one's displaced originals for
+leftovers. The lock is held only while `fclones` hashes, so this stops a run
+that starts while another is hashing, not one that starts while another is
+applying. A run that cannot take the lock at all hashes without the cache.
+Locking the directory rather than a file beside it adds nothing to the tree for
+a scan to find. The lock follows the directory it opened, so deleting or
+replacing the cache while a run uses it would let the next run lock a new
+directory while the old database is still open; the cache is deleted by hand
+only when no run is using it.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which
