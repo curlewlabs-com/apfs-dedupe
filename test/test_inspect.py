@@ -10,10 +10,12 @@ Run by test/test.sh, as the invoking user.
 """
 
 import contextlib
+import errno
 import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -328,6 +330,167 @@ def test_stale_inspections(root: Path) -> None:
     s = Stale(root, "plain")
     s.apply()
     check("stale: an unchanged file still clones", s.swaps.cloned == 1)
+
+    # The clone calls an apply makes, so a test can tell "skipped before a clone
+    # was made" from "made one and then removed it".
+    real_clonefileat = apfs_syscalls.clonefileat
+    clone_calls: list[str] = []
+
+    def counted_clonefileat(
+        src: "engine.FullPath", dirfd: int, name: "engine.Basename"
+    ) -> None:
+        clone_calls.append(name)
+        real_clonefileat(src, dirfd, name)
+
+    apfs_syscalls.clonefileat = counted_clonefileat
+
+    # Protection set after the apply's fresh look at the path, just before the
+    # swap, is caught on the opened duplicate before a clone is made.
+    clone_calls.clear()
+    s = Stale(root, "locked-after-look")
+    open_parent = apfs_syscalls.open_parent_dir
+
+    def lock_then_open(dup: "engine.FullPath") -> int:
+        os.chflags(s.dup, stat.UF_IMMUTABLE)
+        return open_parent(dup)
+
+    apfs_syscalls.open_parent_dir = lock_then_open
+    try:
+        s.apply()
+        work = os.listdir(s.work_dir)
+    finally:
+        apfs_syscalls.open_parent_dir = open_parent
+        os.chflags(s.dup, 0)
+    check(
+        "stale: a dup locked after the fresh look is skipped before a clone is made",
+        s.skips.counts == {engine.SkipKind.PROTECTED: 1}
+        and s.swaps.cloned == 0
+        and not clone_calls
+        and not work,
+        f"cloned={s.swaps.cloned} skips={s.skips.counts} clones={clone_calls} work={work}",
+    )
+
+    # A deny-delete entry added after the clone is made is caught on the
+    # duplicate's descriptor before its metadata (and that entry) is copied, so
+    # the clone stays removable.
+    s = Stale(root, "acl-after-clone")
+    ino = s.dup.stat().st_ino
+    clonefileat = apfs_syscalls.clonefileat
+
+    def clone_then_protect(
+        src: "engine.FullPath", dirfd: int, name: "engine.Basename"
+    ) -> None:
+        clonefileat(src, dirfd, name)
+        subprocess.run(["chmod", "+a", "everyone deny delete", str(s.dup)], check=True)
+
+    apfs_syscalls.clonefileat = clone_then_protect
+    try:
+        s.apply()
+        work = os.listdir(s.work_dir)
+        acl = subprocess.run(
+            ["ls", "-le", str(s.dup)], check=False, capture_output=True, text=True
+        ).stdout
+    finally:
+        apfs_syscalls.clonefileat = clonefileat
+        subprocess.run(["chmod", "-N", str(s.dup)], check=False)
+    check(
+        "stale: a deny-delete entry added after the clone stops the swap, clone removed",
+        s.skips.counts == {engine.SkipKind.PROTECTED: 1}
+        and s.swaps.cloned == 0
+        and not work
+        and s.dup.stat().st_ino == ino
+        and "deny delete" in acl,
+        f"cloned={s.swaps.cloned} skips={s.skips.counts} work={work} acl={acl!r}",
+    )
+
+    # Protection set after inspection is caught by the apply's own look, before a
+    # clone is made: a clone made for a protected file could not be removed.
+    for name, locked in (("locked-dup", "dup"), ("locked-canonical", "canonical")):
+        clone_calls.clear()
+        s = Stale(root, name)
+        target = s.dup if locked == "dup" else s.canonical
+        os.chflags(target, stat.UF_IMMUTABLE)
+        try:
+            s.apply()
+            work = os.listdir(s.work_dir)
+        finally:
+            os.chflags(target, 0)
+        check(
+            f"stale: a {locked} locked after inspection is skipped without a clone",
+            s.skips.counts == {engine.SkipKind.PROTECTED: 1}
+            and s.swaps.cloned == 0
+            and not clone_calls
+            and not work,
+            f"cloned={s.swaps.cloned} skips={s.skips.counts} clones={clone_calls} work={work}",
+        )
+
+    # A clone this swap made that cannot be removed is reported, naming the
+    # leftover, whatever the verbosity, and the original is left in place. The
+    # clone is made immutable once made, and the duplicate then protected, so
+    # the swap backs out and its cleanup is refused.
+    s = Stale(root, "stuck-clone")
+    logged = []
+    s.swaps._log = logged.append
+    dup_ino = s.dup.stat().st_ino
+    made: list[str] = []
+
+    def clone_then_stick(
+        src: "engine.FullPath", dirfd: int, name: "engine.Basename"
+    ) -> None:
+        real_clonefileat(src, dirfd, name)
+        made.append(name)
+        os.chflags(os.path.join(s.work_dir, name), stat.UF_IMMUTABLE)
+        subprocess.run(["chmod", "+a", "everyone deny delete", str(s.dup)], check=True)
+
+    apfs_syscalls.clonefileat = clone_then_stick
+    try:
+        s.apply()
+    finally:
+        apfs_syscalls.clonefileat = counted_clonefileat
+        subprocess.run(["chmod", "-N", str(s.dup)], check=False)
+        for name in made:
+            os.chflags(os.path.join(s.work_dir, name), 0)
+    leftover = f"{s.work_dir}/{made[0]}" if made else "?"
+    check(
+        "stale: a clone the swap made that cannot be removed is reported",
+        any(
+            line.startswith("warning:")
+            and "could not remove the unused clone" in line
+            and leftover in line
+            for line in logged
+        )
+        and s.dup.stat().st_ino == dup_ino,
+        f"logged={logged} made={made}",
+    )
+
+    # A clone call that fails leaves the work directory as it found it: an entry
+    # already under that name is not this swap's to remove, and no warning about
+    # an unused clone is given for a clone that was never made.
+    s = Stale(root, "clone-fails")
+    logged: list[str] = []
+    s.swaps._log = logged.append
+
+    def clone_exists(
+        src: "engine.FullPath", dirfd: int, name: "engine.Basename"
+    ) -> None:
+        with open(os.path.join(s.work_dir, name), "w") as f:
+            f.write("not this swap's\n")
+        raise FileExistsError(errno.EEXIST, "File exists")
+
+    apfs_syscalls.clonefileat = clone_exists
+    try:
+        s.apply()
+    finally:
+        apfs_syscalls.clonefileat = counted_clonefileat
+    work = os.listdir(s.work_dir)
+    check(
+        "stale: a failed clone call leaves the work directory as it was",
+        len(work) == 1
+        and s.swaps.cloned == 0
+        and not any("unused clone" in line for line in logged),
+        f"work={work} logged={logged}",
+    )
+    apfs_syscalls.clonefileat = real_clonefileat
 
 
 def test_progress() -> None:

@@ -62,10 +62,26 @@ closes the ACL gap.
 
 ### 3. Fail-safe
 
-A file that cannot be modified - `uchg` immutable, a deny-write ACL, or plain
-permission denied - makes `clonefileat`/`fcopyfile`/`renameatx_np` error. The engine
-catches per file, logs a warning, removes any temp, and moves on. It never clears
-a flag or overrides an ACL to force a dedup.
+A file that cannot be modified - a deny-write ACL, or plain permission denied -
+makes `clonefileat`/`fcopyfile`/`renameatx_np` error. The engine catches per file,
+counts the skip by reason for the summary (`--verbose` adds a line per file),
+tries to remove any temp it made (a removal that fails is named in a warning
+whatever the verbosity, since it leaves a file behind), and moves on. It never clears a flag or overrides an ACL to force a
+dedup.
+
+A protected file is caught before any of that, because the temp would inherit its
+protection and could not be removed: a duplicate that is immutable, append-only or
+undeletable (`uchg`, `uappnd`, `schg`, `sappnd`, `sunlnk`), or whose ACL has an
+entry denying delete (whoever it names, since resolving group membership is not
+worth the risk), is skipped before a clone is made, and so is a duplicate whose
+canonical carries one of those flags, since `clonefile` gives the clone the
+source's flags. The check runs on the inspection; again just before the clone, on
+the duplicate as opened and on the canonical's flags by path; and once more on
+the duplicate's open descriptor just before its metadata is copied. A protection
+set on the canonical between its check and the clone, or on the duplicate after
+that last look, can still reach the temp and refuse its removal; the run then
+names the temp in a warning. The summary counts
+protected files and `--verbose` names each with its reason.
 
 ### 4. Symlink-safe, fd-anchored apply
 

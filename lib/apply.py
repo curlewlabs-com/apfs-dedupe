@@ -49,7 +49,6 @@ macOS / APFS only. See docs/architecture.md for the full rationale.
 import argparse
 import collections
 import concurrent.futures
-import contextlib
 import enum
 import errno
 import fcntl
@@ -393,6 +392,7 @@ class SkipKind(enum.Enum):
     IN_USE = "in_use"
     UNVERIFIED = "unverified"
     DATALESS = "dataless"
+    PROTECTED = "protected"
     UNREADABLE = "unreadable"
     KEPT = "kept"
 
@@ -407,6 +407,7 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.IN_USE: "open for writing by another process",
     SkipKind.UNVERIFIED: "restored: a process could not be checked (see the warning below)",
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
+    SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
     SkipKind.KEPT: "changed by two writers at once (kept, see the warnings above)",
 }
@@ -587,7 +588,31 @@ class _Swaps:
         dup_name = Basename(os.path.basename(dup))
         tmp_name = Basename(".apfsdedupe-" + secrets.token_hex(16))
         swapped = False
+        # Set once this swap's clone exists: only a clone it made is its to
+        # remove, so no failure before that point touches the work directory.
+        made = False
         try:
+            # The protection check again, on the files as they are now: the
+            # inspection that last passed it can be seconds old, and a clone made
+            # for a protected file could not be removed (see _protected).
+            try:
+                with apfs_syscalls.open_fd(dup_name, os.O_RDONLY, dirfd) as look_fd:
+                    locked = _locked_fd(look_fd)
+                if locked is None and (
+                    os.stat(canonical, follow_symlinks=False).st_flags
+                    & apfs_syscalls.LOCKED_FLAGS
+                ):
+                    locked = (
+                        f"its canonical {canonical} is now immutable or undeletable"
+                    )
+            except OSError as e:
+                self._skips.add(_oserror_kind(e), dup, str(e))
+                return
+            if locked is not None:
+                self._skips.add(
+                    SkipKind.PROTECTED, dup, f"{locked}; skipped without cloning"
+                )
+                return
             try:
                 # Clone first: tmp is a frozen copy-on-write snapshot of
                 # canonical's *current* bytes, so a write to canonical after this
@@ -596,6 +621,7 @@ class _Swaps:
             except OSError as e:
                 self._skips.add(_oserror_kind(e), dup, str(e))
                 return
+            made = True
             try:
                 with (
                     apfs_syscalls.open_fd(dup_name, os.O_RDONLY, dirfd) as src_fd,
@@ -612,6 +638,13 @@ class _Swaps:
                             f"changed since scan, no longer identical to {canonical}",
                         )
                         return
+                    # Last look, on the very file whose metadata the clone takes.
+                    locked = _locked_fd(src_fd)
+                    if locked is not None:
+                        self._skips.add(
+                            SkipKind.PROTECTED, dup, f"{locked}; left as it is"
+                        )
+                        return
                     apfs_syscalls.copy_metadata(
                         src_fd, dst_fd
                     )  # the duplicate's own metadata (incl. ACL)
@@ -626,9 +659,19 @@ class _Swaps:
         finally:
             if not swapped:
                 # Remove the leftover clone. Past the swap, tmp is the original
-                # and only _settle may touch it.
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp_name, dir_fd=self._work_fd)
+                # and only _settle may touch it. A protection added in the
+                # instant after the last check can still refuse this; the run
+                # says so rather than leave the clone unexplained.
+                if made:
+                    try:
+                        os.unlink(tmp_name, dir_fd=self._work_fd)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as e:
+                        self._log(
+                            f"warning: {dup}: could not remove the unused clone "
+                            f"{self._work_dir}/{tmp_name}: {e}"
+                        )
                 os.close(dirfd)
         if not self._pending:
             self._oldest = time.monotonic()
@@ -846,6 +889,55 @@ def _clone_candidate(
     return True
 
 
+def _locked_fd(fd: int) -> str | None:
+    """Why the file open on fd is protected against being replaced, or None."""
+    if os.fstat(fd).st_flags & apfs_syscalls.LOCKED_FLAGS:
+        return "immutable or undeletable"
+    if apfs_syscalls.denies_delete_fd(fd):
+        return "an ACL entry denies deleting it"
+    return None
+
+
+def _protected(
+    dup: FullPath,
+    dst: os.stat_result,
+    canonical: FullPath,
+    canonical_locked: bool,
+    skips: _Skips,
+) -> bool:
+    """True, with the skip recorded, if making a clone for dup would leave one
+    that cannot be removed. The clone takes dup's metadata, flags and ACL
+    included, and clonefile(2) gives it the canonical's flags; when either file
+    is protected the swap is refused, and so would be the clone's removal. So
+    nothing is made. The tool never clears a flag or overrides an ACL."""
+    if canonical_locked:
+        skips.add(
+            SkipKind.PROTECTED,
+            dup,
+            f"its canonical {canonical} is immutable or undeletable; "
+            "skipped without cloning",
+        )
+        return True
+    if dst.st_flags & apfs_syscalls.LOCKED_FLAGS:
+        skips.add(
+            SkipKind.PROTECTED, dup, "immutable or undeletable; skipped without cloning"
+        )
+        return True
+    try:
+        denied = apfs_syscalls.denies_delete(dup)
+    except OSError as e:
+        skips.add(_oserror_kind(e), dup, f"cannot read its ACL: {e}")
+        return True
+    if denied:
+        skips.add(
+            SkipKind.PROTECTED,
+            dup,
+            "an ACL entry denies deleting it; skipped without cloning",
+        )
+        return True
+    return False
+
+
 def dedupe_group(
     files: list[FullPath],
     inspected: Sequence[_Inspected],
@@ -892,6 +984,9 @@ def dedupe_group(
             "dataless (cloud-evicted); skipping group to avoid forcing a download",
         )
         return _GroupResult(0, 0, 0, 0, 0, 0)
+    # A locked canonical makes a locked clone (see _protected); duplicates that
+    # already share its storage are still counted below.
+    canonical_locked = bool(cst.st_flags & apfs_syscalls.LOCKED_FLAGS)
 
     # The canonical's full extent map, computed once (None if it is compressed,
     # empty, or otherwise unmappable -- which disables the check, cloning every
@@ -925,6 +1020,8 @@ def dedupe_group(
             already_shared_logical += dst.st_size
             already_shared_allocated += _allocated_bytes(dst)
             continue
+        if _protected(dup, dst, canonical, canonical_locked, skips):
+            continue
 
         space = _space_detail(dst.st_size, _allocated_bytes(dst))
         if swaps is None:
@@ -944,6 +1041,9 @@ def dedupe_group(
             continue
         if not _clone_candidate(dup, dst, cst, skips):
             continue
+        # Protection is checked again inside swap_in, on the opened duplicate
+        # and the canonical, just before the clone; a path check here would
+        # close no window that one leaves open.
         if swaps.in_use(dst):
             skips.add(SkipKind.IN_USE, dup, "open for writing by another process")
             continue
