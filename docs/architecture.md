@@ -293,7 +293,10 @@ then becomes `fclones` by `exec`, so the lock is on a descriptor `fclones` itsel
 holds and lasts exactly as long as the database is open. A run that finds it
 held, or cannot take it, hashes without the cache: the same result, only slower.
 Locking the directory rather than a file beside it adds nothing to the tree for a
-scan to find.
+scan to find. The lock follows the directory it opened, so deleting or replacing
+the cache while a run uses it would let the next run lock a new directory while
+the old database is still open; the cache is deleted by hand only when no run is
+using it.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which

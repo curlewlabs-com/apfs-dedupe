@@ -75,7 +75,7 @@ Usage: apfs-dedupe.sh [options]
                    /var/root/Library/Caches/fclones for root), keyed by device,
                    inode, size and modification time, so an unchanged file is
                    not read again on the next run. The cache is never pruned;
-                   delete that directory to reclaim it.
+                   delete that directory to reclaim it, while no run is using it.
   --no-prefilter   hash every file. By default the scope is listed first and
                    files that already share all their storage with an identical
                    file (APFS clones from an earlier run) are not given to
@@ -642,7 +642,7 @@ fi
 scan_secs=$(($(date +%s) - scan_start))
 case "$LOCK_RC" in
     75) echo "note: another apfs-dedupe run was using the hash cache; this scan hashed without it." >&2 ;;
-    73) echo "note: cannot lock the hash cache ($(head -n1 "$LOCKWHY")); this scan hashed without it." >&2 ;;
+    73) echo "note: cannot lock the hash cache ($(head -n1 "$LOCKWHY" 2>/dev/null || true)); this scan hashed without it." >&2 ;;
 esac
 if [ -n "$PREFILTER" ] && [ -s "$PFERR" ]; then
     cat "$PFERR" >&2

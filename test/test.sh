@@ -1043,17 +1043,17 @@ esac
 # ---- a run that overlaps another hashes without the shared cache ----
 # fclones locks its hash database on open, so the second of two runs sharing it
 # failed outright. The cached fclones now starts holding a lock on the cache
-# directory, and a run that finds it held goes uncached instead. The first run here is a real
-# wrapper run whose stub fclones parks mid-hash until released, so the lock is the
-# one the wrapper itself holds while hashing; the second run's stub records the
-# arguments it was given.
+# directory, and a run that finds it held goes uncached instead. The first run
+# here is a real wrapper run whose stub fclones parks mid-hash until released;
+# the wrapper is then killed, so the lock under test is the one fclones holds.
+# The second run's stub records the arguments it was given.
 d="$WORK/cachelock"
 mkdir -p "$d/bin" "$d/scope" "$d/home"
 cat >"$d/bin/fclones" <<EOF
 #!/bin/sh
 if mv "$d/park" "$d/parked" 2>/dev/null; then
     printf '%s\n' "\$@" >"$d/argv.first"
-    : >"$d/started"
+    printf '%s\n' "\$\$" >"$d/started"
     i=0
     while [ ! -f "$d/release" ] && [ "\$i" -lt 600 ]; do
         sleep 0.1
@@ -1066,7 +1066,6 @@ printf '{"header":{"stats":{}},"groups":[]}\n'
 EOF
 chmod +x "$d/bin/fclones"
 : >"$d/park"
-first_rc=0
 HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 &
 first=$!
 # Bounded wait for the first run to be hashing; it normally takes well under a second.
@@ -1076,6 +1075,15 @@ while [ ! -f "$d/started" ] && [ "$i" -lt 300 ]; do
     i=$((i + 1))
 done
 if [ -f "$d/started" ]; then
+    # The lock is fclones' own, not the wrapper's: with the first wrapper gone
+    # and its fclones still hashing, the cache is still taken.
+    kill -KILL "$first" 2>/dev/null || true
+    wait "$first" 2>/dev/null || true
+    if kill -0 "$(cat "$d/started")" 2>/dev/null; then
+        pass "cache lock: the first run's fclones outlives its wrapper"
+    else
+        fail "cache lock: the first run's fclones did not outlive its wrapper"
+    fi
     rm -f "$d/argv"
     rc=0
     err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
@@ -1095,8 +1103,6 @@ else
     fail "cache lock: the first run never reached fclones"
 fi
 : >"$d/release"
-wait "$first" || first_rc=$?
-assert_eq "cache lock: the run holding the cache succeeds" "$first_rc" 0
 if grep -qx -- '--cache' "$d/argv.first"; then pass "cache lock: the run holding the lock uses the cache"; else fail "cache lock: the run holding the lock did not use the cache"; fi
 # A lock that cannot be taken at all (here the cache directory cannot be made)
 # also leaves the scan uncached rather than failing it.

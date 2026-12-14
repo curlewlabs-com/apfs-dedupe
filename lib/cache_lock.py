@@ -15,8 +15,13 @@ in the tree for a scan to find.
 
 When the lock is held by another run this exits EX_TEMPFAIL (75) without running
 fclones; when it cannot be taken at all, EX_CANTCREAT (73), with the reason
-written to the --why file rather than stderr, which the wrapper reads as fclones'
-own. fclones never exits with either code.
+written, when it can be, to the --why file rather than stderr, which the wrapper
+reads as fclones' own. fclones never exits with either code.
+
+The lock follows the directory it opened. Deleting or replacing the cache
+directory while a run is using it lets the next run lock the new directory while
+the old database is still open, so the cache is deleted by hand only when no run
+is using it.
 
 Usage: cache_lock.py --why FILE -- fclones ARG...
 """
@@ -36,27 +41,37 @@ def cache_dir() -> str:
     return os.path.join(home, "Library", "Caches", "fclones")
 
 
+def cannot_lock(why: str, reason: str) -> int:
+    """Record why the lock could not be taken, if the record can be written, and
+    give the code that sends the run uncached either way."""
+    try:
+        with open(why, "w", encoding="utf-8") as f:
+            f.write(reason + "\n")
+    except OSError:
+        pass
+    return EX_CANTCREAT
+
+
 def main(argv: Sequence[str]) -> int:
     if len(argv) < 4 or argv[0] != "--why" or argv[2] != "--":
         print("usage: cache_lock.py --why FILE -- COMMAND ARG...", file=sys.stderr)
         return 64
     why, command = argv[1], list(argv[3:])
-    path = cache_dir()
+    try:
+        path = cache_dir()
+    except KeyError:
+        return cannot_lock(why, f"no home directory for uid {os.getuid()}")
     try:
         os.makedirs(path, exist_ok=True)
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as e:
-        with open(why, "w", encoding="utf-8") as f:
-            f.write(f"{path}: {e.strerror}\n")
-        return EX_CANTCREAT
+        return cannot_lock(why, f"{path}: {e.strerror}")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return EX_TEMPFAIL
     except OSError as e:
-        with open(why, "w", encoding="utf-8") as f:
-            f.write(f"{path}: {e.strerror}\n")
-        return EX_CANTCREAT
+        return cannot_lock(why, f"{path}: {e.strerror}")
     os.set_inheritable(fd, True)
     try:
         os.execvp(command[0], command)
