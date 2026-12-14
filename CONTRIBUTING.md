@@ -55,7 +55,9 @@ anywhere.
   directory-relative component cannot be passed where a resolvable path belongs;
   keep new path handling within that scheme.
 - **Safe by default stays the default.** Dry-run is the default; anything that
-  modifies files stays gated behind `--apply` and the existing safety checks.
+  modifies the files a run scans stays gated behind `--apply` and the existing
+  safety checks. `fclones`' hash cache is the tool's working state, not a
+  scanned file: any run writes it and clears it past 4 GiB, unless `--no-cache`.
 - **Keep tracked text ASCII.** Use plain hyphens, `->`, and words instead of
   Unicode punctuation or decorative symbols.
 

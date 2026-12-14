@@ -13,8 +13,8 @@ frozen clone immediately before replacing, stays **symlink- and TOCTOU-safe** wh
 as root over user-writable directories, and preserves a file's metadata in full -
 **including its ACLs**, which other reflink dedupers drop.
 
-**Dry-run is the default. It shows what it would reclaim and changes nothing - you
-opt into changes with `--apply`.**
+**Dry-run is the default. It shows what it would reclaim and changes no file it
+scans - you opt into changes with `--apply`.**
 
 ## Quick start
 
@@ -29,7 +29,7 @@ cd apfs-dedupe
 Scanning /Users/you/Projects (files >= 1M) with fclones...
 fclones: Found 3 (7.3 MB) redundant files
 
-DRY RUN -- nothing changed. Re-run with --apply to reclaim the space below.
+DRY RUN -- no scanned file changed. Re-run with --apply to reclaim the space below.
 
 would clone /Users/you/Projects/webapp/node_modules/ui-kit/bundle.js -> /Users/you/Projects/webapp-backup/node_modules/ui-kit/bundle.js  (4.0 MiB allocated (4.0 MiB logical))
 would clone /Users/you/Projects/webapp/assets.tar -> /Users/you/Projects/webapp-backup/assets.tar  (2.0 MiB allocated (2.0 MiB logical))
@@ -96,7 +96,10 @@ files can't be modified in any case (they would simply error and be skipped).
 
 ## Safety
 
-- **Dry-run by default.** Nothing changes until you pass `--apply`.
+- **Dry-run by default.** No file in the scanned tree changes until you pass
+  `--apply`. `fclones`' hash cache is the one thing outside it that any run
+  writes, and clears past 4 GiB, wherever the scopes and excludes are; `--no-cache`
+  leaves it alone.
 - **Content re-verify against a frozen clone, right before the swap.** `clonefile`
   is not content-verified by the kernel (unlike Linux `FIDEDUPERANGE`), so we clone
   first - a copy-on-write snapshot - then re-compare _that_ against the duplicate
@@ -202,7 +205,8 @@ Three outcomes need your attention, and the run reports each, with or without
   verify, so nothing is lost and it reclaims less. Please report it.
 
 `--exclude` is the only complete protection for a tree: a file a run does not touch
-cannot be affected. For most trees that should not be necessary.
+cannot be affected. For most trees that should not be necessary. It does not cover
+`fclones`' hash cache, which a run clears past 4 GiB; `--no-cache` does.
 
 ## Requirements
 

@@ -1375,22 +1375,24 @@ if [ "$(entries "$fc")" = ".apfsdedupe-work-1 blobs mine " ] && [ -f "$fc/.apfsd
 else
     fail "cache size: clearing removed something else ($(entries "$fc"))"
 fi
-# A file that cannot be removed stops the clearing there: snapshots go first, so
-# with the last one stuck, db and conf are still there for fclones to open.
+# A file that cannot be removed stops the clearing there, before every file
+# after it: with the first snapshot stuck, the other snapshots, db and conf are
+# all still there for fclones to open. The reason is the errno's name, so the
+# wrapper does not count it as a folder it could not read.
 fill_cache
-chflags uchg "$fc/snap.0000000000000041"
+chflags uchg "$fc/snap.0000000000000001"
 rc=0
 err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-chflags nouchg "$fc/snap.0000000000000041"
+chflags nouchg "$fc/snap.0000000000000001"
 case "$rc:$err" in
-    0:*"could not be cleared (snap.0000000000000041: "*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
+    0:*"could not be cleared (snap.0000000000000001: EPERM)"*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
     *) fail "cache size: a file that cannot be removed was not reported (rc=$rc, got: $err)" ;;
 esac
-if [ -f "$fc/db" ] && [ -f "$fc/conf" ] && [ "$(cache_files)" = 3 ]; then
-    pass "cache size: clearing stops at the file it cannot remove, before db and conf"
-else
-    fail "cache size: clearing went past the file it could not remove ($(entries "$fc"))"
-fi
+case "$err" in
+    *"could not be read"*) fail "cache size: the clearing failure was counted as an unreadable folder (got: $err)" ;;
+    *) pass "cache size: the clearing failure is not counted as an unreadable folder" ;;
+esac
+assert_eq "cache size: clearing stops at the file it cannot remove, before every file after it" "$(cache_files)" "67"
 # fclones --cache run by hand holds a flock on db, not the run's lock on the
 # directory; a cache it has open is left whole.
 fill_cache
@@ -1426,6 +1428,12 @@ for odd in link-snapshot link-db other-snapshot; do
     esac
     rc=0
     err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+    case "$odd" in
+        link-snapshot) [ -L "$fc/snap.00000000000000FF" ] && kept=yes || kept=no ;;
+        link-db) [ -L "$fc/db" ] && kept=yes || kept=no ;;
+        other-snapshot) [ -f "$fc/snap.old" ] && kept=yes || kept=no ;;
+    esac
+    assert_eq "cache size: $odd itself is kept" "$kept" "yes"
     rm -f "$fc/snap.00000000000000FF" "$fc/snap.old"
     left=$(cache_files)
     if [ -L "$fc/db" ]; then

@@ -99,6 +99,14 @@ def cache_kib(fd: int) -> int:
     return total
 
 
+def reason(e: OSError) -> str:
+    """The errno's name, not its message: the wrapper replays the note, when it
+    has no file for it, as fclones' own stderr, where a message such as
+    "Operation not permitted" would be counted as a folder it could not read."""
+    name = errno.errorcode.get(e.errno or 0, "unknown error")
+    return f"{e.filename}: {name}" if isinstance(e.filename, str) else name
+
+
 def clear_cache(fd: int) -> str:
     """Remove fclones' own cache files from the locked directory open on fd, and
     return "" when they are gone, else why it stopped.
@@ -118,13 +126,15 @@ def clear_cache(fd: int) -> str:
     of this process, across the exec into fclones: an fclones that opened the
     old db before it was removed then cannot lock it and write a snapshot for a
     database that is gone. When db is still there it is let go, since fclones
-    locks the same file. O_NONBLOCK, so a FIFO named db cannot hang the open."""
+    locks the same file. A db that is not the one locked (none was there when
+    the lock was tried) means an fclones has just started, and stops the rest.
+    O_NONBLOCK, so a FIFO named db cannot hang the open."""
     try:
         db = os.open("db", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     except FileNotFoundError:
         db = -1
     except OSError as e:
-        return NOT_PLAIN_DB if e.errno == errno.ELOOP else e.strerror or str(e)
+        return NOT_PLAIN_DB if e.errno == errno.ELOOP else reason(e)
     removed: set[str] = set()
     try:
         if db >= 0:
@@ -140,6 +150,11 @@ def clear_cache(fd: int) -> str:
             if not (SNAPSHOT.fullmatch(name) and stat.S_ISREG(st.st_mode)):
                 return f"{name} is not one of fclones' own snapshot files"
             snapshots.append(name)
+        if "db" in names:
+            st = os.stat("db", dir_fd=fd, follow_symlinks=False)
+            held = os.fstat(db) if db >= 0 else None
+            if held is None or (st.st_dev, st.st_ino) != (held.st_dev, held.st_ino):
+                return IN_USE
         for name in [*snapshots, *(n for n in ("db", "conf") if n in names)]:
             if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                 os.unlink(name, dir_fd=fd)
@@ -147,7 +162,7 @@ def clear_cache(fd: int) -> str:
     except BlockingIOError:
         return IN_USE
     except OSError as e:
-        return f"{e.filename}: {e.strerror}" if e.filename else e.strerror or str(e)
+        return reason(e)
     finally:
         if db >= 0:
             if "db" in removed:
@@ -159,12 +174,13 @@ def clear_cache(fd: int) -> str:
 
 def check_size(fd: int, path: str, note: str) -> None:
     """Clear the cache when it is past LIMIT_KIB, and leave a note saying so for
-    the wrapper to print; with no note file, the note goes to stderr, which the
-    wrapper replays as fclones' own, so a cleared cache is never unannounced."""
+    the wrapper to print. With no note file, or one that cannot be written, the
+    note goes to stderr, which the wrapper replays as fclones' own, so what
+    became of the cache is said either way."""
     try:
         size = cache_kib(fd)
     except OSError as e:
-        text = f"note: cannot measure the hash cache ({path}: {e.strerror})."
+        text = f"note: cannot measure the hash cache ({path}: {reason(e)})."
     else:
         if size <= LIMIT_KIB:
             return
@@ -180,25 +196,18 @@ def check_size(fd: int, path: str, note: str) -> None:
                 f"note: the hash cache ({path}) held {gib}, past 4 GiB, so it was "
                 "cleared; this run hashes from scratch."
             )
-    try:
-        if not note:
-            print(text, file=sys.stderr)
-            return
-        with open(note, "w", encoding="utf-8", errors="backslashreplace") as f:
-            f.write(text + "\n")
-    except OSError as e:
-        # The note is best effort, but its loss is said, on the stderr the
-        # wrapper replays as fclones' own. The errno's name, not its message, so
-        # the wrapper's count of unreadable folders does not take it for one;
-        # and a failure to say so (a full disk) does not stop the run either.
-        name = errno.errorcode.get(e.errno or 0, "unknown error")
+    if note:
         try:
-            print(
-                f"cache_lock: cannot write the cache size note ({name})",
-                file=sys.stderr,
-            )
+            with open(note, "w", encoding="utf-8", errors="backslashreplace") as f:
+                f.write(text + "\n")
+            return
         except OSError:
             pass
+    try:
+        print(text, file=sys.stderr)
+    except OSError:
+        # A failure to say so (a full disk) does not stop the run.
+        pass
 
 
 def uninstall(path: str) -> int:

@@ -33,7 +33,8 @@ apfs-dedupe -- APFS clone deduplication for macOS.
 
 Usage: apfs-dedupe.sh [options]
 
-  --apply          actually clone duplicates (default: dry-run, changes nothing)
+  --apply          actually clone duplicates (default: dry-run, changes no file
+                   it scans; see --no-cache for fclones' hash cache)
   --scope PATH     directory to scan (default: /Users); repeatable to dedupe
                    across multiple directories on the same APFS volume
   --min SIZE       ignore files smaller than SIZE (default: 1M). A bare number
@@ -724,7 +725,7 @@ esac
 
 if [ -z "$APPLY" ]; then
     echo >&2
-    echo "DRY RUN -- nothing changed. Re-run with --apply to reclaim the space below." >&2
+    echo "DRY RUN -- no scanned file changed. Re-run with --apply to reclaim the space below." >&2
     echo >&2
 fi
 
