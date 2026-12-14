@@ -349,6 +349,30 @@ if [ "$ACTION" = "uninstall" ]; then
     else
         echo "Removed the daily apfs-dedupe agent ($LABEL)."
     fi
+    # fclones' hash cache is left in place: it is shared with anyone who runs
+    # fclones --cache by hand. Say where it is, the running account's home taken
+    # from the user database (root's for the daemon, whose cache is root's).
+    # Only a message: an account with no name just goes without it.
+    user=$(id -un 2>/dev/null) || user=""
+    cache_home=""
+    case "$user" in
+        '' | *[!A-Za-z0-9._-]*) ;;
+        *) eval "cache_home=~$user" ;;
+    esac
+    case "$cache_home" in
+        /*)
+            if [ -d "$cache_home/Library/Caches/fclones" ]; then
+                echo "The fclones hash cache at $cache_home/Library/Caches/fclones was left in place."
+                echo "To reclaim its space, first run: launchctl print $DOMAIN/$LABEL"
+                echo "It must report that the service could not be found; if it shows the job,"
+                echo "or you cannot tell, leave the cache alone. Then let any running"
+                echo "apfs-dedupe (or fclones --cache of your own) finish, check that nothing"
+                echo "anywhere under it is an .apfsdedupe-work directory (that would hold"
+                echo "originals left by an interrupted --apply) or anything else of yours, then"
+                echo "remove the directory."
+            fi
+            ;;
+    esac
     exit 0
 fi
 

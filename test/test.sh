@@ -813,6 +813,59 @@ if cmp -s "$d/canon" "$d/dup" \
 else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
+# The size check counts fclones' own cache files by name (lib/cache_lock.py), so
+# pin those names against the real fclones: a later version that keeps its cache
+# under other names would otherwise go unmeasured without a word.
+names_home="$WORK/fclones-names-home"
+# sled writes its first snapshot when the cache is opened again, so it runs twice.
+names_rc=0
+for _ in 1 2; do
+    HOME="$names_home" fclones group --cache --min 1 --format json "$d" >/dev/null 2>&1 || names_rc=$?
+done
+names_dir="$names_home/Library/Caches/fclones"
+snapshots=0
+unexpected=""
+have=""
+for entry in "$names_dir"/* "$names_dir"/.[!.]* "$names_dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=${entry##*/}
+    have="$have $name"
+    case "$name" in
+        conf | db)
+            if [ ! -f "$entry" ] || [ -L "$entry" ]; then
+                unexpected="$unexpected $name"
+            fi
+            ;;
+        blobs)
+            # Counted as nothing, so it has to hold nothing.
+            blobs_held=$(find "$entry" -mindepth 1 -print -quit) || blobs_held="(find failed)"
+            if [ ! -d "$entry" ] || [ -L "$entry" ] || [ -n "$blobs_held" ]; then
+                unexpected="$unexpected $name"
+            fi
+            ;;
+        snap.*)
+            suffix=${name#snap.}
+            suffix=${suffix%.generating}
+            case "$suffix" in
+                # Spelled out: a range's meaning follows the locale's collation.
+                *[!0123456789ABCDEF]*) hex=no ;;
+                *) hex=yes ;;
+            esac
+            if [ "${#suffix}" -eq 16 ] && [ "$hex" = yes ] && [ -f "$entry" ] && [ ! -L "$entry" ]; then
+                snapshots=$((snapshots + 1))
+            else
+                unexpected="$unexpected $name"
+            fi
+            ;;
+        *) unexpected="$unexpected $name" ;;
+    esac
+done
+if [ "$names_rc" -eq 0 ] && [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] \
+    && [ "$snapshots" -ge 1 ] && [ -z "$unexpected" ]; then
+    pass "wrapper: real fclones keeps its cache in conf, db and snap.<16 hex digits>"
+else
+    fail "wrapper: real fclones' cache files changed (rc=$names_rc, snapshots=$snapshots, unexpected:$unexpected; have:$have)"
+fi
 
 # ---- files-scanned is read best-effort from fclones' scan log, so it degrades
 # safely. When the line the wrapper reads the count from is absent (a future
@@ -1225,6 +1278,56 @@ fi
 case "$err" in
     *"could not be read"*) fail "cache lock: the lock failure was counted as an unreadable folder (got: $err)" ;;
     *) pass "cache lock: the lock failure is not counted as an unreadable folder" ;;
+esac
+
+# ---- a hash cache past its size says so, and is never deleted ----
+# fclones never prunes its cache. Past 4 GiB a run names the cache and says how to
+# clear it; the tool itself deletes nothing there, since the cache is shared with
+# anyone who runs fclones --cache by hand. Only fclones' own cache files count:
+# clones of one file under its snapshot name make the cache read past the bound
+# while holding one file's blocks, and a large file of another name beside them
+# is not counted.
+d="$WORK/cache-size"
+mkdir -p "$d/bin" "$d/scope"
+cat >"$d/bin/fclones" <<'EOF'
+#!/bin/sh
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+chmod +x "$d/bin/fclones"
+fc="$d/home/Library/Caches/fclones"
+mkdir -p "$fc"
+printf 'conf\n' >"$fc/conf"
+printf 'db\n' >"$fc/db"
+head -c 67108864 /dev/zero | tr '\0' 'x' >"$fc/snap.0000000000000001"
+i=2
+while [ "$i" -le 65 ]; do
+    cp -c "$fc/snap.0000000000000001" "$fc/snap.$(printf '%016X' "$i")"
+    i=$((i + 1))
+done
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*"the hash cache ($fc) holds"*"past 4 GiB"*"pause any scheduled run"*".apfsdedupe-work"*"then remove the directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
+    *) fail "cache size: a cache past 4 GiB was not reported (rc=$rc, got: $err)" ;;
+esac
+assert_eq "cache size: nothing in the cache is deleted" "$(find "$fc" -type f | wc -l | tr -d ' ')" "67"
+# Under the bound, and with only other files large, nothing is said.
+rm "$fc"/snap.*
+big="$d/other-big"
+mkdir -p "$big"
+head -c 67108864 /dev/zero | tr '\0' 'x' >"$big/seed"
+i=0
+while [ "$i" -lt 65 ]; do
+    # Look-alikes of the snapshot name that sled never writes, and other files.
+    cp -c "$big/seed" "$fc/snap.backup$i"
+    i=$((i + 1))
+done
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*"past 4 GiB"*) fail "cache size: files fclones does not keep were counted (got: $err)" ;;
+    0:*) pass "cache size: only fclones' own cache files are counted" ;;
+    *) fail "cache size: the run under the bound failed (rc=$rc, got: $err)" ;;
 esac
 
 # ---- the per-user agent caps its own log so a daily scheduled run cannot grow it
