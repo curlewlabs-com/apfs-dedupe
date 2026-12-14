@@ -558,24 +558,29 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 #
 # The cached fclones is started through lib/cache_lock.py, which locks the cache
 # and becomes fclones, so of two runs at once the second no longer fails on
-# fclones' own database lock. A run that finds the cache locked, or cannot lock
-# it, hashes without it: the same result, only slower, and a scheduled run does
-# not queue behind a manual one. Its two codes are ones fclones never exits
-# with; anything else is fclones' status, passed on as it is. LOCK_RC carries the
+# fclones' own database lock. Its two codes are ones fclones never exits with;
+# anything else is fclones' status, passed on as it is. LOCK_RC carries the
 # outcome out of the stderr capture around this call, for the note after it.
 LOCK_RC=0
+# What a run does when another run holds the hash cache (lockf status 75), the
+# one choice of behaviour in the lock, made here alone: it hashes without the
+# cache, with the same result, only slower, and without waiting.
+cache_busy() {
+    CACHE=""
+}
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
         "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" -- \
             fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
+        LOCK_RC=$lock_rc
         case "$lock_rc" in
-            73 | 75) ;;
+            75) cache_busy ;;
+            # The cache cannot be locked at all: hash without it rather than fail.
+            73) CACHE="" ;;
             *) return "$lock_rc" ;;
         esac
-        LOCK_RC=$lock_rc
-        CACHE=""
     fi
     fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
