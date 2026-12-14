@@ -817,8 +817,13 @@ fi
 # pin those names against the real fclones: a later version that keeps its cache
 # under other names would otherwise go unmeasured without a word.
 names_home="$WORK/fclones-names-home"
-HOME="$names_home" fclones group --cache --min 1 --format json "$d" >/dev/null 2>&1 || true
+# sled writes its first snapshot when the cache is opened again, so it runs twice.
+names_rc=0
+for _ in 1 2; do
+    HOME="$names_home" fclones group --cache --min 1 --format json "$d" >/dev/null 2>&1 || names_rc=$?
+done
 names_dir="$names_home/Library/Caches/fclones"
+snapshots=0
 unexpected=""
 have=""
 for entry in "$names_dir"/*; do
@@ -827,17 +832,22 @@ for entry in "$names_dir"/*; do
     case "$name" in
         conf | db | blobs) ;;
         snap.*)
-            case "${name#snap.}" in
-                '' | *[!0-9a-f]*) unexpected="$unexpected $name" ;;
-            esac
+            suffix=${name#snap.}
+            suffix=${suffix%.generating}
+            if [ "${#suffix}" -eq 16 ] && [ -z "$(printf '%s' "$suffix" | tr -d '0-9A-F')" ]; then
+                snapshots=$((snapshots + 1))
+            else
+                unexpected="$unexpected $name"
+            fi
             ;;
         *) unexpected="$unexpected $name" ;;
     esac
 done
-if [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] && [ -z "$unexpected" ]; then
-    pass "wrapper: real fclones keeps its cache in conf, db and snap.<hex>"
+if [ "$names_rc" -eq 0 ] && [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] \
+    && [ "$snapshots" -ge 1 ] && [ -z "$unexpected" ]; then
+    pass "wrapper: real fclones keeps its cache in conf, db and snap.<16 hex digits>"
 else
-    fail "wrapper: real fclones' cache files changed (unexpected:$unexpected; have:$have)"
+    fail "wrapper: real fclones' cache files changed (rc=$names_rc, snapshots=$snapshots, unexpected:$unexpected; have:$have)"
 fi
 
 # ---- files-scanned is read best-effort from fclones' scan log, so it degrades
@@ -1274,13 +1284,13 @@ printf 'db\n' >"$fc/db"
 head -c 67108864 /dev/zero | tr '\0' 'x' >"$fc/snap.0000000000000001"
 i=2
 while [ "$i" -le 65 ]; do
-    cp -c "$fc/snap.0000000000000001" "$fc/snap.$(printf '%016x' "$i")"
+    cp -c "$fc/snap.0000000000000001" "$fc/snap.$(printf '%016X' "$i")"
     i=$((i + 1))
 done
 rc=0
 err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
-    0:*"the hash cache ($fc) holds"*"past 4 GiB"*"remove that directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
+    0:*"the hash cache ($fc) holds"*"past 4 GiB"*".apfsdedupe-work"*"remove the directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
     *) fail "cache size: a cache past 4 GiB was not reported (rc=$rc, got: $err)" ;;
 esac
 assert_eq "cache size: nothing in the cache is deleted" "$(find "$fc" -type f | wc -l | tr -d ' ')" "67"
@@ -1291,7 +1301,8 @@ mkdir -p "$big"
 head -c 67108864 /dev/zero | tr '\0' 'x' >"$big/seed"
 i=0
 while [ "$i" -lt 65 ]; do
-    cp -c "$big/seed" "$fc/unrelated$i"
+    # Look-alikes of the snapshot name that sled never writes, and other files.
+    cp -c "$big/seed" "$fc/snap.backup$i"
     i=$((i + 1))
 done
 rc=0

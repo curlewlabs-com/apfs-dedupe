@@ -74,8 +74,9 @@ Usage: apfs-dedupe.sh [options]
                    hashes it computes in its cache (~/Library/Caches/fclones, or
                    /var/root/Library/Caches/fclones for root), keyed by device,
                    inode, size and modification time, so an unchanged file is
-                   not read again on the next run. The cache is never pruned;
-                   delete that directory to reclaim it, while no run is using it.
+                   not read again on the next run. The cache is never pruned; a
+                   run says so past 4 GiB. To reclaim it, check it holds no
+                   .apfsdedupe-work, then delete it while no run is using it.
                    A run whose hashing step finds another run holding the cache
                    stops there: a note on stderr, no plan or summary, status 0.
   --no-prefilter   hash every file. By default the scope is listed first and
@@ -456,12 +457,13 @@ ROOTS=$(mktemp)
 # Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
 LOCKWHY=$(mktemp)
 # What lib/cache_lock.py has to say about the cache's size, when it has anything.
-LOCKNOTE=$(mktemp)
+# Best effort: without it a run only loses the size note.
+LOCKNOTE=$(mktemp 2>/dev/null) || LOCKNOTE=""
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
 RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
-trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY" "$LOCKNOTE"; exit "$_trap_rc"' EXIT INT TERM
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY" ${LOCKNOTE:+"$LOCKNOTE"}; exit "$_trap_rc"' EXIT INT TERM
 
 # Cloud-backed files (iCloud Drive, third-party File Providers, Photos library
 # originals) can be "dataless" -- evicted to the cloud, holding no local bytes.
@@ -572,15 +574,11 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # originals for leftovers. 73, the cache cannot be locked at all: no other run
 # is known to be at work, so the scan goes on without the cache.
 LOCK_RC=0
-# fclones never prunes its hash cache, and each file the apply clones leaves a
-# dead entry in it. Past this size a run says where the cache is and how to clear
-# it; about four times what a cold run over 4.35M entries left (1.1 GB).
-APFS_DEDUPE_CACHE_NOTE_KIB=4194304 # 4 GiB
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
         "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
-            --note "$LOCKNOTE" --bound-kib "$APFS_DEDUPE_CACHE_NOTE_KIB" -- \
+            ${LOCKNOTE:+--note "$LOCKNOTE"} -- \
             fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
         case "$lock_rc" in
@@ -660,8 +658,8 @@ if [ "$LOCK_RC" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0
 fi
-if [ -s "$LOCKNOTE" ]; then
-    cat "$LOCKNOTE" >&2
+if [ -n "$LOCKNOTE" ] && [ -s "$LOCKNOTE" ]; then
+    cat "$LOCKNOTE" >&2 || true
 fi
 case "$LOCK_RC" in
     73) echo "note: cannot lock the hash cache ($(head -n1 "$LOCKWHY" 2>/dev/null || true)); this scan hashed without it." >&2 ;;

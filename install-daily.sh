@@ -362,8 +362,9 @@ if [ "$ACTION" = "uninstall" ]; then
         /*)
             if [ -d "$cache_home/Library/Caches/fclones" ]; then
                 echo "The fclones hash cache at $cache_home/Library/Caches/fclones was left in place."
-                echo "To reclaim its space, remove that directory while no apfs-dedupe run"
-                echo "(or fclones --cache of your own) is using it."
+                echo "To reclaim its space, first check it holds no .apfsdedupe-work directory"
+                echo "(that would hold originals left by an interrupted --apply), then remove it"
+                echo "while no apfs-dedupe run (or fclones --cache of your own) is using it."
             fi
             ;;
     esac

@@ -314,17 +314,19 @@ and does not read a file again while those match. The apply swaps in a new inode
 so a file it cloned is hashed once more on the next run and then comes from the
 cache. A stale entry (a file changed without its mtime moving) can only put a
 file in the wrong group; the apply compares the bytes before it changes anything,
-so the cost is a skipped file, and a dry-run could list it. `fclones` never prunes
-the cache, so it grows with every file it has seen, and each file the apply
-clones leaves a dead entry behind. Under the lock described next, before
-`fclones` starts, `lib/cache_lock.py` adds up the allocated size of `fclones`' own
-cache files (`conf`, `db` and `snap.<hex>`, the layout of the pinned 0.35.0,
+so the cost is a skipped file, and a dry-run could list it. `fclones` never
+prunes the cache, so it grows with every file it has seen, and each file the
+apply clones leaves a dead entry behind. Under the lock described next, before
+`fclones` starts, `lib/cache_lock.py` adds up the allocated size of `fclones`'
+own cache files (`conf`, `db` and `snap.<hex>`, the layout of the pinned 0.35.0,
 which a test checks) and, past 4 GiB, the run says where the cache is and how to
-clear it: remove the whole directory while nothing is using it. The tool deletes
-nothing there, since the same cache serves anyone who runs `fclones --cache` by
-hand, and `install-daily.sh --uninstall` leaves it and says where it is: the
-user's `~/Library/Caches/fclones`, or root's, `/var/root/Library/Caches/fclones`,
-for the daemon.
+clear it: check it holds no `.apfsdedupe-work` directory, which would hold
+originals left by an interrupted apply whose first scope was the cache, then
+remove the whole directory while nothing is using it. The tool deletes nothing
+there, since the same cache serves anyone who runs `fclones --cache` by hand,
+and `install-daily.sh --uninstall` leaves it and says where it is: the user's
+`~/Library/Caches/fclones`, or root's, `/var/root/Library/Caches/fclones`, for
+the daemon.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`
 through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache

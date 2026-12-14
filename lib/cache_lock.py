@@ -23,18 +23,19 @@ directory while a run is using it lets the next run lock the new directory while
 the old database is still open, so the cache is deleted by hand only when no run
 is using it.
 
-fclones never prunes its cache. With --note and --bound-kib, once the lock is
-held and before fclones starts, this adds up the allocated size of fclones' own
-cache files and, past the bound, leaves a note in the --note file saying where
+fclones never prunes its cache. With --note, once the lock is held and before
+fclones starts, this adds up the allocated size of fclones' own cache files and,
+past NOTE_KIB, leaves a note in the --note file saying where
 the cache is and how to clear it. It deletes nothing: the cache is shared with
 anyone who runs fclones --cache by hand, and clearing it is theirs to decide.
 
-Usage: cache_lock.py --why FILE [--note FILE --bound-kib N] -- fclones ARG...
+Usage: cache_lock.py --why FILE [--note FILE] -- fclones ARG...
 """
 
 import fcntl
 import os
 import pwd
+import re
 import stat
 import sys
 from collections.abc import Sequence
@@ -65,7 +66,12 @@ def cannot_lock(why: str, reason: str) -> int:
 # and snap.<hex>. Only these are counted, so nothing else that happens to sit in
 # the directory is taken for the cache.
 CACHE_FILES = ("conf", "db")
-SNAPSHOT_PREFIX = "snap."
+# sled names a snapshot snap.<16 uppercase hex digits>, with .generating while it
+# is being written.
+SNAPSHOT = re.compile(r"snap\.[0-9A-F]{16}(\.generating)?")
+# fclones never prunes its cache; past this a run says where it is and how to
+# clear it. About four times what a cold run over 4.35M entries left (1.1 GB).
+NOTE_KIB = 4 * 1024 * 1024
 
 
 def cache_kib(path: str) -> int:
@@ -74,15 +80,15 @@ def cache_kib(path: str) -> int:
     total = 0
     with os.scandir(path) as entries:
         for entry in entries:
-            if entry.name in CACHE_FILES or entry.name.startswith(SNAPSHOT_PREFIX):
+            if entry.name in CACHE_FILES or SNAPSHOT.fullmatch(entry.name):
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISREG(st.st_mode):
                     total += st.st_blocks // 2
     return total
 
 
-def check_size(path: str, bound_kib: int, note: str) -> None:
-    """Leave a note for the wrapper to print when the cache is past bound_kib.
+def check_size(path: str, note: str) -> None:
+    """Leave a note for the wrapper to print when the cache is past NOTE_KIB.
     fclones never prunes its cache, and clearing it is the user's call, so this
     says where it is and how to clear it, and deletes nothing."""
     try:
@@ -90,30 +96,33 @@ def check_size(path: str, bound_kib: int, note: str) -> None:
     except OSError as e:
         text = f"note: cannot measure the hash cache ({path}: {e.strerror})."
     else:
-        if size <= bound_kib:
+        if size <= NOTE_KIB:
             return
         text = (
             f"note: the hash cache ({path}) holds {size / (1024 * 1024):.1f} GiB, past "
-            f"{bound_kib // (1024 * 1024)} GiB; fclones never prunes it. To clear it, "
-            "remove that directory while no apfs-dedupe run (or fclones --cache) is "
-            "using it; the next run hashes from scratch."
+            "4 GiB; fclones never prunes it. To clear it, first check it holds no "
+            ".apfsdedupe-work directory (that would hold originals left by an "
+            "interrupted --apply), then remove the directory while no apfs-dedupe run "
+            "(or fclones --cache) is using it; the next run hashes from scratch."
         )
     try:
         with open(note, "w", encoding="utf-8", errors="backslashreplace") as f:
             f.write(text + "\n")
-    except OSError:
-        pass
+    except OSError as e:
+        # The note is best effort, but its loss is said, on the stderr the
+        # wrapper replays as fclones' own.
+        print(f"cache_lock: cannot write the cache size note: {e}", file=sys.stderr)
 
 
 def main(argv: Sequence[str]) -> int:
     args = list(argv)
-    note, bound_kib = "", 0
-    if len(args) >= 6 and args[2] == "--note" and args[4] == "--bound-kib":
-        note, bound_kib = args[3], int(args[5])
-        del args[2:6]
+    note = ""
+    if len(args) >= 4 and args[2] == "--note":
+        note = args[3]
+        del args[2:4]
     if len(args) < 4 or args[0] != "--why" or args[2] != "--":
         print(
-            "usage: cache_lock.py --why FILE [--note FILE --bound-kib N] -- COMMAND ARG...",
+            "usage: cache_lock.py --why FILE [--note FILE] -- COMMAND ARG...",
             file=sys.stderr,
         )
         return 64
@@ -133,8 +142,8 @@ def main(argv: Sequence[str]) -> int:
         return EX_TEMPFAIL
     except OSError as e:
         return cannot_lock(why, f"{path}: {e.strerror}")
-    if note and bound_kib:
-        check_size(path, bound_kib, note)
+    if note:
+        check_size(path, note)
     os.set_inheritable(fd, True)
     try:
         os.execvp(command[0], command)
