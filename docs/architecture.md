@@ -309,14 +309,15 @@ that finds it held when it reaches its hashing step, after the prefilter's
 listing, stops there with a note on stderr, no plan or summary and exit status
 0, having changed nothing: two runs over one scope would share its work
 directory, where the second could take the first one's displaced originals for
-leftovers. The lock is held only while `fclones` hashes; a run that starts while
-another is applying is stopped by the work directory's own lock, described under
-"The order that works" below. A run that cannot take the lock at all hashes
-without the cache. Locking the directory rather than a file beside it adds
-nothing to the tree for a scan to find. The lock follows the directory it
-opened, so deleting or replacing the cache while a run uses it would let the
-next run lock a new directory while the old database is still open; the cache is
-deleted by hand only when no run is using it.
+leftovers. The lock is held only while `fclones` hashes. An `--apply` over the
+same first scope whose engine finds another run holding the work directory when
+it comes to apply is stopped by that directory's own lock, described under "The
+order that works" below; a dry-run never takes that lock. A run that cannot take
+the lock at all hashes without the cache. Locking the directory rather than a
+file beside it adds nothing to the tree for a scan to find. The lock follows the
+directory it opened, so deleting or replacing the cache while a run uses it
+would let the next run lock a new directory while the old database is still
+open; the cache is deleted by hand only when no run is using it.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which

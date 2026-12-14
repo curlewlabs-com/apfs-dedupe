@@ -291,8 +291,9 @@ and one line each would bury the log. Reclaim figures lead with estimated alloca
 bytes and show logical duplicate bytes in parentheses, because sparse or compressed
 files can occupy fewer blocks than their logical size. So a plain redirect saves
 just the report while progress still shows on screen. A run that stops because
-another run holds the hash cache prints only its note on stderr, with nothing on
-stdout, and exits 0 (see `--no-cache`):
+another run holds the hash cache, or an `--apply` whose engine finds another run
+applying with the same work directory, prints only its note on stderr, with no
+summary or snapshot advice, and exits 0 (see `--no-cache`):
 
 ```sh
 ./apfs-dedupe.sh > plan.txt                      # dry-run plan + summary saved; progress on screen
