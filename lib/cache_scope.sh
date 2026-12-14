@@ -3,8 +3,8 @@
 # and install-daily.sh, which source this file to refuse such a first scope.
 #
 # The first scope holds an apply's work directory, where an interrupted run can
-# leave displaced originals, and a cache is a directory people clear by deleting
-# it, so a first scope there could lose them.
+# leave displaced originals, and a cache is throwaway by nature, so a first
+# scope there could lose them.
 
 # PATH with a slash after it, ASCII letters lowered. LC_ALL=C makes tr work on
 # bytes: in the caller's locale it decodes, and a path that is not valid there

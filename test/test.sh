@@ -1409,30 +1409,38 @@ assert_eq "cache size: a cache fclones has open by hand is left whole" "$(cache_
 # either one left behind without db would break the cache: a link in either
 # place, or a snap. name not in sled's own form, leaves the cache whole, and
 # the link's target untouched.
-for odd in link-snapshot link-db other-snapshot db-in-capitals; do
+for odd in link-snapshot link-db link-conf other-snapshot db-in-capitals conf-in-capitals; do
     fill_cache
+    name=""
     case "$odd" in
         link-snapshot)
             ln -s "$d/outside" "$fc/snap.00000000000000FF"
-            want="snap.00000000000000FF is not one of fclones' own snapshot files"
+            want="snap.00000000000000FF is not a plain file"
             ;;
-        link-db)
-            rm "$fc/db"
-            ln -s "$d/outside" "$fc/db"
-            want="db is not a plain file"
+        link-db | link-conf)
+            name=${odd#link-}
+            rm "$fc/$name"
+            ln -s "$d/outside" "$fc/$name"
+            want="$name is not a plain file"
             ;;
         other-snapshot)
             printf 'old\n' >"$fc/snap.old"
             want="snap.old is not one of fclones' own snapshot files"
             ;;
-        db-in-capitals)
-            # On a volume that ignores case, as the suite's usually is, DB is the
-            # db fclones opens; the clear does not fold case, so it stops.
-            mv "$fc/db" "$fc/DB"
-            want="the database is not listed as db"
-            if [ ! -e "$fc/db" ]; then
-                mv "$fc/DB" "$fc/db"
-                pass "cache size: db-in-capitals needs a volume that ignores case (skipped)"
+        db-in-capitals | conf-in-capitals)
+            # On a volume that ignores case, as the suite's usually is, DB or
+            # CONF is the file fclones opens; the clear does not fold case, so
+            # it stops.
+            name=${odd%-in-capitals}
+            case "$name" in
+                db) upper=DB ;;
+                *) upper=CONF ;;
+            esac
+            mv "$fc/$name" "$fc/$upper"
+            want="$name is not listed under that exact name"
+            if [ ! -e "$fc/$name" ]; then
+                mv "$fc/$upper" "$fc/$name"
+                pass "cache size: $odd needs a volume that ignores case (skipped)"
                 continue
             fi
             ;;
@@ -1441,18 +1449,18 @@ for odd in link-snapshot link-db other-snapshot db-in-capitals; do
     err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
     case "$odd" in
         link-snapshot) [ -L "$fc/snap.00000000000000FF" ] && kept=yes || kept=no ;;
-        link-db) [ -L "$fc/db" ] && kept=yes || kept=no ;;
+        link-*) [ -L "$fc/$name" ] && kept=yes || kept=no ;;
         other-snapshot) [ -f "$fc/snap.old" ] && kept=yes || kept=no ;;
-        db-in-capitals) [ "$(entries "$fc" | tr ' ' '\n' | grep -cx DB)" = 1 ] && kept=yes || kept=no ;;
+        *-in-capitals) [ "$(entries "$fc" | tr ' ' '\n' | grep -cx "$upper")" = 1 ] && kept=yes || kept=no ;;
     esac
     assert_eq "cache size: $odd itself is kept" "$kept" "yes"
     rm -f "$fc/snap.00000000000000FF" "$fc/snap.old"
-    if [ "$odd" = db-in-capitals ]; then
-        mv "$fc/DB" "$fc/db"
-    fi
+    case "$odd" in
+        *-in-capitals) mv "$fc/$upper" "$fc/$name" ;;
+    esac
     left=$(cache_files)
-    if [ -L "$fc/db" ]; then
-        rm "$fc/db"
+    if [ -n "$name" ] && [ -L "$fc/$name" ]; then
+        rm "$fc/$name"
         left=$((left + 1))
     fi
     case "$rc:$err" in
@@ -2173,8 +2181,8 @@ esac
 
 # ---- the first scope is never at or inside fclones' hash cache ----
 # The first scope holds the apply's work directory, where an interrupted run can
-# leave displaced originals, and a cache is a directory people clear by deleting
-# it, so a first scope there is refused, by the wrapper and at install time. Only the
+# leave displaced originals, and a cache is throwaway by nature, so a first
+# scope there is refused, by the wrapper and at install time. Only the
 # first scope places the work directory, so a later one there is fine.
 d="$WORK/scope-in-cache"
 fc="$d/home/Library/Caches/fclones"

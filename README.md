@@ -234,7 +234,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   under the first scope, and an `--apply` run refuses one that carries ACL
   entries, which it can inherit from an inheritable entry on that scope). A
   first scope recognised as `fclones`' hash cache, or inside it, is refused,
-  since a cache is cleared by hand by deleting it. Do
+  since a cache is throwaway by nature, no place for the originals an `--apply`
+  keeps there while it swaps. Do
   not point a root `--apply` run at a volume set to "Ignore ownership on this
   volume": macOS can then treat another local user as the owner of the work
   directory.
@@ -291,8 +292,9 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   leave a cache the next run cannot open, and `fclones` then says it failed to
   open its hash database. Clearing it by hand is safe once nothing is using it,
   since it holds only hashes and is rebuilt from nothing: remove the plain
-  files named `snap.` plus 16 hex digits, then `db`, then `conf`. No file of
-  yours is touched. When a run reaches its hashing step (after
+  files named `snap.` plus 16 hex digits (with or without `.generating`), then
+  `db`, then `conf`, stopping if one cannot be removed, and leave the directory
+  and anything else in it. No file of yours is touched. When a run reaches its hashing step (after
   the listing) and another run holds the cache, it stops there and changes
   nothing: one note on stderr saying another run is in progress, no plan or
   summary, exit status 0.

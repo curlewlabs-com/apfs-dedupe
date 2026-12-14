@@ -356,8 +356,7 @@ path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
 account and of root, wherever links lead. A cache reached some other way, or one
 this account cannot see (under a home it cannot enter), is not recognised; a
-cache is cleared by hand by deleting it, which is why the first scope is kept
-out of it.
+cache is throwaway by nature, which is why the first scope is kept out of it.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`
 through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache
@@ -373,11 +372,11 @@ it comes to apply is stopped by that directory's own lock, described under "The
 order that works" below; a dry-run never takes that lock. A run that cannot take
 the lock at all hashes without the cache. Locking the directory rather than a
 file beside it adds nothing to the tree for a scan to find. The lock follows the
-directory it opened, so deleting or replacing the cache while a run uses it
-would let the next run lock a new directory while the old database is still
-open; the cache is deleted by hand only when no run is using it. Clearing
-unlinks files inside the directory it holds and never removes or replaces the
-directory.
+directory it opened, so deleting or replacing the cache directory while a run
+uses it would let the next run lock a new directory while the old database is
+still open. That is why clearing unlinks files inside the directory it holds
+and never removes or replaces the directory, and why the hand clearing above
+leaves it too.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which

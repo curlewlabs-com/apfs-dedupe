@@ -408,7 +408,7 @@ while [ "$argc" -gt 0 ]; do
                 if in_fclones_cache "$SCOPE"; then
                     echo "error: refusing '$SCOPE' as the first scope -- it is fclones' hash cache or inside it." >&2
                     echo "       An --apply keeps files it is swapping under the first scope, and a cache is" >&2
-                    echo "       cleared by hand by deleting it. Give another directory as the first --scope." >&2
+                    echo "       throwaway by nature, no place for them. Give another directory as the first --scope." >&2
                     exit 1
                 fi
                 FIRST_SCOPE="$SCOPE"

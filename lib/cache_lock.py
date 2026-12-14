@@ -19,9 +19,9 @@ written, when it can be, to the --why file rather than stderr, which the wrapper
 reads as fclones' own. fclones never exits with either code.
 
 The lock follows the directory it opened. Deleting or replacing the cache
-directory while a run is using it lets the next run lock the new directory while
-the old database is still open, so the cache is deleted by hand only when no run
-is using it.
+directory while a run is using it would let the next run lock a new directory
+while the old database is still open, which is why clearing (clear_cache)
+unlinks files inside it and never removes the directory.
 
 fclones never prunes its cache. With --note, once the lock is held and before
 fclones starts, this adds up the allocated size of fclones' own cache files and,
@@ -107,18 +107,34 @@ def reason(e: OSError) -> str:
     return f"{e.filename}: {name}" if isinstance(e.filename, str) else name
 
 
+def unremovable(fd: int, names: list[str], name: str) -> str:
+    """Why name stops the clear, or "" when it may go ahead: name must be absent,
+    or listed under exactly that name as a plain file. On a volume that ignores
+    case, a lookup of name can reach an entry listed otherwise (DB, CONF), which
+    fclones reads as its own but the clear would not remove."""
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return ""
+    if name not in names:
+        return f"{name} is not listed under that exact name"
+    if not stat.S_ISREG(st.st_mode):
+        return f"{name} is not a plain file"
+    return ""
+
+
 def clear_cache(fd: int) -> str:
     """Remove fclones' own cache files from the locked directory open on fd, and
     return "" when they are gone, else why it stopped.
 
     Snapshots first, then db, then conf: with fclones 0.35.0 the cache still
     opens after each step, while a snapshot left without its db makes fclones
-    exit 1. So the first file that cannot be removed stops the rest, and so does
-    anything fclones would read as a snapshot or a db that this will not
-    remove: a snap. name that is not a plain file in sled's own form, or a db
-    that is not a plain file or not listed under that exact name. Each file is removed by the name the listing gave,
-    relative to fd, so a lookup that ignores case never reaches another entry;
-    nothing is followed or removed recursively, and nothing else is touched.
+    exit 1. So the first file that cannot be removed stops the rest, and before
+    the first removal so does anything fclones would read as one of its files
+    that this will not remove: a snap. name not in sled's own form, or any of
+    the names it acts on that unremovable() refuses. Each file is removed by the
+    name the listing gave, relative to fd; nothing is followed or removed
+    recursively, and nothing else is touched.
 
     fclones holds a flock on db for as long as it has the cache open, and a run
     of fclones --cache by hand takes only that, not this file's lock on the
@@ -142,25 +158,22 @@ def clear_cache(fd: int) -> str:
                 return NOT_PLAIN_DB
             fcntl.flock(db, fcntl.LOCK_EX | fcntl.LOCK_NB)
         names = os.listdir(fd)
-        snapshots: list[str] = []
-        for name in sorted(names):
-            if not name.startswith("snap."):
-                continue
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if not (SNAPSHOT.fullmatch(name) and stat.S_ISREG(st.st_mode)):
+        snapshots = sorted(name for name in names if name.startswith("snap."))
+        for name in snapshots:
+            if not SNAPSHOT.fullmatch(name):
                 return f"{name} is not one of fclones' own snapshot files"
-            snapshots.append(name)
-        if db >= 0 and "db" not in names:
-            # On a volume that ignores case, the db opened and locked can be
-            # listed as DB: fclones' database, which this would not remove.
-            return "the database is not listed as db"
+        order = [*snapshots, "db", "conf"]
+        for name in order:
+            why = unremovable(fd, names, name)
+            if why:
+                return why
         if "db" in names:
             st = os.stat("db", dir_fd=fd, follow_symlinks=False)
             held = os.fstat(db) if db >= 0 else None
             if held is None or (st.st_dev, st.st_ino) != (held.st_dev, held.st_ino):
                 return IN_USE
-        for name in [*snapshots, *(n for n in ("db", "conf") if n in names)]:
-            if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+        for name in order:
+            if name in names:
                 os.unlink(name, dir_fd=fd)
                 removed.add(name)
     except BlockingIOError:
