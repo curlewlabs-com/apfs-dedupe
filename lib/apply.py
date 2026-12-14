@@ -1062,6 +1062,13 @@ def _main(held: list[int]) -> int:
         "volume as the files being deduped (required with --apply)",
     )
     p.add_argument(
+        "--busy-status",
+        type=int,
+        default=0,
+        help="exit status for a run that stops because another run is applying "
+        "with the same work directory (default 0)",
+    )
+    p.add_argument(
         "--verbose",
         action="store_true",
         help="print a line per cloned file (in --apply) and per skipped file "
@@ -1101,7 +1108,9 @@ def _main(held: list[int]) -> int:
             # Two applies over one scope would share this directory, where each
             # keeps the originals it has displaced. The lock is held on this
             # descriptor until the process ends; a run that finds it held stops
-            # before it looks inside or swaps anything.
+            # before it looks inside or swaps anything. It keeps out engines that
+            # take it, on the directory as it is: an older engine does not, and
+            # a directory replaced during a run is a different one to lock.
             try:
                 fcntl.flock(swaps_work_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -1110,7 +1119,7 @@ def _main(held: list[int]) -> int:
                     f"{args.work_dir}); this run did nothing.",
                     file=sys.stderr,
                 )
-                return 0
+                return int(args.busy_status)
             if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
                     "error: cannot detect open files on this macOS version, so a swap "
@@ -1128,8 +1137,9 @@ def _main(held: list[int]) -> int:
         if leftovers:
             print(
                 f"note: {len(leftovers)} file(s) in {args.work_dir} were left by an interrupted "
-                "run or a warning. They are not deleted automatically: check them, then "
-                "remove them while no apfs-dedupe run is applying in this scope.",
+                "run or a warning, or belong to a run still in progress. They are not "
+                "deleted automatically: once no apfs-dedupe run is using this directory, "
+                "check them, then remove them.",
                 file=sys.stderr,
             )
 

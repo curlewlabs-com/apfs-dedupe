@@ -163,8 +163,11 @@ on the volume honouring ownership: on a volume mounted with "Ignore ownership on
 this volume", macOS can treat another local user as the owner, so a root run
 should not be pointed at one. The engine also holds an exclusive `flock` on the
 work directory for the whole apply, so a second `--apply` over the same first
-scope stops before it looks inside, with a note and exit status 0, and anything
-found there at startup was left by a run that has ended.
+scope stops before it looks inside, with a note and exit status 0. That keeps
+out engines that take the lock, on the directory as it stands: an engine from
+before the lock does not take it, and a directory replaced during a run is
+another one to lock, so what a run finds there at startup is still reported as
+possibly belonging to a run in progress.
 Anyone still able to write it already holds it, and those holders are visible to
 `libproc`, so a scan taken after the swap cannot go stale. Each pending swap settles
 against one scan:
@@ -305,14 +308,14 @@ that finds it held when it reaches its hashing step, after the prefilter's
 listing, stops there with a note on stderr, no plan or summary and exit status
 0, having changed nothing: two runs over one scope would share its work
 directory, where the second could take the first one's displaced originals for
-leftovers. The lock is held only while `fclones` hashes, so this stops a run
-that starts while another is hashing, not one that starts while another is
-applying. A run that cannot take the lock at all hashes without the cache.
-Locking the directory rather than a file beside it adds nothing to the tree for
-a scan to find. The lock follows the directory it opened, so deleting or
-replacing the cache while a run uses it would let the next run lock a new
-directory while the old database is still open; the cache is deleted by hand
-only when no run is using it.
+leftovers. The lock is held only while `fclones` hashes; a run that starts while
+another is applying is stopped by the work directory's own lock, described under
+"The order that works" below. A run that cannot take the lock at all hashes
+without the cache. Locking the directory rather than a file beside it adds
+nothing to the tree for a scan to find. The lock follows the directory it
+opened, so deleting or replacing the cache while a run uses it would let the
+next run lock a new directory while the old database is still open; the cache is
+deleted by hand only when no run is using it.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which

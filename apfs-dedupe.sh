@@ -712,12 +712,21 @@ fi
 # fclones call above, so the positional list is free to reuse for the engine's
 # argv -- quoted, so nothing re-splits.
 set --
-[ -n "$APPLY" ] && set -- "$@" --apply --work-dir "$WORK_DIR"
+# 75 tells this script the engine stopped because another run is applying in
+# this scope, so nothing below (the snapshot advice) applies to this run.
+[ -n "$APPLY" ] && set -- "$@" --apply --work-dir "$WORK_DIR" --busy-status 75
 [ -n "$VERBOSE" ] && set -- "$@" --verbose
 set -- "$@" --scan-seconds "$scan_secs"
 [ -n "$files_scanned" ] && set -- "$@" --files-scanned "$files_scanned"
 [ -n "$USE_SHARED" ] && set -- "$@" --shared "$SHARED"
-"$PYTHON" "$APPLY_ENGINE" "$@" <"$REPORT"
+engine_rc=0
+"$PYTHON" "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
+if [ "$engine_rc" -eq 75 ]; then
+    RUN_COMPLETE=1
+    exit 0
+elif [ "$engine_rc" -ne 0 ]; then
+    exit "$engine_rc"
+fi
 
 # After an --apply, APFS/Time Machine *local* snapshots (taken hourly) are
 # copy-on-write and pin the blocks they captured, so blocks just freed can stay
