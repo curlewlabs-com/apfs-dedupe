@@ -186,9 +186,10 @@ Two outcomes need your attention, and the run reports both:
   (`<scope>/.apfsdedupe-work`) for you to compare. A file left there by a crash is
   kept and reported the same way. Check that directory only once no run is using
   it: a run in progress keeps its displaced originals there. A run also holds
-  the directory while it applies, so a second `--apply` over the same scope stops
-  with a note and changes nothing; leave the directory in place while runs are
-  going, since a replaced one is not the one they hold.
+  the directory while it applies, so a second `--apply` over the same scope whose
+  engine finds it held, when it comes to apply, stops with a note and changes
+  nothing; leave the directory in place while runs are going, since a replaced
+  one is not the one they hold.
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run names each process and why, and restores anything it could not
   verify, so nothing is lost and it reclaims less. Please report it.

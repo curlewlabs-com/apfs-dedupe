@@ -712,9 +712,9 @@ fi
 # fclones call above, so the positional list is free to reuse for the engine's
 # argv -- quoted, so nothing re-splits.
 set --
-# 75 tells this script the engine stopped because another run is applying in
-# this scope, so nothing below (the snapshot advice) applies to this run.
-[ -n "$APPLY" ] && set -- "$@" --apply --work-dir "$WORK_DIR" --busy-status 75
+# With --report-busy the engine exits 75 when it stopped because another run is
+# applying in this scope, so nothing below (the snapshot advice) applies.
+[ -n "$APPLY" ] && set -- "$@" --apply --work-dir "$WORK_DIR" --report-busy
 [ -n "$VERBOSE" ] && set -- "$@" --verbose
 set -- "$@" --scan-seconds "$scan_secs"
 [ -n "$files_scanned" ] && set -- "$@" --files-scanned "$files_scanned"

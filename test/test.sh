@@ -1500,12 +1500,16 @@ def group(n):
 
 seen = {}
 real_scan = writer_scan.scan_writers
+dup1_ino = os.stat(os.path.join(base, "dup1")).st_ino
 
 def second_apply_then_scan(maps):
-    if not seen:
-        seen["displaced"] = len(os.listdir(work))
+    # The settlement scan (maps=False), not the startup self-check, and only once
+    # the first duplicate's original is waiting in the work directory.
+    held = {os.stat(os.path.join(work, n)).st_ino for n in os.listdir(work)}
+    if not seen and not maps and dup1_ino in held:
+        seen["displaced"] = True
         r = subprocess.run([sys.executable, engine, "--apply", "--work-dir", work],
-                           input=group(2), capture_output=True, text=True)
+                           input=group(2), capture_output=True, text=True, timeout=60)
         seen["rc"], seen["err"] = r.returncode, r.stderr
     return real_scan(maps)
 
@@ -1514,7 +1518,7 @@ sys.argv = ["apply.py", "--apply", "--work-dir", work]
 sys.stdin = io.StringIO(group(1))
 sys.stdout = open(os.devnull, "w")
 first = apply.main()
-ok = (first == 0 and seen.get("displaced", 0) >= 1 and seen.get("rc") == 0
+ok = (first == 0 and seen.get("displaced") and seen.get("rc") == 0
       and "another apfs-dedupe run is applying in this scope" in seen.get("err", "")
       and "left by an interrupted run" not in seen.get("err", ""))
 sys.stderr.write(f"seen={seen} first={first}\n")
@@ -1552,15 +1556,18 @@ python3 -I -c 'import fcntl, os, sys, time
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
 fcntl.flock(fd, fcntl.LOCK_EX)
 open(sys.argv[2], "w").close()
-time.sleep(60)' "$d/scope/.apfsdedupe-work" "$d/holding" &
+time.sleep(300)' "$d/scope/.apfsdedupe-work" "$d/holding" &
 holder=$!
 i=0
-while [ ! -f "$d/holding" ] && [ "$i" -lt 100 ]; do
+while [ ! -f "$d/holding" ] && [ "$i" -lt 300 ]; do
     sleep 0.1
     i=$((i + 1))
 done
 rc=0
-err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+err="the lock holder never started"
+if [ -f "$d/holding" ]; then
+    err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+fi
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 case "$rc:$err" in

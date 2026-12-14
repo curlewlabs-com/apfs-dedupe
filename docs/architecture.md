@@ -163,7 +163,8 @@ on the volume honouring ownership: on a volume mounted with "Ignore ownership on
 this volume", macOS can treat another local user as the owner, so a root run
 should not be pointed at one. The engine also holds an exclusive `flock` on the
 work directory for the whole apply, so a second `--apply` over the same first
-scope stops before it looks inside, with a note and exit status 0. That keeps
+scope whose engine finds it held when it comes to apply (after its own listing
+and hashing) stops before it looks inside, with a note and exit status 0. That keeps
 out engines that take the lock, on the directory as it stands: an engine from
 before the lock does not take it, and a directory replaced during a run is
 another one to lock, so what a run finds there at startup is still reported as

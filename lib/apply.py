@@ -1032,6 +1032,10 @@ def merge_shared(
     return merged
 
 
+# EX_TEMPFAIL, from <sysexits.h>: the exit status --report-busy asks for.
+BUSY_STATUS = 75
+
+
 def main() -> int:
     """The engine's entry point. The work directory's descriptor, and with it the
     lock that keeps another apply out of the scope, is released however the run
@@ -1061,13 +1065,10 @@ def _main(held: list[int]) -> int:
         help="private directory for clones and displaced files, on the same "
         "volume as the files being deduped (required with --apply)",
     )
-    p.add_argument(
-        "--busy-status",
-        type=int,
-        default=0,
-        help="exit status for a run that stops because another run is applying "
-        "with the same work directory (default 0)",
-    )
+    # apfs-dedupe.sh only: a run stopped because another run is applying with the
+    # same work directory exits BUSY_STATUS rather than 0, so the wrapper knows
+    # nothing was applied. Not part of the engine's own interface.
+    p.add_argument("--report-busy", action="store_true", help=argparse.SUPPRESS)
     p.add_argument(
         "--verbose",
         action="store_true",
@@ -1119,7 +1120,7 @@ def _main(held: list[int]) -> int:
                     f"{args.work_dir}); this run did nothing.",
                     file=sys.stderr,
                 )
-                return int(args.busy_status)
+                return BUSY_STATUS if args.report_busy else 0
             if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
                     "error: cannot detect open files on this macOS version, so a swap "
