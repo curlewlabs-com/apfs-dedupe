@@ -63,6 +63,8 @@ HERE=$(
 TOOL="$HERE/apfs-dedupe.sh"
 # shellcheck source=lib/python.sh
 . "$HERE/lib/python.sh"
+# shellcheck source=lib/cache_scope.sh
+. "$HERE/lib/cache_scope.sh"
 
 # Escape the three characters that would break the plist XML. Paths with spaces
 # are fine inside an XML <string>; &, <, > are not, so a home or repo path
@@ -105,6 +107,13 @@ add_scope() {
         exit 1
     }
     if [ -z "$FIRST_SCOPE" ]; then
+        # apfs-dedupe.sh refuses this scope too; refused here, the job does not
+        # fail every night instead.
+        if in_fclones_cache "$_resolved"; then
+            echo "error: refusing '$_resolved' as the first scope -- it is fclones' hash cache or inside it." >&2
+            echo "       Give another directory as the first --scope." >&2
+            exit 1
+        fi
         FIRST_SCOPE="$_resolved"
         FIRST_SCOPE_DEV="$_dev"
         SCOPES_DISPLAY="$_resolved"

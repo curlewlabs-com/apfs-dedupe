@@ -357,6 +357,14 @@ if [ -z "$ALLOW_ROOT" ]; then
     done
 fi
 USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
+HERE=$(
+    unset CDPATH
+    cd -- "$(dirname -- "$0")" && pwd
+)
+# A first scope that lib/cache_scope.sh recognises as fclones' hash cache, or
+# inside it, is refused; install-daily.sh refuses the same at install time.
+# shellcheck source=lib/cache_scope.sh
+. "$HERE/lib/cache_scope.sh"
 FIRST_SCOPE=""
 FIRST_SCOPE_DEV=""
 HAS_USERS_SCOPE=""
@@ -396,6 +404,12 @@ while [ "$argc" -gt 0 ]; do
                 esac
             fi
             if [ -z "$FIRST_SCOPE" ]; then
+                if in_fclones_cache "$SCOPE"; then
+                    echo "error: refusing '$SCOPE' as the first scope -- it is fclones' hash cache or inside it." >&2
+                    echo "       An --apply keeps files it is swapping under the first scope, and clearing the" >&2
+                    echo "       cache means deleting that directory. Give another directory as the first --scope." >&2
+                    exit 1
+                fi
                 FIRST_SCOPE="$SCOPE"
                 FIRST_SCOPE_DEV="$SCOPE_DEV"
                 # Clones and displaced files wait here, outside the trees being deduped; see
@@ -427,10 +441,6 @@ command -v fclones >/dev/null 2>&1 || {
     exit 1
 }
 
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
 CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
