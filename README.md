@@ -184,7 +184,8 @@ Two outcomes need your attention, and the run reports both:
 - **`warning: ... Check <path>`**: two writers changed a file from both sides of a
   swap. Neither version is deleted; one stays in the work directory
   (`<scope>/.apfsdedupe-work`) for you to compare. A file left there by a crash is
-  kept and reported the same way.
+  kept and reported the same way. Check that directory only once no run is using
+  it: a run in progress keeps its displaced originals there.
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run names each process and why, and restores anything it could not
   verify, so nothing is lost and it reclaims less. Please report it.
@@ -257,7 +258,10 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   hashes it computes in `~/Library/Caches/fclones` (`/var/root/Library/Caches/fclones`
   when run as root), keyed by inode, size and mtime, so an unchanged file is not
   read again on the next run. `fclones` never prunes it; delete the directory to
-  reclaim the space.
+  reclaim the space, while no run is using it. When a run reaches its hashing
+  step (after the listing) and another run holds the cache, it stops there and
+  changes nothing: one note on stderr saying another run is in progress, no plan
+  or summary, exit status 0.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always
@@ -282,7 +286,9 @@ that summary by default - the per-file `cloned` lines are **opt-in** under
 and one line each would bury the log. Reclaim figures lead with estimated allocated
 bytes and show logical duplicate bytes in parentheses, because sparse or compressed
 files can occupy fewer blocks than their logical size. So a plain redirect saves
-just the report while progress still shows on screen:
+just the report while progress still shows on screen. A run that stops because
+another run holds the hash cache prints only its note on stderr, with nothing on
+stdout, and exits 0 (see `--no-cache`):
 
 ```sh
 ./apfs-dedupe.sh > plan.txt                      # dry-run plan + summary saved; progress on screen
@@ -402,6 +408,15 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 ## What it does not do (yet)
 
 - **Non-APFS / Linux.** APFS `clonefile` only.
+- **Count a file once when the scopes reach it under two names.** A file
+  reachable by two paths within the scopes, such as a directory given once under
+  `/Users` and once through its firmlink under `/System/Volumes/Data`, can be
+  listed and counted twice in the plan. Under `--apply` the second listing can
+  swap the file again: if that happens before the first swap settles, the first
+  is counted as "changed between the scan and the clone" though nothing wrote to
+  the file, and if the two settle separately both can count toward the reclaimed
+  totals. In testing the file ended with one clone of the canonical, with the same
+  contents, mode, mtime, owner, flags, extended attributes and ACL as before.
 
 ## Development
 
