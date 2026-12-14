@@ -1101,8 +1101,9 @@ def main() -> int:
         if leftovers:
             print(
                 f"note: {len(leftovers)} file(s) in {args.work_dir} were left by an interrupted "
-                "run or a warning. They are not deleted automatically: check them, then "
-                "remove them.",
+                "run or a warning, or belong to a run still in progress. They are not "
+                "deleted automatically: once no apfs-dedupe run is using this directory, "
+                "check them, then remove them.",
                 file=sys.stderr,
             )
 

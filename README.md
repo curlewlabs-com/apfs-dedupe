@@ -184,7 +184,8 @@ Two outcomes need your attention, and the run reports both:
 - **`warning: ... Check <path>`**: two writers changed a file from both sides of a
   swap. Neither version is deleted; one stays in the work directory
   (`<scope>/.apfsdedupe-work`) for you to compare. A file left there by a crash is
-  kept and reported the same way.
+  kept and reported the same way. Check that directory only once no run is using
+  it: a run in progress keeps its displaced originals there.
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run names each process and why, and restores anything it could not
   verify, so nothing is lost and it reclaims less. Please report it.
@@ -254,7 +255,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   when run as root), keyed by inode, size and mtime, so an unchanged file is not
   read again on the next run. `fclones` never prunes it; delete the directory to
   reclaim the space, while no run is using it. A run that starts while another is
-  using the cache hashes without it and says so.
+  hashing does nothing and says another run is in progress.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always

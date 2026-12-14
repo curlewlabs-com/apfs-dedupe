@@ -14,7 +14,7 @@ fclones. Locking the directory rather than a file beside it leaves nothing new
 in the tree for a scan to find.
 
 When the lock is held by another run this exits EX_TEMPFAIL (75) without running
-fclones; when it cannot be taken at all, EX_CANTCREAT (73), with the reason
+fclones, and the wrapper ends the run; when it cannot be taken at all, EX_CANTCREAT (73), with the reason
 written, when it can be, to the --why file rather than stderr, which the wrapper
 reads as fclones' own. fclones never exits with either code.
 
@@ -45,7 +45,9 @@ def cannot_lock(why: str, reason: str) -> int:
     """Record why the lock could not be taken, if the record can be written, and
     give the code that sends the run uncached either way."""
     try:
-        with open(why, "w", encoding="utf-8") as f:
+        # backslashreplace: a HOME holding bytes that are not UTF-8 must still
+        # get its reason written, not an exception that skips the fallback.
+        with open(why, "w", encoding="utf-8", errors="backslashreplace") as f:
             f.write(reason + "\n")
     except OSError:
         pass

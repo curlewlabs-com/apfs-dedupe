@@ -560,25 +560,26 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # and becomes fclones, so of two runs at once the second no longer fails on
 # fclones' own database lock. Its two codes are ones fclones never exits with;
 # anything else is fclones' status, passed on as it is. LOCK_RC carries the
-# outcome out of the stderr capture around this call, for the note after it.
+# outcome out of the stderr capture around this call, for what follows the scan.
+#
+# 75, another run holds the cache: this run does nothing and says so (after the
+# scan, where its stderr is the terminal's). Two runs over one scope would share
+# its work directory, where the second can take the first one's displaced
+# originals for leftovers. 73, the cache cannot be locked at all: no other run
+# is known to be at work, so the scan goes on without the cache.
 LOCK_RC=0
-# What a run does when another run holds the hash cache (lockf status 75), the
-# one choice of behaviour in the lock, made here alone: it hashes without the
-# cache, with the same result, only slower, and without waiting.
-cache_busy() {
-    CACHE=""
-}
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
         "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" -- \
             fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
-        LOCK_RC=$lock_rc
         case "$lock_rc" in
-            75) cache_busy ;;
-            # The cache cannot be locked at all: hash without it rather than fail.
-            73) CACHE="" ;;
+            75)
+                LOCK_RC=75
+                return 75
+                ;;
+            73) LOCK_RC=73 ;;
             *) return "$lock_rc" ;;
         esac
     fi
@@ -645,8 +646,12 @@ else
     fclones_group "$@" >"$REPORT" 2>"$FCERR" || rc=$?
 fi
 scan_secs=$(($(date +%s) - scan_start))
+if [ "$LOCK_RC" -eq 75 ]; then
+    echo "note: another apfs-dedupe run is in progress (it holds the hash cache); this run did nothing." >&2
+    RUN_COMPLETE=1
+    exit 0
+fi
 case "$LOCK_RC" in
-    75) echo "note: another apfs-dedupe run was using the hash cache; this scan hashed without it." >&2 ;;
     73) echo "note: cannot lock the hash cache ($(head -n1 "$LOCKWHY" 2>/dev/null || true)); this scan hashed without it." >&2 ;;
 esac
 if [ -n "$PREFILTER" ] && [ -s "$PFERR" ]; then

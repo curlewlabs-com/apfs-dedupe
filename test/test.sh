@@ -1040,22 +1040,25 @@ case "$note2" in
     *) pass "snapshots: no note when there are no local snapshots" ;;
 esac
 
-# ---- a run that overlaps another hashes without the shared cache ----
+# ---- a run that overlaps another does nothing and says so ----
 # fclones locks its hash database on open, so the second of two runs sharing it
-# failed outright. The cached fclones now starts holding a lock on the cache
-# directory, and a run that finds it held goes uncached instead. The first run
-# here is a real wrapper run whose stub fclones parks mid-hash until released;
-# the wrapper is then killed, so the lock under test is the one fclones holds.
-# The second run's stub records the arguments it was given.
+# failed outright, and two runs over one scope would share its work directory.
+# The cached fclones now starts holding a lock on the cache directory, and a run
+# that finds it held stops, changing nothing. The first run here is a real
+# wrapper run whose stub fclones parks mid-hash until released; the wrapper is
+# then killed, so the lock under test is the one fclones holds. Its temp files
+# go to the scratch tree, since the kill skips its cleanup.
 d="$WORK/cachelock"
-mkdir -p "$d/bin" "$d/scope" "$d/home"
+mkdir -p "$d/bin" "$d/scope" "$d/home" "$d/tmp"
 cat >"$d/bin/fclones" <<EOF
 #!/bin/sh
 if mv "$d/park" "$d/parked" 2>/dev/null; then
     printf '%s\n' "\$@" >"$d/argv.first"
-    printf '%s\n' "\$\$" >"$d/started"
+    printf '%s\n' "\$\$" >"$d/started.tmp"
+    mv "$d/started.tmp" "$d/started"
+    # Parked until released; the bound is only a backstop for a broken fixture.
     i=0
-    while [ ! -f "$d/release" ] && [ "\$i" -lt 600 ]; do
+    while [ ! -f "$d/release" ] && [ "\$i" -lt 3000 ]; do
         sleep 0.1
         i=\$((i + 1))
     done
@@ -1066,7 +1069,7 @@ printf '{"header":{"stats":{}},"groups":[]}\n'
 EOF
 chmod +x "$d/bin/fclones"
 : >"$d/park"
-HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 &
+TMPDIR="$d/tmp" HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 &
 first=$!
 # Bounded wait for the first run to be hashing; it normally takes well under a second.
 i=0
@@ -1087,17 +1090,15 @@ if [ -f "$d/started" ]; then
     rm -f "$d/argv"
     rc=0
     err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-    assert_eq "cache lock: a run overlapping another succeeds" "$rc" 0
+    assert_eq "cache lock: a run overlapping another exits cleanly" "$rc" 0
     case "$err" in
-        *"another apfs-dedupe run was using the hash cache"*) pass "cache lock: the overlapping run says it hashes without the cache" ;;
+        *"another apfs-dedupe run is in progress"*"this run did nothing"*) pass "cache lock: the overlapping run says another run is in progress" ;;
         *) fail "cache lock: the overlapping run did not say so (got: $err)" ;;
     esac
-    if [ ! -f "$d/argv" ]; then
-        fail "cache lock: the overlapping run never ran fclones"
-    elif grep -qx -- '--cache' "$d/argv"; then
-        fail "cache lock: the overlapping run still used the cache"
+    if [ -f "$d/argv" ]; then
+        fail "cache lock: the overlapping run went on to scan"
     else
-        pass "cache lock: the overlapping run hashes without the cache"
+        pass "cache lock: the overlapping run does not scan"
     fi
 else
     fail "cache lock: the first run never reached fclones"
@@ -1466,7 +1467,7 @@ cp "$d/tree/.apfsdedupe-work/kept" "$d/tree/a/also"
 sh "$SCRIPT" --scope "$d/tree" --min 1 --apply >"$d/out" 2>&1
 assert_eq "work dir: a run does not delete what an earlier run kept" "$(cat "$d/tree/.apfsdedupe-work/kept")" "planted"
 case "$(cat "$d/out")" in
-    *"left by an interrupted run"*) pass "work dir: a run reports what is left there" ;;
+    *"left by an interrupted run"*"once no apfs-dedupe run is using this directory"*) pass "work dir: a run reports what is left there" ;;
     *) fail "work dir: leftovers not reported" ;;
 esac
 
