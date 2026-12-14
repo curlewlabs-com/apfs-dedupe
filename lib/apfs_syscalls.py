@@ -8,6 +8,7 @@ import ctypes.util
 import errno
 import os
 import stat
+import struct
 from collections.abc import Generator
 from typing import TYPE_CHECKING, NoReturn
 
@@ -42,9 +43,14 @@ O_NOFOLLOW_ANY = 0x20000000
 # Unlike a plain rename it keeps the displaced file, which is what lets a swap be
 # verified and undone.
 RENAME_SWAP = 0x00000002
-# From <sys/acl.h>: the extended ACL type and the entry iteration id.
-ACL_TYPE_EXTENDED = 0x00000100
-ACL_FIRST_ENTRY = 0
+# getattrlist(2) for a file's ACL, from <sys/attr.h>, and the layout of what it
+# returns, from <sys/kauth.h>: a kauth_filesec whose ACL entry count follows a
+# magic number and two GUIDs, NOACL meaning the file has none.
+ATTR_BIT_MAP_COUNT = 5
+ATTR_CMN_RETURNED_ATTRS = 0x80000000
+ATTR_CMN_EXTENDED_SECURITY = 0x00400000
+KAUTH_FILESEC_MAGIC = 0x012CC16D
+KAUTH_FILESEC_NOACL = 0xFFFFFFFF
 
 libsystem = ctypes.CDLL(ctypes.util.find_library("System"), use_errno=True)
 # int clonefileat(int src_dirfd, const char *src, int dst_dirfd,
@@ -85,19 +91,28 @@ libsystem.sysctlbyname.argtypes = (
     ctypes.c_size_t,
 )
 libsystem.sysctlbyname.restype = ctypes.c_int
-# acl_t acl_get_fd_np(int fd, acl_type_t);
-# int acl_get_entry(acl_t, int entry_id, acl_entry_t *); int acl_free(void *)
-#                                                                   <sys/acl.h>
-libsystem.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
-libsystem.acl_get_fd_np.restype = ctypes.c_void_p
-libsystem.acl_get_entry.argtypes = (
-    ctypes.c_void_p,
+# int fgetattrlist(int fd, struct attrlist *, void *buf, size_t, uint32_t options)
+#                                                                  <sys/attr.h>
+libsystem.fgetattrlist.argtypes = (
     ctypes.c_int,
-    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_uint32,
 )
-libsystem.acl_get_entry.restype = ctypes.c_int
-libsystem.acl_free.argtypes = (ctypes.c_void_p,)
-libsystem.acl_free.restype = ctypes.c_int
+libsystem.fgetattrlist.restype = ctypes.c_int
+
+
+class _AttrList(ctypes.Structure):
+    _fields_ = [
+        ("bitmapcount", ctypes.c_ushort),
+        ("reserved", ctypes.c_uint16),
+        ("commonattr", ctypes.c_uint32),
+        ("volattr", ctypes.c_uint32),
+        ("dirattr", ctypes.c_uint32),
+        ("fileattr", ctypes.c_uint32),
+        ("forkattr", ctypes.c_uint32),
+    ]
 
 
 def _raise_errno() -> NoReturn:
@@ -160,19 +175,31 @@ def open_fd(name: Basename, flags: int, dirfd: int) -> Generator[int, None, None
 
 
 def has_acl(fd: int) -> bool:
-    """Whether the file open on fd has any extended ACL entry."""
-    acl = libsystem.acl_get_fd_np(fd, ACL_TYPE_EXTENDED)
-    if not acl:
-        e = ctypes.get_errno()
-        if e == errno.ENOENT:
-            return False
-        raise OSError(e, os.strerror(e))
-    try:
-        entry = ctypes.c_void_p()
-        found: int = libsystem.acl_get_entry(acl, ACL_FIRST_ENTRY, ctypes.byref(entry))
-        return found == 0
-    finally:
-        libsystem.acl_free(acl)
+    """Whether the file open on fd has any ACL entry. Read from the kernel's own
+    record of the file's security, so a read that fails raises rather than
+    passing for "no ACL", and a record that cannot be read as one counts as an
+    ACL. Only an explicit "none" is False."""
+    attrs = _AttrList(
+        ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_EXTENDED_SECURITY
+    )
+    buf = ctypes.create_string_buffer(4096)
+    if libsystem.fgetattrlist(fd, ctypes.byref(attrs), buf, len(buf), 0) != 0:
+        _raise_errno()
+    raw = buf.raw
+    # u_int32_t length; attribute_set_t returned (five words); attrreference_t.
+    (returned,) = struct.unpack_from("<I", raw, 4)
+    if not returned & ATTR_CMN_EXTENDED_SECURITY:
+        return False  # the kernel reports no security record for the file
+    offset, length = struct.unpack_from("<iI", raw, 24)
+    start = 24 + offset
+    # kauth_filesec: magic, owner GUID, group GUID, then the ACL's entry count.
+    if length < 4 + 32 + 4 or start + 40 > len(raw):
+        return True
+    (magic,) = struct.unpack_from("<I", raw, start)
+    (count,) = struct.unpack_from("<I", raw, start + 36)
+    if magic != KAUTH_FILESEC_MAGIC:
+        return True
+    return count not in (0, KAUTH_FILESEC_NOACL)
 
 
 def open_work_dir(path: FullPath) -> int:
@@ -204,8 +231,8 @@ def open_work_dir(path: FullPath) -> int:
         raise PermissionError(
             errno.EPERM,
             "work directory has ACL entries, which can open it to other users; "
-            "check where they came from (often an inheritable entry on the "
-            "directory above), remove them with chmod -N, and run again",
+            "inspect this directory's ACL (ls -led) and have it corrected, "
+            "then run again",
             path,
         )
     return fd
