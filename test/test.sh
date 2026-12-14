@@ -2120,6 +2120,87 @@ esac
 rc=0
 LC_ALL=ja_JP.eucJP "$HERE/../install-daily.sh" --print --scope "$d/$emoji/plain" >/dev/null 2>&1 || rc=$?
 assert_eq "scope in cache: the installer accepts a scope the locale cannot decode outside the cache" "$rc" "0"
+# An uninstall is never refused for the scope its job was installed with, here
+# one inside the cache or one since removed, whichever side of --uninstall it
+# is on. A stub launchctl and a scratch HOME keep it off the real agent.
+mkdir -p "$d/bin"
+cat >"$d/bin/launchctl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$d/launchctl.log"
+EOF
+chmod +x "$d/bin/launchctl"
+for order in scope-first uninstall-first; do
+    mkdir -p "$d/uhome/Library/LaunchAgents"
+    : >"$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
+    rm -f "$d/launchctl.log"
+    rc=0
+    if [ "$order" = scope-first ]; then
+        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --scope "$fc/sub" --scope "$d/gone" --uninstall 2>&1) || rc=$?
+    else
+        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$d/gone" --scope "$fc/sub" 2>&1) || rc=$?
+    fi
+    if [ "$rc" -eq 0 ] && grep -q '^bootout ' "$d/launchctl.log" 2>/dev/null \
+        && [ ! -e "$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist" ]; then
+        pass "scope in cache: an uninstall given its job's scopes still unloads it ($order)"
+    else
+        fail "scope in cache: an uninstall given its job's scopes was refused ($order; rc=$rc, got: $out)"
+    fi
+done
+# The last action given wins, and only an uninstall skips the scopes: a print
+# after --uninstall still checks and renders them, and the default when none.
+rc=0
+out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$d/other" --print 2>/dev/null) || rc=$?
+real_other=$(cd -- "$d/other" && pwd -P)
+case "$rc:$out" in
+    0:*"<string>$real_other</string>"*) pass "install: a print after --uninstall keeps its scope" ;;
+    *) fail "install: a print after --uninstall lost its scope (rc=$rc, got: $out)" ;;
+esac
+rc=0
+out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --print 2>/dev/null) || rc=$?
+real_uhome=$(cd -- "$d/uhome" && pwd -P)
+case "$rc:$out" in
+    0:*"<string>--scope</string>"*"<string>$real_uhome</string>"*) pass "install: a print after --uninstall gets the default scope" ;;
+    *) fail "install: a print after --uninstall has no default scope (rc=$rc, got: $out)" ;;
+esac
+rc=0
+err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$fc/sub" --print 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "install: a print after --uninstall still refuses a scope in the cache" ;;
+    *) fail "install: a print after --uninstall accepted a scope in the cache (rc=$rc, got: $err)" ;;
+esac
+# An option with nothing after it says so, uninstalling or not, and after a
+# scope too, whose path is queued at the end of the arguments and must not be
+# taken for the missing value. An uninstall that fails this way unloads nothing.
+expect_missing() { # expect_missing WANT ARG...  ->  installer fails saying WANT, no launchctl
+    want=$1
+    shift
+    rm -f "$d/launchctl.log"
+    rc=0
+    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        0:*) fail "install: '$*' was accepted" ;;
+        *"$want"*)
+            if [ -e "$d/launchctl.log" ]; then
+                fail "install: '$*' called launchctl"
+            else
+                pass "install: '$*' says what is missing"
+            fi
+            ;;
+        *) fail "install: '$*' gave another error (rc=$rc, got: $err)" ;;
+    esac
+}
+expect_missing "--scope needs a PATH" --print --scope
+expect_missing "--scope needs a PATH" --uninstall --scope
+expect_missing "--scope needs a PATH" --print --scope "$d/other" --scope
+expect_missing "--scope needs a PATH" --uninstall --scope "$d/other" --scope
+expect_missing "--exclude needs a GLOB" --print --scope "$d/other" --exclude
+expect_missing "--min needs a SIZE" --print --scope "$d/other" --min
+# An empty value is no value either.
+expect_missing "--scope needs a PATH" --print --scope ""
+expect_missing "--scope needs a PATH" --uninstall --scope ""
+expect_missing "--scope needs a PATH" --uninstall --scope=
+expect_missing "--min needs a SIZE" --print --min ""
+expect_missing "--exclude needs a GLOB" --print --exclude ""
 mkdir -p "$d/home/Library/Caches/fclones-old"
 rc=0
 "$SCRIPT" --scope "$d/home/Library/Caches/fclones-old" >/dev/null 2>&1 || rc=$?
