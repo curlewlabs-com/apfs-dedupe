@@ -2195,6 +2195,12 @@ expect_missing "--scope needs a PATH" --print --scope "$d/other" --scope
 expect_missing "--scope needs a PATH" --uninstall --scope "$d/other" --scope
 expect_missing "--exclude needs a GLOB" --print --scope "$d/other" --exclude
 expect_missing "--min needs a SIZE" --print --scope "$d/other" --min
+# An empty value is no value either.
+expect_missing "--scope needs a PATH" --print --scope ""
+expect_missing "--scope needs a PATH" --uninstall --scope ""
+expect_missing "--scope needs a PATH" --uninstall --scope=
+expect_missing "--min needs a SIZE" --print --min ""
+expect_missing "--exclude needs a GLOB" --print --exclude ""
 mkdir -p "$d/home/Library/Caches/fclones-old"
 rc=0
 "$SCRIPT" --scope "$d/home/Library/Caches/fclones-old" >/dev/null 2>&1 || rc=$?

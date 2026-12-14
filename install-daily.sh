@@ -139,7 +139,7 @@ ACTION="install"
 # on another volume), while --uninstall ... --print still checks them.
 argc=$#
 # An option's value has to be among the arguments still to be read, not a scope
-# already put on the end.
+# already put on the end; ${2:?} at each use still refuses an empty one.
 need_value() {
     [ "$argc" -ge 2 ] || {
         echo "$1" >&2
@@ -155,18 +155,23 @@ while [ "$argc" -gt 0 ]; do
             ;;
         --scope)
             need_value "--scope needs a PATH"
-            set -- "$@" "$2"
+            set -- "$@" "${2:?--scope needs a PATH}"
             shift 2
             argc=$((argc - 2))
             ;;
         --scope=*)
+            # Empty is refused here, since an uninstall checks no scope later.
+            [ -n "${1#--scope=}" ] || {
+                echo "--scope needs a PATH" >&2
+                exit 2
+            }
             set -- "$@" "${1#--scope=}"
             shift
             argc=$((argc - 1))
             ;;
         --min)
             need_value "--min needs a SIZE"
-            MIN="$2"
+            MIN="${2:?--min needs a SIZE}"
             shift 2
             argc=$((argc - 2))
             ;;
@@ -177,7 +182,7 @@ while [ "$argc" -gt 0 ]; do
             ;;
         --exclude)
             need_value "--exclude needs a GLOB"
-            add_exclude "$2"
+            add_exclude "${2:?--exclude needs a GLOB}"
             shift 2
             argc=$((argc - 2))
             ;;
