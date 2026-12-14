@@ -424,6 +424,45 @@ def test_stale_inspections(root: Path) -> None:
             f"cloned={s.swaps.cloned} skips={s.skips.counts} clones={clone_calls} work={work}",
         )
 
+    # A clone this swap made that cannot be removed is reported, naming the
+    # leftover, whatever the verbosity, and the original is left in place. The
+    # clone is made immutable once made, and the duplicate then protected, so
+    # the swap backs out and its cleanup is refused.
+    s = Stale(root, "stuck-clone")
+    logged = []
+    s.swaps._log = logged.append
+    dup_ino = s.dup.stat().st_ino
+    made: list[str] = []
+
+    def clone_then_stick(
+        src: "engine.FullPath", dirfd: int, name: "engine.Basename"
+    ) -> None:
+        real_clonefileat(src, dirfd, name)
+        made.append(name)
+        os.chflags(os.path.join(s.work_dir, name), stat.UF_IMMUTABLE)
+        subprocess.run(["chmod", "+a", "everyone deny delete", str(s.dup)], check=True)
+
+    apfs_syscalls.clonefileat = clone_then_stick
+    try:
+        s.apply()
+    finally:
+        apfs_syscalls.clonefileat = counted_clonefileat
+        subprocess.run(["chmod", "-N", str(s.dup)], check=False)
+        for name in made:
+            os.chflags(os.path.join(s.work_dir, name), 0)
+    leftover = f"{s.work_dir}/{made[0]}" if made else "?"
+    check(
+        "stale: a clone the swap made that cannot be removed is reported",
+        any(
+            line.startswith("warning:")
+            and "could not remove the unused clone" in line
+            and leftover in line
+            for line in logged
+        )
+        and s.dup.stat().st_ino == dup_ino,
+        f"logged={logged} made={made}",
+    )
+
     # A clone call that fails leaves the work directory as it found it: an entry
     # already under that name is not this swap's to remove, and no warning about
     # an unused clone is given for a clone that was never made.

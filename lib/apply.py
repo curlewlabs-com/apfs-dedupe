@@ -1041,8 +1041,9 @@ def dedupe_group(
             continue
         if not _clone_candidate(dup, dst, cst, skips):
             continue
-        if _protected(dup, dst, canonical, canonical_locked, skips):
-            continue
+        # Protection is checked again inside swap_in, on the opened duplicate
+        # and the canonical, just before the clone; a path check here would
+        # close no window that one leaves open.
         if swaps.in_use(dst):
             skips.add(SkipKind.IN_USE, dup, "open for writing by another process")
             continue
