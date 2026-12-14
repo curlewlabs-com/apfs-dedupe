@@ -105,6 +105,17 @@ add_scope() {
         exit 1
     }
     if [ -z "$FIRST_SCOPE" ]; then
+        # apfs-dedupe.sh refuses a first scope at or inside fclones' hash cache
+        # (see in_fclones_cache there); refused here too, so the job does not fail
+        # every night instead.
+        _lower=$(printf '%s/' "$_resolved" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+        case "$_lower" in
+            */library/caches/fclones/*)
+                echo "error: refusing '$_resolved' as the first scope -- it is fclones' hash cache or inside it." >&2
+                echo "       Give another directory as the first --scope." >&2
+                exit 1
+                ;;
+        esac
         FIRST_SCOPE="$_resolved"
         FIRST_SCOPE_DEV="$_dev"
         SCOPES_DISPLAY="$_resolved"

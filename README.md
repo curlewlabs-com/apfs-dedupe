@@ -227,7 +227,9 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   every user; deduping across users is safe - see above). Repeatable to dedupe
   across multiple directories on the same APFS volume (the work directory sits
   under the first scope, and an `--apply` run refuses one that carries ACL
-  entries, which it can inherit from an inheritable entry on that scope). Do
+  entries, which it can inherit from an inheritable entry on that scope). The
+  first scope cannot be `fclones`' hash cache or inside it, since clearing the
+  cache means deleting that directory. Do
   not point a root `--apply` run at a volume set to "Ignore ownership on this
   volume": macOS can then treat another local user as the owner of the work
   directory.

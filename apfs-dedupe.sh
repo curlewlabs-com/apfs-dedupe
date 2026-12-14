@@ -357,6 +357,19 @@ if [ -z "$ALLOW_ROOT" ]; then
     done
 fi
 USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
+# The first scope holds the apply's work directory, where an interrupted run can
+# leave displaced originals, and fclones' hash cache is a directory people clear
+# by deleting it, so the first scope is never at or inside one. Matched on the
+# real path at any account's Library/Caches/fclones, ignoring case, since a
+# case-insensitive volume keeps the case that was typed. install-daily.sh refuses
+# the same scope at install time.
+in_fclones_cache() {
+    _lower=$(printf '%s/' "$1" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+    case "$_lower" in
+        */library/caches/fclones/*) return 0 ;;
+    esac
+    return 1
+}
 FIRST_SCOPE=""
 FIRST_SCOPE_DEV=""
 HAS_USERS_SCOPE=""
@@ -396,6 +409,12 @@ while [ "$argc" -gt 0 ]; do
                 esac
             fi
             if [ -z "$FIRST_SCOPE" ]; then
+                if in_fclones_cache "$SCOPE"; then
+                    echo "error: refusing '$SCOPE' as the first scope -- it is fclones' hash cache or inside it." >&2
+                    echo "       An --apply keeps files it is swapping under the first scope, and clearing the" >&2
+                    echo "       cache means deleting that directory. Give another directory as the first --scope." >&2
+                    exit 1
+                fi
                 FIRST_SCOPE="$SCOPE"
                 FIRST_SCOPE_DEV="$SCOPE_DEV"
                 # Clones and displaced files wait here, outside the trees being deduped; see

@@ -323,10 +323,12 @@ pinned 0.35.0, which a test checks) and, past 4 GiB, the run says where the
 cache is and how to clear it: with scheduled runs paused and nothing using it,
 check that nothing anywhere under it is an `.apfsdedupe-work` directory, which
 would hold originals left by an interrupted apply whose first scope was inside
-the cache, or anything else of the user's, then remove the whole directory. The
-tool deletes nothing there, since the same cache serves anyone who runs `fclones
---cache` by hand, and `install-daily.sh --uninstall` leaves it and says where it
-is: the user's `~/Library/Caches/fclones`, or root's,
+the cache (which only an older version allowed: the wrapper and the installer
+refuse a first scope whose real path, ignoring case, is at or under any
+`Library/Caches/fclones`), or anything else of the user's, then remove the whole
+directory. The tool deletes nothing there, since the same cache serves anyone
+who runs `fclones --cache` by hand, and `install-daily.sh --uninstall` leaves it
+and says where it is: the user's `~/Library/Caches/fclones`, or root's,
 `/var/root/Library/Caches/fclones`, for the daemon.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`

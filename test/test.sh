@@ -2009,6 +2009,52 @@ case "$rc:$err" in
     *) fail "install multi-scope: unexpected error for cross-volume scopes (rc=$rc, err=$err)" ;;
 esac
 
+# ---- the first scope is never at or inside fclones' hash cache ----
+# The first scope holds the apply's work directory, where an interrupted run can
+# leave displaced originals, and the cache is cleared by deleting its directory,
+# so a first scope there is refused, by the wrapper and at install time. Only the
+# first scope places the work directory, so a later one there is fine.
+d="$WORK/scope-in-cache"
+fc="$d/home/Library/Caches/fclones"
+mkdir -p "$fc/sub" "$d/other"
+for scope in "$fc" "$fc/sub" "$d/home/Library/Caches/fclones/."; do
+    rc=0
+    err=$("$SCRIPT" --scope "$scope" 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        1:*"refusing"*"first scope"*"hash cache"*) pass "scope in cache: the wrapper refuses $scope" ;;
+        *) fail "scope in cache: the wrapper accepted $scope (rc=$rc, got: $err)" ;;
+    esac
+    rc=0
+    err=$("$HERE/../install-daily.sh" --print --scope "$scope" 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        1:*"refusing"*"first scope"*"hash cache"*) pass "scope in cache: the installer refuses $scope" ;;
+        *) fail "scope in cache: the installer accepted $scope (rc=$rc, got: $err)" ;;
+    esac
+done
+# Through a symlink, and, where the volume ignores case, typed in another case.
+ln -s "$fc/sub" "$d/link"
+rc=0
+err=$("$SCRIPT" --scope "$d/link" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: a symlink into the cache is refused" ;;
+    *) fail "scope in cache: a symlink into the cache was accepted (rc=$rc, got: $err)" ;;
+esac
+if [ -d "$d/home/library/caches/FCLONES" ]; then
+    rc=0
+    err=$("$SCRIPT" --scope "$d/home/library/caches/FCLONES" 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        1:*"refusing"*) pass "scope in cache: the cache typed in another case is refused" ;;
+        *) fail "scope in cache: the cache typed in another case was accepted (rc=$rc, got: $err)" ;;
+    esac
+fi
+rc=0
+"$SCRIPT" --scope "$d/other" --scope "$fc/sub" >/dev/null 2>&1 || rc=$?
+assert_eq "scope in cache: a later scope inside the cache is accepted" "$rc" "0"
+mkdir -p "$d/home/Library/Caches/fclones-old"
+rc=0
+"$SCRIPT" --scope "$d/home/Library/Caches/fclones-old" >/dev/null 2>&1 || rc=$?
+assert_eq "scope in cache: a directory that only starts with the cache's name is accepted" "$rc" "0"
+
 echo
 if [ "$FAILED" -eq 0 ]; then echo "all tests passed"; else echo "some tests FAILED"; fi
 [ "$FAILED" -eq 0 ] || exit "$FAILED"
