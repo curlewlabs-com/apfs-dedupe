@@ -75,7 +75,9 @@ Usage: apfs-dedupe.sh [options]
                    /var/root/Library/Caches/fclones for root), keyed by device,
                    inode, size and modification time, so an unchanged file is
                    not read again on the next run. The cache is never pruned;
-                   delete that directory to reclaim it.
+                   delete that directory to reclaim it, while no run is using it.
+                   A run whose hashing step finds another run holding the cache
+                   stops there: a note on stderr, no plan or summary, status 0.
   --no-prefilter   hash every file. By default the scope is listed first and
                    files that already share all their storage with an identical
                    file (APFS clones from an earlier run) are not given to
@@ -430,6 +432,7 @@ HERE=$(
 )
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
+CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
 
 # The engine needs Python 3.12 or newer. A scheduled job names the interpreter
 # install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
@@ -450,11 +453,13 @@ FCERR=$(mktemp)
 PFERR=$(mktemp)
 SHARED=$(mktemp)
 ROOTS=$(mktemp)
+# Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
+LOCKWHY=$(mktemp)
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
 RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
-trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS"; exit "$_trap_rc"' EXIT INT TERM
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY"; exit "$_trap_rc"' EXIT INT TERM
 
 # Cloud-backed files (iCloud Drive, third-party File Providers, Photos library
 # originals) can be "dataless" -- evicted to the cloud, holding no local bytes.
@@ -552,12 +557,35 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # /var/root), so a file unchanged since the last run is not read again. A stale
 # entry can only put a file in the wrong group, and the apply compares the bytes
 # before it changes anything. fclones never prunes the cache.
+#
+# The cached fclones is started through lib/cache_lock.py, which locks the cache
+# and becomes fclones, so of two runs at once the second no longer fails on
+# fclones' own database lock. Its two codes are ones fclones never exits with;
+# anything else is fclones' status, passed on as it is. LOCK_RC carries the
+# outcome out of the stderr capture around this call, for what follows the scan.
+#
+# 75, another run holds the cache: this run does nothing and says so (after the
+# scan, where its stderr is the terminal's). Two runs over one scope would share
+# its work directory, where the second can take the first one's displaced
+# originals for leftovers. 73, the cache cannot be locked at all: no other run
+# is known to be at work, so the scan goes on without the cache.
+LOCK_RC=0
 fclones_group() {
     if [ -n "$CACHE" ]; then
-        fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
-    else
-        fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
+        lock_rc=0
+        "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" -- \
+            fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
+            || lock_rc=$?
+        case "$lock_rc" in
+            75)
+                LOCK_RC=75
+                return 75
+                ;;
+            73) LOCK_RC=73 ;;
+            *) return "$lock_rc" ;;
+        esac
     fi
+    fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
 
 # The prefilter (lib/prefilter.py) lists the scopes first and holds back all but
@@ -620,6 +648,14 @@ else
     fclones_group "$@" >"$REPORT" 2>"$FCERR" || rc=$?
 fi
 scan_secs=$(($(date +%s) - scan_start))
+if [ "$LOCK_RC" -eq 75 ]; then
+    echo "note: another apfs-dedupe run is in progress (it holds the hash cache); this run did nothing." >&2
+    RUN_COMPLETE=1
+    exit 0
+fi
+case "$LOCK_RC" in
+    73) echo "note: cannot lock the hash cache ($(head -n1 "$LOCKWHY" 2>/dev/null || true)); this scan hashed without it." >&2 ;;
+esac
 if [ -n "$PREFILTER" ] && [ -s "$PFERR" ]; then
     cat "$PFERR" >&2
 fi
