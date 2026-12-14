@@ -186,14 +186,25 @@ def has_acl(fd: int) -> bool:
     if libsystem.fgetattrlist(fd, ctypes.byref(attrs), buf, len(buf), 0) != 0:
         _raise_errno()
     raw = buf.raw
-    # u_int32_t length; attribute_set_t returned (five words); attrreference_t.
+    # u_int32_t length (what the kernel filled); attribute_set_t returned (five
+    # words); then the attrreference_t for the security record. Nothing is read
+    # past what the kernel says it filled.
+    (filled,) = struct.unpack_from("<I", raw, 0)
+    if filled < 24 or filled > len(raw):
+        return True
     (returned,) = struct.unpack_from("<I", raw, 4)
     if not returned & ATTR_CMN_EXTENDED_SECURITY:
-        return False  # the kernel reports no security record for the file
+        # No security record. The attribute would also be left out by a
+        # filesystem without ACL support, but the apply runs only on APFS, which
+        # has it; on any other volume no clone is made and nothing passes through
+        # the work directory.
+        return False
+    if filled < 32:
+        return True
     offset, length = struct.unpack_from("<iI", raw, 24)
     start = 24 + offset
     # kauth_filesec: magic, owner GUID, group GUID, then the ACL's entry count.
-    if length < 4 + 32 + 4 or start + 40 > len(raw):
+    if length < 4 + 32 + 4 or start < 32 or start + 40 > filled:
         return True
     (magic,) = struct.unpack_from("<I", raw, start)
     (count,) = struct.unpack_from("<I", raw, start + 36)

@@ -1406,6 +1406,20 @@ case "$rc:$err" in
     *) fail "work dir: one that inherits an ACL entry was not refused (rc=$rc, error=$err)" ;;
 esac
 
+# An ACL that cannot be read is not taken as no ACL: the run stops on the error.
+# The owner is denied reading the directory's security record, so the read
+# itself fails.
+d="$WORK/acl-unreadable"
+mkdir -m 700 "$d"
+chmod +a "user:$(id -un) deny readsecurity" "$d"
+rc=0
+err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+chmod -N "$d"
+case "$rc:$err" in
+    1:*"cannot use work directory $d"*) pass "work dir: one whose ACL cannot be read is refused" ;;
+    *) fail "work dir: one whose ACL cannot be read was not refused (rc=$rc, error=$err)" ;;
+esac
+
 # Displaced files may hold other users' data. Reject a pre-existing work
 # directory whose permissions would expose those files.
 d="$WORK/shared-workdir"
