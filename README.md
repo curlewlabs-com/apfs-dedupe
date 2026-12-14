@@ -114,7 +114,8 @@ files can't be modified in any case (they would simply error and be skipped).
   `clonefileat`/`openat`/`renameatx_np` - so a local user can't swap a path
   component to redirect a root clone into an arbitrary location.
 - **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
-  skipped with a warning, never forced.
+  skipped, never forced: the summary counts them by reason, and `--verbose`
+  names each.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - **Never breaks hard links.**
 - **Reports allocated space separately from logical bytes.** Sparse and
@@ -179,7 +180,8 @@ What can still go wrong:
 - **Reads during a swap.** For a fraction of a second a reader of the path can see the
   version from before a concurrent write, until that swap is undone.
 
-Two outcomes need your attention, and the run reports both:
+Three outcomes need your attention, and the run reports each, with or without
+`--verbose`:
 
 - **`warning: ... Check <path>`**: two writers changed a file from both sides of a
   swap. Neither version is deleted; one stays in the work directory
@@ -190,6 +192,11 @@ Two outcomes need your attention, and the run reports both:
   engine finds it held, when it comes to apply, stops with a note and changes
   nothing; leave the directory in place while runs are going, since a replaced
   one is not the one they hold.
+- **`warning: ... could not remove the unused clone <path>`**: a copy made for a
+  swap that did not happen, which something prevented the run from deleting. It
+  never replaced your file and holds only the canonical's bytes; delete it once
+  no run is using the work directory (`chflags nouchg` and `chmod -N` first if it
+  is protected).
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run names each process and why, and restores anything it could not
   verify, so nothing is lost and it reclaims less. Please report it.

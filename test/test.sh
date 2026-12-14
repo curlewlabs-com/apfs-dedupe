@@ -120,12 +120,12 @@ head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
 chflags uchg "$d/dup"
 ino_before=$(ino "$d/dup")
-# Capture stderr, discard stdout (the summary): 2>&1 1>/dev/null inside $() points
-# fd2 at the capture pipe, then sends fd1 to /dev/null. --verbose makes the
+# Capture stderr, and keep stdout (the summary) in a file: 2>&1 1>FILE inside $()
+# points fd2 at the capture pipe, then sends fd1 to the file. --verbose makes the
 # per-file skip line (the full-path diagnostic asserted below) reach stderr;
 # without it skips are only counted in the summary.
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
+err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 chflags nouchg "$d/dup"
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$rc" -eq 0 ]; then
     pass "fail-safe: immutable file skipped, clean exit"
@@ -148,6 +148,16 @@ case "$err" in
     *) fail "fail-safe: an immutable duplicate was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+# The default summary counts it as protected, with that reason.
+protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)"
+summary_has_protected() { # summary_has_protected FILE  ->  one protected skip, with its reason
+    grep -qxF "skipped: 1 files" "$1" && grep -qxF -- "$protected_label" "$1"
+}
+if summary_has_protected "$d/summary"; then
+    pass "fail-safe: the summary counts an immutable duplicate as protected"
+else
+    fail "fail-safe: the summary does not count an immutable duplicate as protected (got: $(cat "$d/summary"))"
+fi
 # The deny entry is second, behind a harmless allow entry, so a check that read
 # only the first entry would miss it.
 d="$WORK/deny-delete"
@@ -157,13 +167,16 @@ cp "$d/canon" "$d/dup"
 chmod +a "everyone allow read" "$d/dup"
 chmod +a# 1 "everyone deny delete" "$d/dup"
 ino_before=$(ino "$d/dup")
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
-case "$dry" in
-    *"would clone"*) fail "fail-safe: the dry-run plans a clone of a deny-delete duplicate (got: $dry)" ;;
-    *) pass "fail-safe: the dry-run leaves a deny-delete duplicate out of its plan" ;;
-esac
+report "$d/canon" "$d/dup" | python3 "$ENGINE" >"$d/dry" 2>/dev/null
+if grep -q "would clone" "$d/dry"; then
+    fail "fail-safe: the dry-run plans a clone of a deny-delete duplicate (got: $(cat "$d/dry"))"
+elif summary_has_protected "$d/dry"; then
+    pass "fail-safe: the dry-run leaves a deny-delete duplicate out of its plan, counted as protected"
+else
+    fail "fail-safe: the dry-run does not count a deny-delete duplicate as protected (got: $(cat "$d/dry"))"
+fi
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
+err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 # shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
 acl_after=$(ls -le "$d/dup" | tail -n +2)
 chmod -N "$d/dup"
@@ -177,6 +190,11 @@ case "$acl_after" in
     *) fail "fail-safe: a deny-delete duplicate lost its ACL (got: $acl_after)" ;;
 esac
 assert_eq "fail-safe: a deny-delete duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+if summary_has_protected "$d/summary"; then
+    pass "fail-safe: the summary counts a deny-delete duplicate as protected"
+else
+    fail "fail-safe: the summary does not count a deny-delete duplicate as protected (got: $(cat "$d/summary"))"
+fi
 d="$WORK/locked-canonical"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
@@ -184,7 +202,7 @@ cp "$d/canon" "$d/dup"
 chflags uchg "$d/canon"
 ino_before=$(ino "$d/dup")
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
+err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 chflags nouchg "$d/canon"
 assert_eq "fail-safe: a group with an immutable canonical is left as it is" "$rc:$(ino "$d/dup")" "0:$ino_before"
 case "$err" in
@@ -192,6 +210,11 @@ case "$err" in
     *) fail "fail-safe: a group with an immutable canonical was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable canonical leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+if summary_has_protected "$d/summary"; then
+    pass "fail-safe: the summary counts a duplicate of an immutable canonical as protected"
+else
+    fail "fail-safe: the summary does not count a duplicate of an immutable canonical as protected (got: $(cat "$d/summary"))"
+fi
 # Storage a pair already shares is still reported when a member is locked
 # afterwards: protection only stops a new clone, it does not unshare anything.
 d="$WORK/locked-shared"

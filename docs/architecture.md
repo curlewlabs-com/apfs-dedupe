@@ -64,8 +64,9 @@ closes the ACL gap.
 
 A file that cannot be modified - a deny-write ACL, or plain permission denied -
 makes `clonefileat`/`fcopyfile`/`renameatx_np` error. The engine catches per file,
-logs a warning, tries to remove any temp (a removal that fails is named in a
-warning), and moves on. It never clears a flag or overrides an ACL to force a
+counts the skip by reason for the summary (`--verbose` adds a line per file),
+tries to remove any temp it made (a removal that fails is named in a warning
+whatever the verbosity, since it leaves a file behind), and moves on. It never clears a flag or overrides an ACL to force a
 dedup.
 
 A protected file is caught before any of that, because the temp would inherit its
