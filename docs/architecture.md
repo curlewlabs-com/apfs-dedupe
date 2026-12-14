@@ -340,7 +340,11 @@ run, so an `fclones` that opened the old file just before cannot lock it while
 the run lasts and write a snapshot for a database that is gone. One opened just
 before the removal and stopped between its open and its lock for longer than
 the run would still get the lock afterwards; that window is narrowed, not
-closed. The same cache serves that person, whose next run is cold too:
+closed. It is accepted rather than closed with more machinery: it needs the
+user's own second process stalled between two adjacent system calls for a
+whole run, and its worst outcome is a cache the next run cannot open, which
+the wrapper names with a note that removing those files is safe. No user file
+is involved, and the cache is rebuilt from nothing by design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
 same files under the same lock (`cache_lock.py --clear`) and leaves the emptied
 directory: the user's `~/Library/Caches/fclones`, or root's,

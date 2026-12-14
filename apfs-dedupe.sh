@@ -702,6 +702,15 @@ else
     fi
 fi
 if [ "$rc" -ne 0 ]; then
+    # A cache fclones cannot open stays that way, run after run, until someone
+    # clears it. Clearing (lib/cache_lock.py) narrows the one way it gets there
+    # but does not close it; the cache is only hashes, so say it is safe to clear.
+    # fclones names the path; the last ": " on its line ends it, and when that
+    # cannot be told the line goes without it.
+    if [ -n "$CACHE" ] && [ "$LOCK_RC" -ne 73 ] && grep -q 'Failed to open hash database' "$FCERR" 2>/dev/null; then
+        fc_path=$(sed -n 's/.*Failed to open hash database at \(.*\): [^:]*$/\1/p' "$FCERR" | head -n1)
+        echo "note: fclones could not open its hash cache${fc_path:+ ($fc_path)}; with no run using it, removing its conf, db and snap.* files is safe, and the next run rebuilds it." >&2
+    fi
     echo "error: fclones exited with status $rc" >&2
     exit "$rc"
 fi

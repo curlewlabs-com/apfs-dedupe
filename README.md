@@ -284,7 +284,12 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   too. `install-daily.sh --uninstall` removes the same files and leaves the
   emptied directory. A run or an uninstall that finds the cache in use, or
   finds something there it would not remove where `fclones` expects its own
-  files, leaves the cache as it is. When a run reaches its hashing step (after
+  files, leaves the cache as it is. One case is not ruled out: an
+  `fclones --cache` of your own that opens the cache just as a run clears it,
+  and then stalls at exactly the wrong point for as long as that run lasts, can
+  leave a cache the next run cannot open. That run says so and names the cache;
+  removing its `conf`, `db` and `snap.*` files is then safe, since it holds
+  only hashes and is rebuilt from nothing. No file of yours is touched. When a run reaches its hashing step (after
   the listing) and another run holds the cache, it stops there and changes
   nothing: one note on stderr saying another run is in progress, no plan or
   summary, exit status 0.

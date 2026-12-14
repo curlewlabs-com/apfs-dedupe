@@ -1447,8 +1447,26 @@ for odd in link-snapshot link-db other-snapshot; do
     assert_eq "cache size: $odd leaves fclones' files in place" "$left" "67"
     assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
 done
-# Under the bound, and with only other files large, nothing is said.
+# A cache fclones cannot open fails the run with one line naming it and saying
+# it is safe to clear; the tool does nothing to it. Under the bound here, so
+# the clearing does not run first.
 rm "$fc"/snap.*
+mkdir -p "$d/broken-bin"
+cat >"$d/broken-bin/fclones" <<EOF
+#!/bin/sh
+echo "[2026-12-14 09:24:50.185] fclones: error: Failed to open hash database at $fc: Read corrupted data at file offset Some(Inline(130)) backtrace ()" >&2
+exit 1
+EOF
+chmod +x "$d/broken-bin/fclones"
+before=$(entries "$fc")
+rc=0
+err=$(HOME="$d/home" PATH="$d/broken-bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"note: fclones could not open its hash cache ($fc); with no run using it, removing its conf, db and snap.* files is safe"*"fclones exited with status 1"*) pass "cache size: a cache fclones cannot open is named, with that it is safe to clear" ;;
+    *) fail "cache size: a cache fclones cannot open was not explained (rc=$rc, got: $err)" ;;
+esac
+assert_eq "cache size: a cache fclones cannot open is left to the user" "$(entries "$fc")" "$before"
+# Under the bound, and with only other files large, nothing is said.
 big="$d/other-big"
 mkdir -p "$big"
 head -c 67108864 /dev/zero | tr '\0' 'x' >"$big/seed"
