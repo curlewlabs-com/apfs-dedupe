@@ -30,8 +30,9 @@ saying so. The cache is shared with anyone who runs fclones --cache by hand, so
 their next run is cold too; what is lost is hashing time, never a file.
 
 With --clear, for install-daily.sh --uninstall, it takes the same lock on the
-same directory, removes the same files, then removes the directory if nothing
-else is left in it.
+same directory and removes the same files. The directory itself, and the empty
+blobs directory fclones keeps in it, are left: the tool removes only files it
+can name, never a directory.
 
 Usage: cache_lock.py --why FILE [--note FILE] -- fclones ARG...
        cache_lock.py --clear
@@ -79,12 +80,10 @@ SNAPSHOT = re.compile(r"snap\.[0-9A-F]{16}(\.generating)?")
 # what a cold run over 4.35M entries left (1.1 GB), so a tree that size is
 # cleared only once dead entries outnumber live ones several times over.
 LIMIT_KIB = 4 * 1024 * 1024
-# The empty directory fclones makes beside them. Only --clear removes it, and
-# only while it is empty.
-BLOBS = "blobs"
 # Why the cache was left when a run, this tool's or fclones --cache by hand, has
 # it open: the one reason an uninstall run again later can get past.
 IN_USE = "a run is using it"
+NOT_PLAIN_DB = "db is not a plain file"
 
 
 def cache_kib(fd: int) -> int:
@@ -100,64 +99,61 @@ def cache_kib(fd: int) -> int:
     return total
 
 
-def lock_db(fd: int) -> int:
-    """Take fclones' own lock on its db, or raise BlockingIOError.
-
-    fclones holds a flock on db for as long as it has the cache open, and a run
-    of fclones --cache by hand takes only that one, not this file's lock on the
-    directory. Returns the descriptor holding it, or -1 when there is no plain
-    file named db to lock. O_NONBLOCK, so a FIFO by that name cannot hang the
-    open."""
-    try:
-        db = os.open("db", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    except FileNotFoundError:
-        return -1
-    except OSError as e:
-        if e.errno == errno.ELOOP:
-            return -1
-        raise
-    try:
-        if not stat.S_ISREG(os.fstat(db).st_mode):
-            os.close(db)
-            return -1
-        fcntl.flock(db, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BaseException:
-        os.close(db)
-        raise
-    return db
-
-
 def clear_cache(fd: int) -> str:
     """Remove fclones' own cache files from the locked directory open on fd, and
     return "" when they are gone, else why it stopped.
 
     Snapshots first, then db, then conf: with fclones 0.35.0 the cache still
     opens after each step, while a snapshot left without its db makes fclones
-    exit 1, so the first file that cannot be removed stops the rest. Each is
-    removed by name relative to fd and only if it is a plain file; nothing is
-    followed or removed recursively, and nothing else in the directory is
-    touched."""
+    exit 1. So the first file that cannot be removed stops the rest, and so does
+    anything fclones would read as a snapshot or a db that this will not
+    remove: a snap. name that is not a plain file in sled's own form, or a db
+    that is not a plain file. Each file is removed by the name the listing gave,
+    relative to fd, so a lookup that ignores case never reaches another entry;
+    nothing is followed or removed recursively, and nothing else is touched.
+
+    fclones holds a flock on db for as long as it has the cache open, and a run
+    of fclones --cache by hand takes only that, not this file's lock on the
+    directory. So it is taken first, before the listing, and held for the rest
+    of this process, across the exec into fclones: an fclones that opened the
+    old db before it was removed then cannot lock it and write a snapshot for a
+    database that is gone. When db is still there it is let go, since fclones
+    locks the same file. O_NONBLOCK, so a FIFO named db cannot hang the open."""
     try:
+        db = os.open("db", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        db = -1
+    except OSError as e:
+        return NOT_PLAIN_DB if e.errno == errno.ELOOP else e.strerror or str(e)
+    removed: set[str] = set()
+    try:
+        if db >= 0:
+            if not stat.S_ISREG(os.fstat(db).st_mode):
+                return NOT_PLAIN_DB
+            fcntl.flock(db, fcntl.LOCK_EX | fcntl.LOCK_NB)
         names = os.listdir(fd)
-        db = lock_db(fd)
+        snapshots: list[str] = []
+        for name in sorted(names):
+            if not name.startswith("snap."):
+                continue
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not (SNAPSHOT.fullmatch(name) and stat.S_ISREG(st.st_mode)):
+                return f"{name} is not one of fclones' own snapshot files"
+            snapshots.append(name)
+        for name in [*snapshots, *(n for n in ("db", "conf") if n in names)]:
+            if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                os.unlink(name, dir_fd=fd)
+                removed.add(name)
     except BlockingIOError:
         return IN_USE
     except OSError as e:
-        return e.strerror or str(e)
-    try:
-        snapshots = sorted(name for name in names if SNAPSHOT.fullmatch(name))
-        for name in [*snapshots, "db", "conf"]:
-            try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISREG(st.st_mode):
-                    os.unlink(name, dir_fd=fd)
-            except FileNotFoundError:
-                continue
-    except OSError as e:
-        return f"{e.filename}: {e.strerror}"
+        return f"{e.filename}: {e.strerror}" if e.filename else e.strerror or str(e)
     finally:
         if db >= 0:
-            os.close(db)
+            if "db" in removed:
+                os.set_inheritable(db, True)
+            else:
+                os.close(db)
     return ""
 
 
@@ -208,7 +204,7 @@ def check_size(fd: int, path: str, note: str) -> None:
 def uninstall(path: str) -> int:
     """--clear: for install-daily.sh --uninstall, say on stdout what became of
     the cache at path. 0 when its files are gone, or it was never there, and 1
-    when it was left."""
+    when they were left."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -233,20 +229,7 @@ def uninstall(path: str) -> int:
             )
             print(f"The fclones hash cache at {path} was left in place ({why}){again}.")
             return 1
-        # Plain rmdir: either one stays if anything else is in it.
-        try:
-            os.rmdir(BLOBS, dir_fd=fd)
-        except OSError:
-            pass
-        try:
-            os.rmdir(path)
-        except OSError as e:
-            print(
-                f"Removed the fclones hash cache files at {path}; the directory itself "
-                f"was left ({e.strerror})."
-            )
-        else:
-            print(f"Removed the fclones hash cache at {path}.")
+        print(f"Removed the fclones hash cache files at {path}.")
         return 0
     finally:
         os.close(fd)

@@ -277,9 +277,10 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   only `fclones`' own files there: `snap.*`, then `db`, then `conf`, never
   following a link and never anything else in the directory. The same cache
   serves anyone who runs `fclones --cache` by hand, so their next run is cold
-  too. `install-daily.sh --uninstall` removes the same files, then the
-  directory if nothing else is left in it. A run or an uninstall that finds the
-  cache in use leaves it as it is. When a run reaches its hashing step (after
+  too. `install-daily.sh --uninstall` removes the same files and leaves the
+  emptied directory. A run or an uninstall that finds the cache in use, or
+  finds something there it would not remove where `fclones` expects its own
+  files, leaves the cache as it is. When a run reaches its hashing step (after
   the listing) and another run holds the cache, it stops there and changes
   nothing: one note on stderr saying another run is in progress, no plan or
   summary, exit status 0.

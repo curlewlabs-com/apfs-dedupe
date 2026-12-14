@@ -1335,9 +1335,8 @@ release_flock() {
 # fclones never prunes its cache, so past 4 GiB a run removes fclones' own cache
 # files and says so. Only those count, and only those go: clones of one file
 # under its snapshot name make the cache read past the bound while holding one
-# file's blocks, and a link under a snapshot's name, the empty blobs directory,
-# a work directory an interrupted apply left there and a file of the user's are
-# all left as they are.
+# file's blocks, and the empty blobs directory, a work directory an interrupted
+# apply left there and a file of the user's are all left as they are.
 d="$WORK/cache-size"
 mkdir -p "$d/bin" "$d/scope"
 cat >"$d/bin/fclones" <<'EOF'
@@ -1350,7 +1349,6 @@ mkdir -p "$fc/blobs" "$fc/.apfsdedupe-work-1" "$d/seed"
 printf 'original\n' >"$fc/.apfsdedupe-work-1/original"
 printf 'mine\n' >"$fc/mine"
 printf 'outside\n' >"$d/outside"
-ln -s "$d/outside" "$fc/snap.00000000000000FF"
 head -c 67108864 /dev/zero | tr '\0' 'x' >"$d/seed/snap"
 fill_cache() {
     printf 'conf\n' >"$fc/conf"
@@ -1372,8 +1370,7 @@ case "$rc:$err" in
     *) fail "cache size: a cache past 4 GiB was not cleared (rc=$rc, got: $err)" ;;
 esac
 assert_eq "cache size: fclones' own files are gone" "$(cache_files)" "0"
-if [ -L "$fc/snap.00000000000000FF" ] && [ -d "$fc/blobs" ] && [ -f "$fc/mine" ] \
-    && [ -f "$fc/.apfsdedupe-work-1/original" ] && [ "$(cat "$d/outside")" = outside ]; then
+if [ "$(entries "$fc")" = ".apfsdedupe-work-1 blobs mine " ] && [ -f "$fc/.apfsdedupe-work-1/original" ]; then
     pass "cache size: clearing leaves what is not fclones' own plain files"
 else
     fail "cache size: clearing removed something else ($(entries "$fc"))"
@@ -1406,6 +1403,42 @@ case "$rc:$err" in
     *) fail "cache size: a cache fclones has open by hand was not reported (rc=$rc, got: $err)" ;;
 esac
 assert_eq "cache size: a cache fclones has open by hand is left whole" "$(cache_files)" "67"
+# fclones reads any snap. entry as a snapshot and follows a link at db, and
+# either one left behind without db would break the cache: a link in either
+# place, or a snap. name not in sled's own form, leaves the cache whole, and
+# the link's target untouched.
+for odd in link-snapshot link-db other-snapshot; do
+    fill_cache
+    case "$odd" in
+        link-snapshot)
+            ln -s "$d/outside" "$fc/snap.00000000000000FF"
+            want="snap.00000000000000FF is not one of fclones' own snapshot files"
+            ;;
+        link-db)
+            rm "$fc/db"
+            ln -s "$d/outside" "$fc/db"
+            want="db is not a plain file"
+            ;;
+        other-snapshot)
+            printf 'old\n' >"$fc/snap.old"
+            want="snap.old is not one of fclones' own snapshot files"
+            ;;
+    esac
+    rc=0
+    err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+    rm -f "$fc/snap.00000000000000FF" "$fc/snap.old"
+    left=$(cache_files)
+    if [ -L "$fc/db" ]; then
+        rm "$fc/db"
+        left=$((left + 1))
+    fi
+    case "$rc:$err" in
+        0:*"could not be cleared ($want)"*) pass "cache size: $odd leaves the cache, saying why" ;;
+        *) fail "cache size: $odd was not reported (rc=$rc, got: $err)" ;;
+    esac
+    assert_eq "cache size: $odd leaves fclones' files in place" "$left" "67"
+    assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
+done
 # Under the bound, and with only other files large, nothing is said.
 rm "$fc"/snap.*
 big="$d/other-big"
@@ -2241,10 +2274,9 @@ for order in scope-first uninstall-first; do
         fail "scope in cache: an uninstall given its job's scopes was refused ($order; rc=$rc, got: $out)"
     fi
 done
-# An uninstall removes fclones' hash cache from $HOME under the run's lock and
-# by name: the directory too when nothing else is left in it, only fclones'
-# files when something is, and nothing while a run holds it. It says which, and
-# that the log stays.
+# An uninstall removes fclones' hash cache files from $HOME under the run's lock
+# and by name, leaving the directory and anything else in it, and nothing while
+# a run holds it. It says which, and that the log stays.
 uc="$d/uhome/Library/Caches/fclones"
 fill_uninstall_cache() {
     mkdir -p "$uc/blobs"
@@ -2259,18 +2291,13 @@ uninstall() {
 fill_uninstall_cache
 uninstall
 case "$rc:$out" in
-    0:*"Removed the fclones hash cache at $uc."*"The log, $d/uhome/Library/Logs/apfs-dedupe.log, was left in place."*) pass "uninstall: removes the hash cache and says the log stays" ;;
+    0:*"Removed the fclones hash cache files at $uc."*"The log, $d/uhome/Library/Logs/apfs-dedupe.log, was left in place."*) pass "uninstall: removes the hash cache and says the log stays" ;;
     *) fail "uninstall: did not say it removed the hash cache (rc=$rc, got: $out)" ;;
 esac
-if [ -e "$uc" ]; then fail "uninstall: the hash cache directory is still there"; else pass "uninstall: the hash cache directory is gone"; fi
 fill_uninstall_cache
 printf 'mine\n' >"$uc/mine"
 uninstall
-case "$rc:$out" in
-    0:*"Removed the fclones hash cache files at $uc; the directory itself was left"*) pass "uninstall: a cache directory holding something else is reported kept" ;;
-    *) fail "uninstall: a cache directory holding something else was not reported (rc=$rc, got: $out)" ;;
-esac
-if [ "$(entries "$uc")" = "mine " ]; then pass "uninstall: only fclones' files and the empty blobs go"; else fail "uninstall: left or removed the wrong entries ($(entries "$uc"))"; fi
+if [ "$(entries "$uc")" = "blobs mine " ]; then pass "uninstall: only fclones' files go"; else fail "uninstall: left or removed the wrong entries ($(entries "$uc"))"; fi
 fill_uninstall_cache
 hold_flock "$uc" "$d/uc-lock"
 uninstall
