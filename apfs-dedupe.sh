@@ -473,6 +473,9 @@ fi
 
 # The apply's own work directory: anything left there is not a duplicate to act on.
 set -- "$@" --exclude '**/.apfsdedupe-work/**'
+# The hash cache lock (see fclones_group) sits in the home a per-user job scans,
+# and another run may hold it: never a file to act on, in any home.
+set -- "$@" --exclude '**/Library/Caches/apfs-dedupe.lock'
 
 # Protected, churning, or machine-managed ~/Library data, excluded by default
 # and re-included with --include-app-data. Two classes, same rationale (TCC-
@@ -530,11 +533,10 @@ set -- "$@" \
     --exclude '**/.Trashes/**'
 
 # fclones locks its hash database when it opens it, so of two runs sharing the
-# cache (a manual run during the daily job, say) the second fails outright. A run
-# takes this lock, beside the cache rather than in it, before fclones starts and
-# holds it on fd 9 to the end; fclones inherits the fd. A run that finds the lock
-# held, or cannot take it, hashes without the cache: the same result, only slower,
-# and a scheduled run does not queue behind a manual one.
+# cache (a manual run during the daily job, say) the second used to fail outright.
+# The cached fclones runs under lockf(1) holding this lock, beside the cache rather
+# than in it; see fclones_group for a run that finds it held.
+cache_lock=""
 if [ -n "$CACHE" ]; then
     lock_home=${HOME:-}
     if [ -z "$lock_home" ]; then
@@ -545,25 +547,14 @@ if [ -n "$CACHE" ]; then
             *) eval "lock_home=~$user" ;;
         esac
     fi
-    cache_lock="$lock_home/Library/Caches/apfs-dedupe.lock"
     case "$lock_home" in
-        /*) ;;
-        *) cache_lock="" ;;
+        /*)
+            cache_lock="$lock_home/Library/Caches/apfs-dedupe.lock"
+            # lockf creates the file but not its directory; if this fails, lockf
+            # reports it and the scan goes uncached.
+            mkdir -p "$lock_home/Library/Caches" 2>/dev/null || true
+            ;;
     esac
-    # A failed redirection on exec would end the script, so the file is made first.
-    if [ -n "$cache_lock" ] && mkdir -p "$lock_home/Library/Caches" 2>/dev/null \
-        && (: >>"$cache_lock") 2>/dev/null; then
-        exec 9>>"$cache_lock"
-        lock_rc=0
-        /usr/bin/lockf -s -t 0 9 || lock_rc=$?
-        if [ "$lock_rc" -ne 0 ]; then
-            echo "note: another apfs-dedupe run is using the hash cache (lockf status $lock_rc); this scan hashes without it." >&2
-            CACHE=""
-        fi
-    else
-        echo "note: cannot create the hash cache lock ($cache_lock); this scan hashes without the cache." >&2
-        CACHE=""
-    fi
 fi
 
 echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
@@ -589,12 +580,30 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # /var/root), so a file unchanged since the last run is not read again. A stale
 # entry can only put a file in the wrong group, and the apply compares the bytes
 # before it changes anything. fclones never prunes the cache.
+#
+# The lock lives exactly as long as the cached fclones, which is what holds the
+# database open. A run that finds it held, or cannot take it, hashes without the
+# cache: the same result, only slower, and a scheduled run does not queue behind
+# a manual one. lockf's own failures are its sysexits(3) codes, which fclones
+# never exits with; anything else is fclones' status, passed on as it is.
 fclones_group() {
-    if [ -n "$CACHE" ]; then
-        fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
-    else
-        fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
+    if [ -n "$CACHE" ] && [ -n "$cache_lock" ]; then
+        lock_rc=0
+        /usr/bin/lockf -k -s -t 0 "$cache_lock" \
+            fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
+            || lock_rc=$?
+        case "$lock_rc" in
+            64 | 71 | 73 | 75) ;;
+            *) return "$lock_rc" ;;
+        esac
+        if [ "$lock_rc" -eq 75 ]; then
+            echo "note: another apfs-dedupe run is using the hash cache; this scan hashes without it." >&2
+        else
+            echo "note: cannot lock the hash cache ($cache_lock, lockf status $lock_rc); this scan hashes without it." >&2
+        fi
+        CACHE=""
     fi
+    fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
 
 # The prefilter (lib/prefilter.py) lists the scopes first and holds back all but
