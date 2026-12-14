@@ -42,6 +42,9 @@ O_NOFOLLOW_ANY = 0x20000000
 # Unlike a plain rename it keeps the displaced file, which is what lets a swap be
 # verified and undone.
 RENAME_SWAP = 0x00000002
+# From <sys/acl.h>: the extended ACL type and the entry iteration id.
+ACL_TYPE_EXTENDED = 0x00000100
+ACL_FIRST_ENTRY = 0
 
 libsystem = ctypes.CDLL(ctypes.util.find_library("System"), use_errno=True)
 # int clonefileat(int src_dirfd, const char *src, int dst_dirfd,
@@ -82,6 +85,19 @@ libsystem.sysctlbyname.argtypes = (
     ctypes.c_size_t,
 )
 libsystem.sysctlbyname.restype = ctypes.c_int
+# acl_t acl_get_fd_np(int fd, acl_type_t);
+# int acl_get_entry(acl_t, int entry_id, acl_entry_t *); int acl_free(void *)
+#                                                                   <sys/acl.h>
+libsystem.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
+libsystem.acl_get_fd_np.restype = ctypes.c_void_p
+libsystem.acl_get_entry.argtypes = (
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.c_void_p),
+)
+libsystem.acl_get_entry.restype = ctypes.c_int
+libsystem.acl_free.argtypes = (ctypes.c_void_p,)
+libsystem.acl_free.restype = ctypes.c_int
 
 
 def _raise_errno() -> NoReturn:
@@ -143,13 +159,32 @@ def open_fd(name: Basename, flags: int, dirfd: int) -> Generator[int, None, None
         os.close(fd)
 
 
+def has_acl(fd: int) -> bool:
+    """Whether the file open on fd has any extended ACL entry."""
+    acl = libsystem.acl_get_fd_np(fd, ACL_TYPE_EXTENDED)
+    if not acl:
+        e = ctypes.get_errno()
+        if e == errno.ENOENT:
+            return False
+        raise OSError(e, os.strerror(e))
+    try:
+        entry = ctypes.c_void_p()
+        found: int = libsystem.acl_get_entry(acl, ACL_FIRST_ENTRY, ctypes.byref(entry))
+        return found == 0
+    finally:
+        libsystem.acl_free(acl)
+
+
 def open_work_dir(path: FullPath) -> int:
     """Create and open the private directory that holds clones before a swap and
     displaced files after one. Temps live here rather than beside the duplicate
     so that tools watching the tree never see one: a displaced file waits a
     while, and `git status` reading it as untracked would fail a clean checkout.
     It must be ours and closed to everyone else, because a root run moves other
-    users' files through it."""
+    users' files through it. Mode bits are not the whole answer: an ACL entry,
+    set on it or inherited from its parent when it was made, can let another
+    user add, rename or remove entries in a 0700 directory. One with any entry is
+    refused and left as it is; the tool does not clear ACLs."""
     with contextlib.suppress(FileExistsError):
         os.mkdir(path, 0o700)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | O_NOFOLLOW_ANY | os.O_CLOEXEC)
@@ -158,6 +193,20 @@ def open_work_dir(path: FullPath) -> int:
         os.close(fd)
         raise PermissionError(
             errno.EPERM, "work directory is not private to this user", path
+        )
+    try:
+        acl = has_acl(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    if acl:
+        os.close(fd)
+        raise PermissionError(
+            errno.EPERM,
+            "work directory has ACL entries, which can open it to other users; "
+            "check where they came from (often an inheritable entry on the "
+            "directory above), remove them with chmod -N, and run again",
+            path,
         )
     return fd
 

@@ -214,7 +214,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
 - `--scope PATH` - narrow the scan if you want (default `/Users`, which covers
   every user; deduping across users is safe - see above). Repeatable to dedupe
   across multiple directories on the same APFS volume (the work directory sits
-  under the first scope).
+  under the first scope, and a run refuses one that carries ACL entries, which
+  it can inherit from an inheritable entry on that scope).
 - `--min SIZE` - ignore files smaller than this (default `1M`). A bare number is
   **bytes** (`--min 100000` ~ 98 KiB); add a suffix for units - `500K`, `1M`,
   `2G` (decimal) or `KiB`/`MiB`/`GiB` (binary). The default bounds _work_, not
