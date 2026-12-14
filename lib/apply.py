@@ -1033,6 +1033,19 @@ def merge_shared(
 
 
 def main() -> int:
+    """The engine's entry point. The work directory's descriptor, and with it the
+    lock that keeps another apply out of the scope, is released however the run
+    ends, so a caller running the engine again in the same process can lock it
+    again."""
+    held: list[int] = []
+    try:
+        return _main(held)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def _main(held: list[int]) -> int:
     p = argparse.ArgumentParser(
         description="Apply APFS-clone deduplication from an fclones JSON report read on stdin."
     )
@@ -1084,6 +1097,20 @@ def main() -> int:
             return 1
         try:
             swaps_work_fd = apfs_syscalls.open_work_dir(args.work_dir)
+            held.append(swaps_work_fd)
+            # Two applies over one scope would share this directory, where each
+            # keeps the originals it has displaced. The lock is held on this
+            # descriptor until the process ends; a run that finds it held stops
+            # before it looks inside or swaps anything.
+            try:
+                fcntl.flock(swaps_work_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(
+                    "note: another apfs-dedupe run is applying in this scope (it holds "
+                    f"{args.work_dir}); this run did nothing.",
+                    file=sys.stderr,
+                )
+                return 0
             if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
                     "error: cannot detect open files on this macOS version, so a swap "
@@ -1101,9 +1128,8 @@ def main() -> int:
         if leftovers:
             print(
                 f"note: {len(leftovers)} file(s) in {args.work_dir} were left by an interrupted "
-                "run or a warning, or belong to a run still in progress. They are not "
-                "deleted automatically: once no apfs-dedupe run is using this directory, "
-                "check them, then remove them.",
+                "run or a warning. They are not deleted automatically: check them, then "
+                "remove them while no apfs-dedupe run is applying in this scope.",
                 file=sys.stderr,
             )
 

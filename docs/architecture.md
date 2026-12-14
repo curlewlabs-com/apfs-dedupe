@@ -161,7 +161,10 @@ another user into a 0700 directory, so a work directory with any is refused and
 the run stops, leaving the ACL for the operator to deal with. These checks rely
 on the volume honouring ownership: on a volume mounted with "Ignore ownership on
 this volume", macOS can treat another local user as the owner, so a root run
-should not be pointed at one.
+should not be pointed at one. The engine also holds an exclusive `flock` on the
+work directory for the whole apply, so a second `--apply` over the same first
+scope stops before it looks inside, with a note and exit status 0, and anything
+found there at startup was left by a run that has ended.
 Anyone still able to write it already holds it, and those holders are visible to
 `libproc`, so a scan taken after the swap cannot go stale. Each pending swap settles
 against one scan:

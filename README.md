@@ -184,8 +184,10 @@ Two outcomes need your attention, and the run reports both:
 - **`warning: ... Check <path>`**: two writers changed a file from both sides of a
   swap. Neither version is deleted; one stays in the work directory
   (`<scope>/.apfsdedupe-work`) for you to compare. A file left there by a crash is
-  kept and reported the same way. Check that directory only once no run is using
-  it: a run in progress keeps its displaced originals there.
+  kept and reported the same way. Check that directory only while no run is
+  applying in that scope: a run in progress keeps its displaced originals there.
+  It also holds the directory, so a second `--apply` over the same scope stops
+  with a note and changes nothing.
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run names each process and why, and restores anything it could not
   verify, so nothing is lost and it reclaims less. Please report it.
