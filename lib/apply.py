@@ -408,7 +408,7 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.IN_USE: "open for writing by another process",
     SkipKind.UNVERIFIED: "restored: a process could not be checked (see the warning below)",
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
-    SkipKind.PROTECTED: "immutable, or an ACL entry denies deleting them (left as they are)",
+    SkipKind.PROTECTED: "protected: immutable or append-only, or an ACL entry denies deleting them, they or their canonical (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
     SkipKind.KEPT: "changed by two writers at once (kept, see the warnings above)",
 }
@@ -826,27 +826,6 @@ def _clone_candidate(
             "dataless (cloud-evicted); skipped to avoid forcing a download",
         )
         return False
-    # A protected duplicate cannot be swapped, and the clone made for the swap
-    # would take its protection with the rest of its metadata, so the clone could
-    # not be removed either. Skip it before anything is made; the tool never
-    # clears a flag or overrides an ACL.
-    if dst.st_flags & apfs_syscalls.LOCKED_FLAGS:
-        skips.add(
-            SkipKind.PROTECTED, dup, "immutable or append-only; skipped without cloning"
-        )
-        return False
-    try:
-        protected = apfs_syscalls.denies_delete(dup)
-    except OSError as e:
-        skips.add(_oserror_kind(e), dup, f"cannot read its ACL: {e}")
-        return False
-    if protected:
-        skips.add(
-            SkipKind.PROTECTED,
-            dup,
-            "an ACL entry denies deleting it; skipped without cloning",
-        )
-        return False
     # dup and canonical are already the same inode (fclones listed two names
     # for one file, or they are hard links to each other): nothing to
     # reclaim, and cloning would needlessly split them. Leave them intact.
@@ -867,6 +846,46 @@ def _clone_candidate(
         )
         return False
     return True
+
+
+def _protected(
+    dup: FullPath,
+    dst: os.stat_result,
+    canonical: FullPath,
+    canonical_locked: bool,
+    skips: _Skips,
+) -> bool:
+    """True, with the skip recorded, if making a clone for dup would leave one
+    that cannot be removed. The clone takes dup's metadata, flags and ACL
+    included, and clonefile(2) gives it the canonical's flags; when either file
+    is protected the swap is refused, and so would be the clone's removal. So
+    nothing is made. The tool never clears a flag or overrides an ACL."""
+    if canonical_locked:
+        skips.add(
+            SkipKind.PROTECTED,
+            dup,
+            f"its canonical {canonical} is immutable or append-only; "
+            "skipped without cloning",
+        )
+        return True
+    if dst.st_flags & apfs_syscalls.LOCKED_FLAGS:
+        skips.add(
+            SkipKind.PROTECTED, dup, "immutable or append-only; skipped without cloning"
+        )
+        return True
+    try:
+        denied = apfs_syscalls.denies_delete(dup)
+    except OSError as e:
+        skips.add(_oserror_kind(e), dup, f"cannot read its ACL: {e}")
+        return True
+    if denied:
+        skips.add(
+            SkipKind.PROTECTED,
+            dup,
+            "an ACL entry denies deleting it; skipped without cloning",
+        )
+        return True
+    return False
 
 
 def dedupe_group(
@@ -915,19 +934,9 @@ def dedupe_group(
             "dataless (cloud-evicted); skipping group to avoid forcing a download",
         )
         return _GroupResult(0, 0, 0, 0, 0, 0)
-    # clonefile(2) gives a clone the source's file flags, so a clone of an
-    # immutable canonical is immutable too: it could neither take the
-    # duplicate's metadata nor be removed afterwards. Skip the group before
-    # anything is made, as the duplicate check does for a protected duplicate.
-    if cst.st_flags & apfs_syscalls.LOCKED_FLAGS:
-        for dup in files[1:]:
-            skips.add(
-                SkipKind.PROTECTED,
-                dup,
-                f"its canonical {canonical} is immutable or append-only; "
-                "skipped without cloning",
-            )
-        return _GroupResult(0, 0, 0, 0, 0, 0)
+    # A locked canonical makes a locked clone (see _protected); duplicates that
+    # already share its storage are still counted below.
+    canonical_locked = bool(cst.st_flags & apfs_syscalls.LOCKED_FLAGS)
 
     # The canonical's full extent map, computed once (None if it is compressed,
     # empty, or otherwise unmappable -- which disables the check, cloning every
@@ -961,6 +970,8 @@ def dedupe_group(
             already_shared_logical += dst.st_size
             already_shared_allocated += _allocated_bytes(dst)
             continue
+        if _protected(dup, dst, canonical, canonical_locked, skips):
+            continue
 
         space = _space_detail(dst.st_size, _allocated_bytes(dst))
         if swaps is None:
@@ -979,6 +990,8 @@ def dedupe_group(
             skips.add(_oserror_kind(e), dup, str(e))
             continue
         if not _clone_candidate(dup, dst, cst, skips):
+            continue
+        if _protected(dup, dst, canonical, canonical_locked, skips):
             continue
         if swaps.in_use(dst):
             skips.add(SkipKind.IN_USE, dup, "open for writing by another process")

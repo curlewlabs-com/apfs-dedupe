@@ -143,12 +143,20 @@ case "$err" in
     *) fail "fail-safe: an immutable duplicate was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+# The deny entry is second, behind a harmless allow entry, so a check that read
+# only the first entry would miss it.
 d="$WORK/deny-delete"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
-chmod +a "everyone deny delete" "$d/dup"
+chmod +a "everyone allow read" "$d/dup"
+chmod +a# 1 "everyone deny delete" "$d/dup"
 ino_before=$(ino "$d/dup")
+dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+case "$dry" in
+    *"would clone"*) fail "fail-safe: the dry-run plans a clone of a deny-delete duplicate (got: $dry)" ;;
+    *) pass "fail-safe: the dry-run leaves a deny-delete duplicate out of its plan" ;;
+esac
 rc=0
 err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>/dev/null) || rc=$?
 # shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
@@ -179,6 +187,19 @@ case "$err" in
     *) fail "fail-safe: a group with an immutable canonical was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable canonical leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
+# Storage a pair already shares is still reported when a member is locked
+# afterwards: protection only stops a new clone, it does not unshare anything.
+d="$WORK/locked-shared"
+mkdir "$d"
+head -c 1048576 /dev/urandom >"$d/canon"
+cp -c "$d/canon" "$d/dup"
+chflags uchg "$d/dup"
+dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+chflags nouchg "$d/dup"
+case "$dry" in
+    *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a locked member of a shared pair still counts as already saved" ;;
+    *) fail "fail-safe: a locked member of a shared pair lost its already-saved count (got: $dry)" ;;
+esac
 
 # ---- false-equal guard -- same size, different bytes, must NOT clone ----
 d="$WORK/falseeq"
