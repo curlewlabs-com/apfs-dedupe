@@ -13,8 +13,8 @@ frozen clone immediately before replacing, stays **symlink- and TOCTOU-safe** wh
 as root over user-writable directories, and preserves a file's metadata in full -
 **including its ACLs**, which other reflink dedupers drop.
 
-**Dry-run is the default. It shows what it would reclaim and changes nothing - you
-opt into changes with `--apply`.**
+**Dry-run is the default. It shows what it would reclaim and clones nothing -
+you opt into changes with `--apply`.**
 
 ## Quick start
 
@@ -29,7 +29,7 @@ cd apfs-dedupe
 Scanning /Users/you/Projects (files >= 1M) with fclones...
 fclones: Found 3 (7.3 MB) redundant files
 
-DRY RUN -- nothing changed. Re-run with --apply to reclaim the space below.
+DRY RUN -- nothing was cloned. Re-run with --apply to reclaim the space below.
 
 would clone /Users/you/Projects/webapp/node_modules/ui-kit/bundle.js -> /Users/you/Projects/webapp-backup/node_modules/ui-kit/bundle.js  (4.0 MiB allocated (4.0 MiB logical))
 would clone /Users/you/Projects/webapp/assets.tar -> /Users/you/Projects/webapp-backup/assets.tar  (2.0 MiB allocated (2.0 MiB logical))
@@ -96,7 +96,10 @@ files can't be modified in any case (they would simply error and be skipped).
 
 ## Safety
 
-- **Dry-run by default.** Nothing changes until you pass `--apply`.
+- **Dry-run by default.** No file is cloned or replaced until you pass
+  `--apply`. Any run does write `fclones`' hash cache, and clears it past 4 GiB,
+  whether or not it lies inside a scope or an excluded tree (the default scope
+  holds it); `--no-cache` leaves it alone.
 - **Content re-verify against a frozen clone, right before the swap.** `clonefile`
   is not content-verified by the kernel (unlike Linux `FIDEDUPERANGE`), so we clone
   first - a copy-on-write snapshot - then re-compare _that_ against the duplicate
@@ -202,7 +205,9 @@ Three outcomes need your attention, and the run reports each, with or without
   verify, so nothing is lost and it reclaims less. Please report it.
 
 `--exclude` is the only complete protection for a tree: a file a run does not touch
-cannot be affected. For most trees that should not be necessary.
+cannot be affected. For most trees that should not be necessary. It decides what a
+run may clone, and does not cover `fclones`' hash cache, which a run writes and
+clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 
 ## Requirements
 
@@ -229,7 +234,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   under the first scope, and an `--apply` run refuses one that carries ACL
   entries, which it can inherit from an inheritable entry on that scope). A
   first scope recognised as `fclones`' hash cache, or inside it, is refused,
-  since clearing the cache means deleting that directory. Do
+  since a cache is throwaway by nature, no place for the originals an `--apply`
+  keeps there while it swaps. Do
   not point a root `--apply` run at a volume set to "Ignore ownership on this
   volume": macOS can then treat another local user as the owner of the work
   directory.
@@ -272,16 +278,30 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   (`/var/root/Library/Caches/fclones` when run as root), keyed by inode, size
   and mtime, so an unchanged file is not read again on the next run. `fclones`
   never prunes it, so it grows with every file it has seen; one cold run over
-  4.35M entries left about 1.1 GB. A run says so once the cache passes **4
-  GiB**, naming it. To clear it, first pause any scheduled run and let running
-  ones (apfs-dedupe, or `fclones --cache` of your own) finish, check that
-  nothing anywhere under it is an `.apfsdedupe-work` directory (that would hold
-  originals left by an interrupted `--apply`) or anything else of yours, then
-  remove the whole directory; the next run hashes from scratch. apfs-dedupe
-  never deletes it, and `install-daily.sh --uninstall` leaves it and says where
-  it is. When a run reaches its hashing step (after the listing) and another run
-  holds the cache, it stops there and changes nothing: one note on stderr saying
-  another run is in progress, no plan or summary, exit status 0.
+  4.35M entries left about 1.1 GB. Once it passes **4 GiB**, a run clears it
+  before hashing and says so, and that run hashes from scratch. Clearing removes
+  only `fclones`' own files there: its snapshots (`snap.` plus 16 hex digits,
+  with or without `.generating`), then `db`, then `conf`, never following a
+  link and never anything else in the directory. The same cache
+  serves anyone who runs `fclones --cache` by hand, so their next run is cold
+  too. `install-daily.sh --uninstall` removes the same files and leaves the
+  emptied directory. A run or an uninstall that finds the cache in use, or
+  finds something there it would not remove where `fclones` expects its own
+  files, leaves the cache as it is. One case is not ruled out: an
+  `fclones --cache` of your own that opens the cache just as a run clears it,
+  and then stalls at exactly the wrong point for as long as that run lasts, can
+  leave a cache the next run cannot open, and `fclones` then says it failed to
+  open its hash database. Clearing it by hand is safe once nothing is using it,
+  since it holds only hashes and is rebuilt from nothing. First check that
+  every entry whose name starts with `snap.` is a plain file named `snap.` plus
+  16 hex digits (with or without `.generating`), and that `db` and `conf` are
+  plain files; if anything else starts with `snap.`, leave everything, since
+  `fclones` would still read it. Then remove those snapshots, then `db`, then
+  `conf`, stopping if one cannot be removed, and leave the directory and
+  anything else in it. No file of yours is touched. When a run reaches its hashing step (after
+  the listing) and another run holds the cache, it stops there and changes
+  nothing: one note on stderr saying another run is in progress, no plan or
+  summary, exit status 0.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always
@@ -386,7 +406,7 @@ over all of `/Users`, covering every account:
 ```sh
 sudo ./install-daily.sh --system                 # scope defaults to /Users, --min 1M
 sudo ./install-daily.sh --system --min 1         # scan every non-empty file
-sudo ./install-daily.sh --system --exclude GLOB  # leave paths matching GLOB alone (repeatable)
+sudo ./install-daily.sh --system --exclude GLOB  # never clone paths matching GLOB (repeatable)
 ./install-daily.sh --system --print              # preview what would be installed; install nothing
 sudo ./install-daily.sh --system --uninstall     # remove it
 ```
@@ -397,7 +417,8 @@ It runs **as root** whether or not anyone is logged in, writes
 paths under every user's home). A `newsyslog` rule
 (`/etc/newsyslog.d/com.curlewlabs.apfs-dedupe.conf`, removed by `--uninstall`) keeps
 that log size-capped and gzipped - macOS's own rotator, with archives kept
-`root:wheel 0600` like the log itself. The default system floor is `--min 1M` for
+`root:wheel 0600` like the log itself. `--uninstall` leaves the log and its
+archives in place. The default system floor is `--min 1M` for
 whole-machine recurring runs; pass `--min 1` if you want the daemon to scan every
 non-empty file daily.
 

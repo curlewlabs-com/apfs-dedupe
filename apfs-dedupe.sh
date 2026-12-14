@@ -33,7 +33,8 @@ apfs-dedupe -- APFS clone deduplication for macOS.
 
 Usage: apfs-dedupe.sh [options]
 
-  --apply          actually clone duplicates (default: dry-run, changes nothing)
+  --apply          actually clone duplicates (default: dry-run, clones and
+                   replaces nothing; see --no-cache for fclones' hash cache)
   --scope PATH     directory to scan (default: /Users); repeatable to dedupe
                    across multiple directories on the same APFS volume
   --min SIZE       ignore files smaller than SIZE (default: 1M). A bare number
@@ -74,9 +75,9 @@ Usage: apfs-dedupe.sh [options]
                    hashes it computes in its cache (~/Library/Caches/fclones, or
                    /var/root/Library/Caches/fclones for root), keyed by device,
                    inode, size and modification time, so an unchanged file is
-                   not read again on the next run. The cache is never pruned; a
-                   run says so past 4 GiB, with how to clear it safely (see the
-                   README: pause runs, check for .apfsdedupe-work anywhere in it).
+                   not read again on the next run. fclones never prunes it; past
+                   4 GiB a run removes fclones' own files there and says so, and
+                   that run hashes from scratch.
                    A run whose hashing step finds another run holding the cache
                    stops there: a note on stderr, no plan or summary, status 0.
   --no-prefilter   hash every file. By default the scope is listed first and
@@ -406,8 +407,8 @@ while [ "$argc" -gt 0 ]; do
             if [ -z "$FIRST_SCOPE" ]; then
                 if in_fclones_cache "$SCOPE"; then
                     echo "error: refusing '$SCOPE' as the first scope -- it is fclones' hash cache or inside it." >&2
-                    echo "       An --apply keeps files it is swapping under the first scope, and clearing the" >&2
-                    echo "       cache means deleting that directory. Give another directory as the first --scope." >&2
+                    echo "       An --apply keeps files it is swapping under the first scope, and a cache is" >&2
+                    echo "       throwaway by nature, no place for them. Give another directory as the first --scope." >&2
                     exit 1
                 fi
                 FIRST_SCOPE="$SCOPE"
@@ -467,8 +468,8 @@ ROOTS=$(mktemp)
 # Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
 LOCKWHY=$(mktemp)
 # What lib/cache_lock.py has to say about the cache's size, when it has anything.
-# Best effort: without it a run only loses the size note (an empty --note is
-# no note to lib/cache_lock.py).
+# Best effort: without it the note comes on fclones' stderr instead (an empty
+# --note to lib/cache_lock.py), out of its usual place but still said.
 LOCKNOTE=$(mktemp 2>/dev/null) || LOCKNOTE=""
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
@@ -571,7 +572,8 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # mtime, in its cache directory (~/Library/Caches/fclones; root's is under
 # /var/root), so a file unchanged since the last run is not read again. A stale
 # entry can only put a file in the wrong group, and the apply compares the bytes
-# before it changes anything. fclones never prunes the cache.
+# before it changes anything. fclones never prunes the cache; past 4 GiB
+# lib/cache_lock.py clears it under the lock below, before fclones starts.
 #
 # The cached fclones is started through lib/cache_lock.py, which locks the cache
 # and becomes fclones, so of two runs at once the second no longer fails on
@@ -723,7 +725,7 @@ esac
 
 if [ -z "$APPLY" ]; then
     echo >&2
-    echo "DRY RUN -- nothing changed. Re-run with --apply to reclaim the space below." >&2
+    echo "DRY RUN -- nothing was cloned. Re-run with --apply to reclaim the space below." >&2
     echo >&2
 fi
 

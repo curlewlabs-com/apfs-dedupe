@@ -866,6 +866,24 @@ if [ "$names_rc" -eq 0 ] && [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] \
 else
     fail "wrapper: real fclones' cache files changed (rc=$names_rc, snapshots=$snapshots, unexpected:$unexpected; have:$have)"
 fi
+# Clearing removes the snapshots, then db, then conf (lib/cache_lock.py), which
+# rests on this fclones still opening its cache with the snapshots gone, and then
+# with db gone too. Pinned on copies against the real fclones, so a later version
+# that cannot is noticed.
+opened=""
+for gone in snapshots db; do
+    order_home="$WORK/fclones-order-$gone"
+    mkdir -p "$order_home/Library/Caches"
+    cp -Rp "$names_dir" "$order_home/Library/Caches/"
+    rm -f "$order_home/Library/Caches/fclones"/snap.*
+    if [ "$gone" = db ]; then
+        rm -f "$order_home/Library/Caches/fclones/db"
+    fi
+    if HOME="$order_home" fclones group --cache --min 1 --format json "$d" >/dev/null 2>&1; then
+        opened="$opened $gone"
+    fi
+done
+assert_eq "wrapper: real fclones opens its cache at each step of the clearing order" "$opened" " snapshots db"
 
 # ---- files-scanned is read best-effort from fclones' scan log, so it degrades
 # safely. When the line the wrapper reads the count from is absent (a future
@@ -1280,13 +1298,45 @@ case "$err" in
     *) pass "cache lock: the lock failure is not counted as an unreadable folder" ;;
 esac
 
-# ---- a hash cache past its size says so, and is never deleted ----
-# fclones never prunes its cache. Past 4 GiB a run names the cache and says how to
-# clear it; the tool itself deletes nothing there, since the cache is shared with
-# anyone who runs fclones --cache by hand. Only fclones' own cache files count:
-# clones of one file under its snapshot name make the cache read past the bound
-# while holding one file's blocks, and a large file of another name beside them
-# is not counted.
+# hold_flock PATH CTL: another process holds an exclusive flock on PATH, as a
+# run holds the cache directory and fclones by hand holds its db, until
+# release_flock CTL. CTL names files outside the cache, so the holder adds
+# nothing to it.
+hold_flock() {
+    python3 -I -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2] + ".ready", "w").close()
+# The bound is only a backstop for a broken fixture.
+for _ in range(3000):
+    if os.path.exists(sys.argv[2] + ".release"):
+        break
+    time.sleep(0.1)
+' "$1" "$2" &
+    HOLDER=$!
+    # Bounded wait for the lock to be taken; it normally takes well under a second.
+    i=0
+    while [ ! -f "$2.ready" ] && [ "$i" -lt 300 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+}
+entries() { # entries DIR  ->  the names in DIR, sorted, on one line
+    find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '
+}
+release_flock() {
+    : >"$1.release"
+    wait "$HOLDER" 2>/dev/null || true
+    rm -f "$1.ready" "$1.release"
+}
+
+# ---- a hash cache past its size is cleared, by name and in order ----
+# fclones never prunes its cache, so past 4 GiB a run removes fclones' own cache
+# files and says so. Only those count, and only those go: clones of one file
+# under its snapshot name make the cache read past the bound while holding one
+# file's blocks, and the empty blobs directory, a work directory an interrupted
+# apply left there and a file of the user's are all left as they are.
 d="$WORK/cache-size"
 mkdir -p "$d/bin" "$d/scope"
 cat >"$d/bin/fclones" <<'EOF'
@@ -1295,24 +1345,144 @@ printf '{"header":{"stats":{}},"groups":[]}\n'
 EOF
 chmod +x "$d/bin/fclones"
 fc="$d/home/Library/Caches/fclones"
-mkdir -p "$fc"
-printf 'conf\n' >"$fc/conf"
-printf 'db\n' >"$fc/db"
-head -c 67108864 /dev/zero | tr '\0' 'x' >"$fc/snap.0000000000000001"
-i=2
-while [ "$i" -le 65 ]; do
-    cp -c "$fc/snap.0000000000000001" "$fc/snap.$(printf '%016X' "$i")"
-    i=$((i + 1))
-done
+mkdir -p "$fc/blobs" "$fc/.apfsdedupe-work-1" "$d/seed"
+printf 'original\n' >"$fc/.apfsdedupe-work-1/original"
+printf 'mine\n' >"$fc/mine"
+printf 'outside\n' >"$d/outside"
+head -c 67108864 /dev/zero | tr '\0' 'x' >"$d/seed/snap"
+fill_cache() {
+    printf 'conf\n' >"$fc/conf"
+    printf 'db\n' >"$fc/db"
+    i=1
+    while [ "$i" -le 65 ]; do
+        cp -c "$d/seed/snap" "$fc/snap.$(printf '%016X' "$i")"
+        i=$((i + 1))
+    done
+}
+cache_files() { # fclones' own plain files left in the cache
+    find "$fc" -maxdepth 1 -type f \( -name conf -o -name db -o -name 'snap.*' \) | wc -l | tr -d ' '
+}
+fill_cache
 rc=0
 err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
-    0:*"the hash cache ($fc) holds"*"past 4 GiB"*"pause any scheduled run"*".apfsdedupe-work"*"then remove the directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
-    *) fail "cache size: a cache past 4 GiB was not reported (rc=$rc, got: $err)" ;;
+    0:*"the hash cache ($fc) held"*"past 4 GiB, so it was cleared; this run hashes from scratch"*) pass "cache size: a cache past 4 GiB is cleared, and the run says so" ;;
+    *) fail "cache size: a cache past 4 GiB was not cleared (rc=$rc, got: $err)" ;;
 esac
-assert_eq "cache size: nothing in the cache is deleted" "$(find "$fc" -type f | wc -l | tr -d ' ')" "67"
+assert_eq "cache size: fclones' own files are gone" "$(cache_files)" "0"
+if [ "$(entries "$fc")" = ".apfsdedupe-work-1 blobs mine " ] && [ -f "$fc/.apfsdedupe-work-1/original" ]; then
+    pass "cache size: clearing leaves what is not fclones' own plain files"
+else
+    fail "cache size: clearing removed something else ($(entries "$fc"))"
+fi
+# A file that cannot be removed stops the clearing there, before every file
+# after it: with the first snapshot stuck, the other snapshots, db and conf are
+# all still there for fclones to open. The reason is the errno's name, so the
+# wrapper does not count it as a folder it could not read.
+fill_cache
+chflags uchg "$fc/snap.0000000000000001"
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+chflags nouchg "$fc/snap.0000000000000001"
+case "$rc:$err" in
+    0:*"could not be cleared (snap.0000000000000001: EPERM)"*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
+    *) fail "cache size: a file that cannot be removed was not reported (rc=$rc, got: $err)" ;;
+esac
+case "$err" in
+    *"could not be read"*) fail "cache size: the clearing failure was counted as an unreadable folder (got: $err)" ;;
+    *) pass "cache size: the clearing failure is not counted as an unreadable folder" ;;
+esac
+assert_eq "cache size: clearing stops at the file it cannot remove, before every file after it" "$(cache_files)" "67"
+# fclones --cache run by hand holds a flock on db, not the run's lock on the
+# directory; a cache it has open is left whole.
+fill_cache
+hold_flock "$fc/db" "$d/db-lock"
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+release_flock "$d/db-lock"
+case "$rc:$err" in
+    0:*"could not be cleared (a run is using it)"*) pass "cache size: a cache fclones has open by hand is reported in use" ;;
+    *) fail "cache size: a cache fclones has open by hand was not reported (rc=$rc, got: $err)" ;;
+esac
+assert_eq "cache size: a cache fclones has open by hand is left whole" "$(cache_files)" "67"
+# fclones reads any snap. entry as a snapshot and follows a link at db, and
+# either one left behind without db would break the cache: a link in either
+# place, or a snap. name not in sled's own form, leaves the cache whole, and
+# the link's target untouched.
+for odd in link-snapshot link-db link-conf other-snapshot db-in-capitals conf-in-capitals; do
+    fill_cache
+    name=""
+    case "$odd" in
+        link-snapshot)
+            ln -s "$d/outside" "$fc/snap.00000000000000FF"
+            want="snap.00000000000000FF is not a plain file"
+            ;;
+        link-db | link-conf)
+            name=${odd#link-}
+            rm "$fc/$name"
+            ln -s "$d/outside" "$fc/$name"
+            want="$name is not a plain file"
+            ;;
+        other-snapshot)
+            printf 'old\n' >"$fc/snap.old"
+            want="snap.old is not one of fclones' own snapshot files"
+            ;;
+        db-in-capitals | conf-in-capitals)
+            # On a volume that ignores case, as the suite's usually is, DB or
+            # CONF is the file fclones opens; the clear does not fold case, so
+            # it stops.
+            name=${odd%-in-capitals}
+            case "$name" in
+                db) upper=DB ;;
+                *) upper=CONF ;;
+            esac
+            mv "$fc/$name" "$fc/$upper"
+            want="$name is not listed under that exact name"
+            if [ ! -e "$fc/$name" ]; then
+                mv "$fc/$upper" "$fc/$name"
+                pass "cache size: $odd needs a volume that ignores case (skipped)"
+                continue
+            fi
+            ;;
+    esac
+    rc=0
+    err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+    case "$odd" in
+        link-snapshot) [ -L "$fc/snap.00000000000000FF" ] && kept=yes || kept=no ;;
+        link-*) [ -L "$fc/$name" ] && kept=yes || kept=no ;;
+        other-snapshot) [ -f "$fc/snap.old" ] && kept=yes || kept=no ;;
+        *-in-capitals) [ "$(entries "$fc" | tr ' ' '\n' | grep -cx "$upper")" = 1 ] && kept=yes || kept=no ;;
+    esac
+    assert_eq "cache size: $odd itself is kept" "$kept" "yes"
+    rm -f "$fc/snap.00000000000000FF" "$fc/snap.old"
+    case "$odd" in
+        *-in-capitals) mv "$fc/$upper" "$fc/$name" ;;
+    esac
+    left=$(cache_files)
+    if [ -n "$name" ] && [ -L "$fc/$name" ]; then
+        rm "$fc/$name"
+        left=$((left + 1))
+    fi
+    case "$rc:$err" in
+        0:*"could not be cleared ($want)"*) pass "cache size: $odd leaves the cache, saying why" ;;
+        *) fail "cache size: $odd was not reported (rc=$rc, got: $err)" ;;
+    esac
+    assert_eq "cache size: $odd leaves fclones' files in place" "$left" "67"
+    assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
+done
+# With no note file, or one that cannot be written, what became of the cache
+# still reaches stderr, which the wrapper replays.
+for note in "" "$d/no-such-dir/note"; do
+    fill_cache
+    rc=0
+    err=$(HOME="$d/home" python3 -I "$HERE/../lib/cache_lock.py" --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr without a note file (${note:-empty})" ;;
+        *) fail "cache size: the note was lost without a note file (${note:-empty}; rc=$rc, got: $err)" ;;
+    esac
+done
 # Under the bound, and with only other files large, nothing is said.
-rm "$fc"/snap.*
+rm -f "$fc"/snap.*
 big="$d/other-big"
 mkdir -p "$big"
 head -c 67108864 /dev/zero | tr '\0' 'x' >"$big/seed"
@@ -2011,8 +2181,8 @@ esac
 
 # ---- the first scope is never at or inside fclones' hash cache ----
 # The first scope holds the apply's work directory, where an interrupted run can
-# leave displaced originals, and the cache is cleared by deleting its directory,
-# so a first scope there is refused, by the wrapper and at install time. Only the
+# leave displaced originals, and a cache is throwaway by nature, so a first
+# scope there is refused, by the wrapper and at install time. Only the
 # first scope places the work directory, so a later one there is fine.
 d="$WORK/scope-in-cache"
 fc="$d/home/Library/Caches/fclones"
@@ -2146,6 +2316,39 @@ for order in scope-first uninstall-first; do
         fail "scope in cache: an uninstall given its job's scopes was refused ($order; rc=$rc, got: $out)"
     fi
 done
+# An uninstall removes fclones' hash cache files from $HOME under the run's lock
+# and by name, leaving the directory and anything else in it, and nothing while
+# a run holds it. It says which, and that the log stays.
+uc="$d/uhome/Library/Caches/fclones"
+fill_uninstall_cache() {
+    mkdir -p "$uc/blobs"
+    printf 'conf\n' >"$uc/conf"
+    printf 'db\n' >"$uc/db"
+    printf 'snap\n' >"$uc/snap.0000000000000001"
+}
+uninstall() {
+    rc=0
+    out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
+}
+fill_uninstall_cache
+uninstall
+case "$rc:$out" in
+    0:*"Removed the fclones hash cache files at $uc."*"The log, $d/uhome/Library/Logs/apfs-dedupe.log, was left in place."*) pass "uninstall: removes the hash cache and says the log stays" ;;
+    *) fail "uninstall: did not say it removed the hash cache (rc=$rc, got: $out)" ;;
+esac
+fill_uninstall_cache
+printf 'mine\n' >"$uc/mine"
+uninstall
+if [ "$(entries "$uc")" = "blobs mine " ]; then pass "uninstall: only fclones' files go"; else fail "uninstall: left or removed the wrong entries ($(entries "$uc"))"; fi
+fill_uninstall_cache
+hold_flock "$uc" "$d/uc-lock"
+uninstall
+release_flock "$d/uc-lock"
+case "$rc:$out" in
+    0:*"The fclones hash cache at $uc was left in place (a run is using it); run the uninstall again once it has finished"*) pass "uninstall: a cache a run holds is left, saying so" ;;
+    *) fail "uninstall: a cache a run holds was not reported (rc=$rc, got: $out)" ;;
+esac
+assert_eq "uninstall: a cache a run holds keeps its files" "$(entries "$uc")" "blobs conf db mine snap.0000000000000001 "
 # The last action given wins, and only an uninstall skips the scopes: a print
 # after --uninstall still checks and renders them, and the default when none.
 rc=0

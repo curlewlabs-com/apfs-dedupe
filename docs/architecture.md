@@ -231,7 +231,9 @@ would make per-user runs useless, so the run proceeds and the summary states the
 
 A reader of the path can also see the pre-write version for a fraction of a second
 before an undo. `--exclude` is the only complete protection, because it keeps a run
-away from a tree entirely.
+away from cloning a tree entirely. It does not cover `fclones`' hash cache, which
+a run writes and clears past 4 GiB even inside a scope or an excluded tree;
+`--no-cache` does.
 
 ## Inspecting on threads
 
@@ -319,21 +321,42 @@ prunes the cache, so it grows with every file it has seen, and each file the
 apply clones leaves a dead entry behind. Under the lock described next, before
 `fclones` starts, `lib/cache_lock.py` adds up the allocated size of `fclones`'
 own cache files (`conf`, `db` and `snap.` plus 16 hex digits, the layout of the
-pinned 0.35.0, which a test checks) and, past 4 GiB, the run says where the
-cache is and how to clear it: with scheduled runs paused and nothing using it,
-check that nothing anywhere under it is an `.apfsdedupe-work` directory, which
-would hold originals left by an interrupted apply whose first scope was inside
-the cache, or anything else of the user's, then remove the whole directory. The
-tool deletes nothing there, since the same cache serves anyone who runs `fclones
---cache` by hand, and `install-daily.sh --uninstall` leaves it and says where it
-is: the user's `~/Library/Caches/fclones`, or root's,
+pinned 0.35.0, which a test checks) and, past 4 GiB, removes them and the run
+says so. The order is what keeps the cache usable: with 0.35.0 it still opens
+with the snapshots gone, then `db`, then `conf`, while a snapshot left without
+its `db` makes `fclones` exit 1, so the first file that cannot be removed stops
+the rest, and so does anything `fclones` would take for a snapshot or its
+database that clearing would not remove (a `snap.` name that is not a plain
+file in sled's own form, a `db` that is not a plain file), since leaving it
+behind without its `db` would break the cache. Each file is unlinked by the
+name the directory listing gave, inside the locked directory and only if it is
+a plain file, never following a link or recursing, and nothing else there is
+touched, so nothing the tool cannot name is ever removed: no directory, not the
+empty `blobs`, not an `.apfsdedupe-work` directory an interrupted apply left
+there. A run of `fclones --cache` by hand does not take this lock but holds a
+`flock` on `db` while the cache is open. Clearing takes that lock before it
+looks at anything, leaves the cache as it is when it is held or when a `db` it
+does not hold appears, and keeps it on the removed `db` for the rest of the
+run, so an `fclones` that opened the old file just before cannot lock it while
+the run lasts and write a snapshot for a database that is gone. One opened just
+before the removal and stopped between its open and its lock for longer than
+the run would still get the lock afterwards; that window is narrowed, not
+closed. It is accepted rather than closed with more machinery: it needs the
+user's own second process stalled between two adjacent system calls for a
+whole run, and its worst outcome is a cache the next run cannot open, which
+`fclones` reports and the user clears by hand, following the README's steps
+under `--no-cache`, which apply the same checks and order as the clear. No user file is involved, and the cache is rebuilt from nothing by
+design. The same cache serves that person, whose next run is cold too:
+lost hashing time, never a file. `install-daily.sh --uninstall` removes the
+same files under the same lock (`cache_lock.py --clear`) and leaves the emptied
+directory: the user's `~/Library/Caches/fclones`, or root's,
 `/var/root/Library/Caches/fclones`, for the daemon. The wrapper and the
 installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
 account and of root, wherever links lead. A cache reached some other way, or one
-this account cannot see (under a home it cannot enter), is not recognised, which
-is why the advice above still says to look before deleting.
+this account cannot see (under a home it cannot enter), is not recognised; a
+cache is throwaway by nature, which is why the first scope is kept out of it.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`
 through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache
@@ -349,9 +372,11 @@ it comes to apply is stopped by that directory's own lock, described under "The
 order that works" below; a dry-run never takes that lock. A run that cannot take
 the lock at all hashes without the cache. Locking the directory rather than a
 file beside it adds nothing to the tree for a scan to find. The lock follows the
-directory it opened, so deleting or replacing the cache while a run uses it
-would let the next run lock a new directory while the old database is still
-open; the cache is deleted by hand only when no run is using it.
+directory it opened, so deleting or replacing the cache directory while a run
+uses it would let the next run lock a new directory while the old database is
+still open. That is why clearing unlinks files inside the directory it holds
+and never removes or replaces the directory, and why the hand clearing above
+leaves it too.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which
@@ -470,7 +495,9 @@ README ("Why didn't free space change? Snapshots") for the operator-facing steps
 ## Defaults, and why
 
 - **Dry-run unless `--apply`.** This modifies files, often as root across all of
-  `/Users`. The default must show its work and change nothing.
+  `/Users`. The default must show its work and clone or replace nothing; the
+  hash cache, the tool's own working state, is still written and cleared (see
+  "fclones' hash cache").
 - **`fclones group --no-ignore --hidden`.** By default fclones honours `.gitignore`
   and skips dotfiles - which excludes exactly the build caches and `build/` trees
   where duplicates concentrate. Without these flags a sweep looks like it ran but
