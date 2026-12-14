@@ -185,7 +185,11 @@ Two outcomes need your attention, and the run reports both:
   swap. Neither version is deleted; one stays in the work directory
   (`<scope>/.apfsdedupe-work`) for you to compare. A file left there by a crash is
   kept and reported the same way. Check that directory only once no run is using
-  it: a run in progress keeps its displaced originals there.
+  it: a run in progress keeps its displaced originals there. A run also holds
+  the directory while it applies, so a second `--apply` over the same scope whose
+  engine finds it held, when it comes to apply, stops with a note and changes
+  nothing; leave the directory in place while runs are going, since a replaced
+  one is not the one they hold.
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run names each process and why, and restores anything it could not
   verify, so nothing is lost and it reclaims less. Please report it.
@@ -287,8 +291,9 @@ and one line each would bury the log. Reclaim figures lead with estimated alloca
 bytes and show logical duplicate bytes in parentheses, because sparse or compressed
 files can occupy fewer blocks than their logical size. So a plain redirect saves
 just the report while progress still shows on screen. A run that stops because
-another run holds the hash cache prints only its note on stderr, with nothing on
-stdout, and exits 0 (see `--no-cache`):
+another run holds the hash cache, or an `--apply` whose engine finds another run
+applying with the same work directory, prints only its note on stderr, with no
+summary or snapshot advice, and exits 0 (see `--no-cache`):
 
 ```sh
 ./apfs-dedupe.sh > plan.txt                      # dry-run plan + summary saved; progress on screen

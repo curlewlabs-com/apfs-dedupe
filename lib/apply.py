@@ -1032,7 +1032,24 @@ def merge_shared(
     return merged
 
 
+# EX_TEMPFAIL, from <sysexits.h>: the exit status --report-busy asks for.
+BUSY_STATUS = 75
+
+
 def main() -> int:
+    """The engine's entry point. The work directory's descriptor, and with it the
+    lock that keeps another apply out of the scope, is released however the run
+    ends, so a caller running the engine again in the same process can lock it
+    again."""
+    held: list[int] = []
+    try:
+        return _main(held)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def _main(held: list[int]) -> int:
     p = argparse.ArgumentParser(
         description="Apply APFS-clone deduplication from an fclones JSON report read on stdin."
     )
@@ -1048,6 +1065,10 @@ def main() -> int:
         help="private directory for clones and displaced files, on the same "
         "volume as the files being deduped (required with --apply)",
     )
+    # apfs-dedupe.sh only: a run stopped because another run is applying with the
+    # same work directory exits BUSY_STATUS rather than 0, so the wrapper knows
+    # nothing was applied. Not part of the engine's own interface.
+    p.add_argument("--report-busy", action="store_true", help=argparse.SUPPRESS)
     p.add_argument(
         "--verbose",
         action="store_true",
@@ -1084,6 +1105,22 @@ def main() -> int:
             return 1
         try:
             swaps_work_fd = apfs_syscalls.open_work_dir(args.work_dir)
+            held.append(swaps_work_fd)
+            # Two applies over one scope would share this directory, where each
+            # keeps the originals it has displaced. The lock is held on this
+            # descriptor until the process ends; a run that finds it held stops
+            # before it looks inside or swaps anything. It keeps out engines that
+            # take it, on the directory as it is: an older engine does not, and
+            # a directory replaced during a run is a different one to lock.
+            try:
+                fcntl.flock(swaps_work_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(
+                    "note: another apfs-dedupe run is applying in this scope (it holds "
+                    f"{args.work_dir}); this run did nothing.",
+                    file=sys.stderr,
+                )
+                return BUSY_STATUS if args.report_busy else 0
             if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
                     "error: cannot detect open files on this macOS version, so a swap "
