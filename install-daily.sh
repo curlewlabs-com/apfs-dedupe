@@ -363,8 +363,9 @@ if [ "$ACTION" = "uninstall" ]; then
         /*)
             if [ -d "$cache_home/Library/Caches/fclones" ]; then
                 echo "The fclones hash cache at $cache_home/Library/Caches/fclones was left in place."
-                echo "To reclaim its space: check that no apfs-dedupe job is still scheduled"
-                echo "(launchctl print $DOMAIN/$LABEL finds nothing), let any running"
+                echo "To reclaim its space, first run: launchctl print $DOMAIN/$LABEL"
+                echo "It must report that the service could not be found; if it shows the job,"
+                echo "or you cannot tell, leave the cache alone. Then let any running"
                 echo "apfs-dedupe (or fclones --cache of your own) finish, check that nothing"
                 echo "anywhere under it is an .apfsdedupe-work directory (that would hold"
                 echo "originals left by an interrupted --apply) or anything else of yours, then"

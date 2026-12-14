@@ -847,7 +847,8 @@ for entry in "$names_dir"/* "$names_dir"/.[!.]* "$names_dir"/..?*; do
             suffix=${name#snap.}
             suffix=${suffix%.generating}
             case "$suffix" in
-                *[!0-9A-F]*) hex=no ;;
+                # Spelled out: a range's meaning follows the locale's collation.
+                *[!0123456789ABCDEF]*) hex=no ;;
                 *) hex=yes ;;
             esac
             if [ "${#suffix}" -eq 16 ] && [ "$hex" = yes ] && [ -f "$entry" ] && [ ! -L "$entry" ]; then
