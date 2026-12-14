@@ -1545,6 +1545,110 @@ case "$(cat "$d/out")" in
     *) fail "work dir: leftovers not reported" ;;
 esac
 
+# Two applies over one scope would share its work directory, where each keeps
+# the originals it has displaced; the second could take the first one's for
+# leftovers. The engine holds the directory for the whole apply. Here the first
+# apply has swapped its duplicate and holds the displaced original, waiting to
+# settle, when a second apply over a separate pair starts: the second stops,
+# says why, reports no leftovers and touches nothing. Once the first has ended,
+# the second goes ahead.
+d="$WORK/work-dir-held"
+mkdir -p "$d"
+for n in 1 2; do
+    head -c 1048576 /dev/urandom >"$d/canon$n"
+    cp "$d/canon$n" "$d/dup$n"
+done
+ino2_before=$(ino "$d/dup2")
+rc=0
+PYTHONPATH="$HERE/../lib" python3 - "$d" "$ENGINE" <<'PY' || rc=$?
+import io, json, os, subprocess, sys
+import apply, writer_scan
+base, engine = sys.argv[1], sys.argv[2]
+work = os.path.join(base, "work")
+
+def group(n):
+    size = os.path.getsize(os.path.join(base, f"canon{n}"))
+    return json.dumps({"header": {"stats": {}}, "groups": [{"file_len": size, "file_hash": "t",
+        "files": [os.path.join(base, f"canon{n}"), os.path.join(base, f"dup{n}")]}]})
+
+seen = {}
+real_scan = writer_scan.scan_writers
+dup1_ino = os.stat(os.path.join(base, "dup1")).st_ino
+
+def second_apply_then_scan(maps):
+    # The settlement scan (maps=False), not the startup self-check, and only once
+    # the first duplicate's original is waiting in the work directory.
+    held = {os.stat(os.path.join(work, n)).st_ino for n in os.listdir(work)}
+    if not seen and not maps and dup1_ino in held:
+        seen["displaced"] = True
+        r = subprocess.run([sys.executable, engine, "--apply", "--work-dir", work],
+                           input=group(2), capture_output=True, text=True, timeout=60)
+        seen["rc"], seen["err"] = r.returncode, r.stderr
+    return real_scan(maps)
+
+writer_scan.scan_writers = second_apply_then_scan
+sys.argv = ["apply.py", "--apply", "--work-dir", work]
+sys.stdin = io.StringIO(group(1))
+sys.stdout = open(os.devnull, "w")
+first = apply.main()
+ok = (first == 0 and seen.get("displaced") and seen.get("rc") == 0
+      and "another apfs-dedupe run is applying in this scope" in seen.get("err", "")
+      and "left by an interrupted run" not in seen.get("err", ""))
+sys.stderr.write(f"seen={seen} first={first}\n")
+sys.exit(0 if ok else 4)
+PY
+if [ "$rc" -eq 0 ]; then
+    pass "work dir: an apply that starts while another holds originals stops, reporting no leftovers"
+else
+    fail "work dir: an apply did not stop for another one holding originals (rc=$rc)"
+fi
+assert_eq "work dir: the stopped apply swapped nothing" "$(ino "$d/dup2")" "$ino2_before"
+rc=0
+report "$d/canon2" "$d/dup2" | python3 "$ENGINE" --apply --work-dir "$d/work" >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(ino "$d/dup2")" != "$ino2_before" ]; then
+    pass "work dir: once the other run has ended, the apply goes ahead"
+else
+    fail "work dir: the apply did not go ahead once the other run had ended (rc=$rc)"
+fi
+# Through the wrapper, a stopped apply ends there: no snapshot advice about
+# space it did not reclaim, and exit status 0.
+d="$WORK/work-dir-held-wrapper"
+mkdir -p "$d/bin" "$d/scope/.apfsdedupe-work" "$d/tm"
+chmod 700 "$d/scope/.apfsdedupe-work"
+cat >"$d/bin/fclones" <<'EOF'
+#!/bin/sh
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+cat >"$d/bin/tmutil" <<'EOF'
+#!/bin/sh
+echo com.apple.TimeMachine.2026-12-14-000000.local
+EOF
+chmod +x "$d/bin/fclones" "$d/bin/tmutil"
+# shellcheck disable=SC2016  # expanded by the inner Python
+python3 -I -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(300)' "$d/scope/.apfsdedupe-work" "$d/holding" &
+holder=$!
+i=0
+while [ ! -f "$d/holding" ] && [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+rc=0
+err="the lock holder never started"
+if [ -f "$d/holding" ]; then
+    err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+fi
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+case "$rc:$err" in
+    *"snapshots may still hold"*) fail "work dir: a stopped apply still gave the snapshot advice (rc=$rc)" ;;
+    0:*"another apfs-dedupe run is applying in this scope"*) pass "work dir: a stopped apply ends the wrapper with status 0 and no snapshot advice" ;;
+    *) fail "work dir: the wrapper did not end cleanly on a stopped apply (rc=$rc, got: $err)" ;;
+esac
+
 # Mode bits are not the whole of privacy: an ACL entry, set on the directory or
 # inherited when it was made, can let another user add, rename or remove entries
 # in a 0700 directory that a root run moves other users' files through. Such a
