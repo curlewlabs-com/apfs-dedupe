@@ -357,19 +357,14 @@ if [ -z "$ALLOW_ROOT" ]; then
     done
 fi
 USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
-# The first scope holds the apply's work directory, where an interrupted run can
-# leave displaced originals, and fclones' hash cache is a directory people clear
-# by deleting it, so the first scope is never at or inside one. Matched on the
-# real path at any account's Library/Caches/fclones, ignoring case, since a
-# case-insensitive volume keeps the case that was typed. install-daily.sh refuses
-# the same scope at install time.
-in_fclones_cache() {
-    _lower=$(printf '%s/' "$1" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
-    case "$_lower" in
-        */library/caches/fclones/*) return 0 ;;
-    esac
-    return 1
-}
+HERE=$(
+    unset CDPATH
+    cd -- "$(dirname -- "$0")" && pwd
+)
+# The first scope is never fclones' hash cache or inside it; install-daily.sh
+# refuses the same at install time.
+# shellcheck source=lib/cache_scope.sh
+. "$HERE/lib/cache_scope.sh"
 FIRST_SCOPE=""
 FIRST_SCOPE_DEV=""
 HAS_USERS_SCOPE=""
@@ -446,10 +441,6 @@ command -v fclones >/dev/null 2>&1 || {
     exit 1
 }
 
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
 CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"

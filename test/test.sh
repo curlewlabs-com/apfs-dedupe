@@ -2050,6 +2050,35 @@ fi
 rc=0
 "$SCRIPT" --scope "$d/other" --scope "$fc/sub" >/dev/null 2>&1 || rc=$?
 assert_eq "scope in cache: a later scope inside the cache is accepted" "$rc" "0"
+# A Caches directory that is a link elsewhere: the cache's real path is under
+# the link's target, where no path test can see it, so it is resolved.
+mkdir -p "$d/link-home/Library" "$d/store/fclones/sub"
+ln -s "$d/store" "$d/link-home/Library/Caches"
+rc=0
+err=$(HOME="$d/link-home" "$SCRIPT" --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: the wrapper refuses the real path of a linked cache" ;;
+    *) fail "scope in cache: the wrapper accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
+esac
+rc=0
+err=$(HOME="$d/link-home" "$HERE/../install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: the installer refuses the real path of a linked cache" ;;
+    *) fail "scope in cache: the installer accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
+esac
+# A path that is not valid in the caller's locale (UTF-8 bytes under EUC-JP)
+# must neither slip past the check nor fail a scope outside the cache.
+emoji=$(printf '\360\237\230\200')
+mkdir -p "$d/$emoji/Library/Caches/fclones" "$d/$emoji/plain"
+rc=0
+err=$(LC_ALL=ja_JP.eucJP "$SCRIPT" --scope "$d/$emoji/Library/Caches/fclones" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"refusing"*) pass "scope in cache: the check holds for a path the locale cannot decode" ;;
+    *) fail "scope in cache: a path the locale cannot decode slipped past (rc=$rc, got: $err)" ;;
+esac
+rc=0
+LC_ALL=ja_JP.eucJP "$HERE/../install-daily.sh" --print --scope "$d/$emoji/plain" >/dev/null 2>&1 || rc=$?
+assert_eq "scope in cache: the installer accepts a scope the locale cannot decode outside the cache" "$rc" "0"
 mkdir -p "$d/home/Library/Caches/fclones-old"
 rc=0
 "$SCRIPT" --scope "$d/home/Library/Caches/fclones-old" >/dev/null 2>&1 || rc=$?
