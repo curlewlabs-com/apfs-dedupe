@@ -388,7 +388,7 @@ def test_stale_inspections(root: Path) -> None:
         s.apply()
         work = os.listdir(s.work_dir)
         acl = subprocess.run(
-            ["ls", "-le", str(s.dup)], capture_output=True, text=True
+            ["ls", "-le", str(s.dup)], check=False, capture_output=True, text=True
         ).stdout
     finally:
         apfs_syscalls.clonefileat = clonefileat
