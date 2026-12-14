@@ -130,7 +130,9 @@ files can't be modified in any case (they would simply error and be skipped).
 - **Does not re-read clones on a re-run.** Before hashing, the scope is listed and
   files that already share one APFS data stream with an identical file (the clone
   id, read from metadata alone) are not given to `fclones`; one file of each set
-  is, and the rest rejoin its group for the apply's usual checks. `fclones` also
+  is, and the rest rejoin its group for the apply's usual checks. Scopes that
+  overlap (one inside another, under any spelling) are hashed in full instead,
+  since the listing cannot cover them as given. `fclones` also
   keeps a hash cache, so an unchanged file is not read twice. See
   [docs/architecture.md](docs/architecture.md#re-runs-hashing-only-what-changed).
 - **Won't re-download cloud files.** iCloud Drive, third-party File Provider, and
@@ -254,7 +256,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   reclaim the space.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
-  (see "Does not re-read clones on a re-run" above).
+  (see "Does not re-read clones on a re-run" above); overlapping scopes are always
+  hashed in full.
 - `--require-ac` - skip the run (exit 0, changing nothing) if not on AC power. For
   unattended/scheduled use: a laptop on battery - e.g. during a power outage -
   defers this best-effort sweep to the next run on AC rather than draining the

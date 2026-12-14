@@ -54,6 +54,7 @@ import argparse
 import ctypes
 import ctypes.util
 import errno
+import fcntl
 import fnmatch
 import json
 import os
@@ -97,6 +98,9 @@ UF_COMPRESSED = 0x00000020
 SF_DATALESS = 0x40000000
 
 BULK_BUFFER = 256 * 1024
+# <sys/fcntl.h>, <sys/param.h>
+F_GETPATH_NOFIRMLINK = 102
+MAXPATHLEN = 1024
 
 _COMMON = (
     ATTR_CMN_RETURNED_ATTRS
@@ -633,6 +637,24 @@ class Walk:
 _UNREAD_GLOB = re.compile(r"[?*+@!]\(|\{[^}]*[{\[\\]")
 
 
+def _volume_key(path: str) -> str:
+    """A directory's path with no firmlink in it, casefolded and ending in /.
+
+    One directory can have several spellings: a firmlink (/Users and
+    /System/Volumes/Data/Users) or a different case on a case-insensitive volume.
+    The kernel's path without firmlinks is the same for all of them, and casefolding
+    it makes the case of a name irrelevant; on a case-sensitive volume that can
+    only make two directories look alike, which costs the prefilter, never a file.
+    The trailing / makes one key a prefix of another exactly when its directory
+    holds the other's."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        buf = fcntl.fcntl(fd, F_GETPATH_NOFIRMLINK, bytes(MAXPATHLEN))
+    finally:
+        os.close(fd)
+    return os.fsdecode(buf.split(b"\0", 1)[0]).casefold().rstrip("/") + "/"
+
+
 def check(
     scopes: str | Sequence[str], min_text: str, excludes: Sequence[str]
 ) -> str | None:
@@ -658,6 +680,27 @@ def check(
             return f"cannot list {scope}: {e.strerror}"
     if len(devs) > 1:
         return "scopes are on different volumes"
+    # Scopes that are one directory, or one inside another, under any spelling,
+    # are the plain scan's: it gives fclones each as its own root. The walk cannot
+    # take them. An inner scope reached only through the outer walk is never
+    # reached when a directory between them can be entered but not listed. Walked
+    # as given, two spellings record each file under both twice, so a file forms a
+    # clone set with itself. Collapsed to one spelling, an --exclude that tells the
+    # spellings apart would select other files than fclones does from the scopes
+    # as given. The same text given twice is one scope.
+    distinct = list(dict.fromkeys(s.rstrip("/") or "/" for s in scope_list))
+    if len(distinct) < 2:
+        return None
+    seen: list[tuple[str, str]] = []
+    for scope in distinct:
+        try:
+            key = _volume_key(scope)
+        except OSError as e:
+            return f"cannot resolve {scope}: {e.strerror}"
+        for other, other_key in seen:
+            if key.startswith(other_key) or other_key.startswith(key):
+                return f"scopes {other} and {scope} overlap"
+        seen.append((scope, key))
     return None
 
 

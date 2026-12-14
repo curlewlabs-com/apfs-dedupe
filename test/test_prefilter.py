@@ -578,6 +578,46 @@ def test_multi_scope(root: Path) -> None:
         prefilter.check([str(d / "a"), "/dev"], "1", []) is not None,
     )
 
+    # Scopes that are one directory, or one inside another, under any spelling,
+    # go to the plain scan, which gives fclones each as its own root. Walked by
+    # the prefilter, an inner scope behind an unlistable directory was never
+    # scanned, and a directory under two spellings recorded each file twice, so a
+    # file formed a clone set with itself. A case variant exists only where the
+    # volume is case-insensitive, which is where that risk is; a firmlink path to
+    # the scratch directory exists on every supported Mac.
+    (d / "ab").mkdir()
+    overlapping: list[tuple[str, list[Path]]] = [
+        ("a scope inside another", [d / "a", d / "a" / "sub"]),
+        ("a scope holding an earlier one", [d / "a" / "sub", d / "a"]),
+    ]
+    upper = d / "A"
+    if upper.exists():
+        overlapping += [
+            ("a case variant of a scope", [d / "a", upper]),
+            ("a case variant inside a scope", [d / "a", upper / "sub"]),
+        ]
+    data_alias = Path("/System/Volumes/Data" + str(d))
+    if data_alias.exists():
+        overlapping.append(
+            ("a firmlink path inside a scope", [d / "a", data_alias / "a" / "sub"])
+        )
+    for name, scopes in overlapping:
+        reason = prefilter.check([str(p) for p in scopes], "1", [])
+        check(
+            f"multi-scope: check refuses {name}",
+            reason is not None and "overlap" in reason,
+            str(reason),
+        )
+    a = str(d / "a")
+    for name, texts in (
+        ("one scope", [a]),
+        ("the same text twice", [a, a]),
+        ("a trailing slash", [a, a + "/"]),
+        ("a sibling whose name extends another's", [a, str(d / "ab")]),
+    ):
+        reason = prefilter.check(texts, "1", [])
+        check(f"multi-scope: check accepts {name}", reason is None, str(reason))
+
 
 def main() -> int:
     root = Path(tempfile.mkdtemp(dir="/private/tmp", prefix="apfsdedupe-prefilter."))

@@ -349,8 +349,23 @@ which `fclones` walks itself as before: a directory it cannot open (so the
 permission note is unchanged), one holding a name a line of `--stdin` cannot carry
 (a newline or carriage return, or a name that is not UTF-8), and a dataless one.
 If it cannot run at all (status 3: an unreadable `--min` or scope, an `--exclude`
-in syntax it does not read, or a scope whose own path a line of `--stdin` cannot
-carry) or fails, the scan is the plain `fclones` walk.
+in syntax it does not read, a scope whose own path a line of `--stdin` cannot
+carry, or scopes that overlap) or fails, the scan is the plain `fclones` walk.
+
+Scopes overlap when they are one directory, or one inside another, under any
+spelling: the same text nested, a different case on a case-insensitive volume, or
+a firmlink such as `/System/Volumes/Data/Users` for `/Users`. The prefilter compares
+the kernel's path for each with firmlinks removed, ignoring case, and leaves
+overlapping scopes to the plain walk, which gives `fclones` each as its own root.
+Ignoring case means two directories on a case-sensitive volume whose names differ
+only in case also go to the plain walk; that costs the prefilter's saving, never
+a file.
+The walk cannot take them: an inner scope reached only through the outer walk is
+never reached when a directory between them can be entered but not listed;
+walking both spellings records each file twice, so a file forms a clone set with
+itself; and collapsing them to one spelling would let an `--exclude` that tells
+the spellings apart select other files than `fclones` does from the scopes as
+given.
 
 The listing runs on the apply's thread count (one per efficiency core), since it
 waits on the disk. What it saves is the reading of every withheld file.
