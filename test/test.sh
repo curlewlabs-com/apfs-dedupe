@@ -1035,6 +1035,52 @@ case "$note2" in
     *) pass "snapshots: no note when there are no local snapshots" ;;
 esac
 
+# ---- a run that overlaps another hashes without the shared cache ----
+# fclones locks its hash database on open, so the second of two runs sharing it
+# failed outright. The wrapper takes a lock beside the cache for the whole run;
+# a run that finds it held goes uncached instead. A stub fclones records its
+# arguments, and a background lockf holds the lock the way another run would.
+d="$WORK/cachelock"
+mkdir -p "$d/bin" "$d/scope" "$d/home"
+cat >"$d/bin/fclones" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >"$d/argv"
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+chmod +x "$d/bin/fclones"
+rc=0
+HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 || rc=$?
+assert_eq "cache lock: a lone run succeeds" "$rc" 0
+if grep -qx -- '--cache' "$d/argv"; then pass "cache lock: a lone run uses the cache"; else fail "cache lock: a lone run did not use the cache"; fi
+if [ -f "$d/home/Library/Caches/apfs-dedupe.lock" ]; then
+    pass "cache lock: the lock sits beside the cache"
+else
+    fail "cache lock: no lock file beside the cache"
+fi
+# shellcheck disable=SC2016  # expanded by the inner shell
+/usr/bin/lockf -k "$d/home/Library/Caches/apfs-dedupe.lock" sh -c 'touch "$1"; sleep 60' sh "$d/held" &
+holder=$!
+# Bounded wait for the holder to have the lock; it normally takes milliseconds.
+i=0
+while [ ! -f "$d/held" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+assert_eq "cache lock: a run overlapping another succeeds" "$rc" 0
+case "$err" in
+    *"another apfs-dedupe run is using the hash cache"*) pass "cache lock: the overlapping run says it hashes without the cache" ;;
+    *) fail "cache lock: the overlapping run did not say so (got: $err)" ;;
+esac
+if grep -qx -- '--cache' "$d/argv"; then
+    fail "cache lock: the overlapping run still used the cache"
+else
+    pass "cache lock: the overlapping run hashes without the cache"
+fi
+
 # ---- the per-user agent caps its own log so a daily scheduled run cannot grow it
 # without bound. When APFS_DEDUPE_LOGFILE names a file over the size cap, the run
 # gzips a copy aside and truncates the original in place (copytruncate -- the agent

@@ -253,7 +253,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   hashes it computes in `~/Library/Caches/fclones` (`/var/root/Library/Caches/fclones`
   when run as root), keyed by inode, size and mtime, so an unchanged file is not
   read again on the next run. `fclones` never prunes it; delete the directory to
-  reclaim the space.
+  reclaim the space. A run that starts while another is using the cache hashes
+  without it and says so.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always

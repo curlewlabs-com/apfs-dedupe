@@ -529,6 +529,43 @@ set -- "$@" \
     --exclude '**/.Trash/**' \
     --exclude '**/.Trashes/**'
 
+# fclones locks its hash database when it opens it, so of two runs sharing the
+# cache (a manual run during the daily job, say) the second fails outright. A run
+# takes this lock, beside the cache rather than in it, before fclones starts and
+# holds it on fd 9 to the end; fclones inherits the fd. A run that finds the lock
+# held, or cannot take it, hashes without the cache: the same result, only slower,
+# and a scheduled run does not queue behind a manual one.
+if [ -n "$CACHE" ]; then
+    lock_home=${HOME:-}
+    if [ -z "$lock_home" ]; then
+        # fclones falls back to the user database for an unset HOME; so does this.
+        user=$(id -un)
+        case "$user" in
+            '' | *[!A-Za-z0-9._-]*) ;;
+            *) eval "lock_home=~$user" ;;
+        esac
+    fi
+    cache_lock="$lock_home/Library/Caches/apfs-dedupe.lock"
+    case "$lock_home" in
+        /*) ;;
+        *) cache_lock="" ;;
+    esac
+    # A failed redirection on exec would end the script, so the file is made first.
+    if [ -n "$cache_lock" ] && mkdir -p "$lock_home/Library/Caches" 2>/dev/null \
+        && (: >>"$cache_lock") 2>/dev/null; then
+        exec 9>>"$cache_lock"
+        lock_rc=0
+        /usr/bin/lockf -s -t 0 9 || lock_rc=$?
+        if [ "$lock_rc" -ne 0 ]; then
+            echo "note: another apfs-dedupe run is using the hash cache (lockf status $lock_rc); this scan hashes without it." >&2
+            CACHE=""
+        fi
+    else
+        echo "note: cannot create the hash cache lock ($cache_lock); this scan hashes without the cache." >&2
+        CACHE=""
+    fi
+fi
+
 echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # --no-ignore --hidden: build caches and dotfiles are exactly where the dupes
 #   live, and fclones honours .gitignore + skips hidden by default.
