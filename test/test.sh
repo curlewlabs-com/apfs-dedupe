@@ -813,6 +813,32 @@ if cmp -s "$d/canon" "$d/dup" \
 else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
+# The size check counts fclones' own cache files by name (lib/cache_lock.py), so
+# pin those names against the real fclones: a later version that keeps its cache
+# under other names would otherwise go unmeasured without a word.
+names_home="$WORK/fclones-names-home"
+HOME="$names_home" fclones group --cache --min 1 --format json "$d" >/dev/null 2>&1 || true
+names_dir="$names_home/Library/Caches/fclones"
+unexpected=""
+have=""
+for entry in "$names_dir"/*; do
+    name=${entry##*/}
+    have="$have $name"
+    case "$name" in
+        conf | db | blobs) ;;
+        snap.*)
+            case "${name#snap.}" in
+                '' | *[!0-9a-f]*) unexpected="$unexpected $name" ;;
+            esac
+            ;;
+        *) unexpected="$unexpected $name" ;;
+    esac
+done
+if [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] && [ -z "$unexpected" ]; then
+    pass "wrapper: real fclones keeps its cache in conf, db and snap.<hex>"
+else
+    fail "wrapper: real fclones' cache files changed (unexpected:$unexpected; have:$have)"
+fi
 
 # ---- files-scanned is read best-effort from fclones' scan log, so it degrades
 # safely. When the line the wrapper reads the count from is absent (a future
@@ -1225,6 +1251,55 @@ fi
 case "$err" in
     *"could not be read"*) fail "cache lock: the lock failure was counted as an unreadable folder (got: $err)" ;;
     *) pass "cache lock: the lock failure is not counted as an unreadable folder" ;;
+esac
+
+# ---- a hash cache past its size says so, and is never deleted ----
+# fclones never prunes its cache. Past 4 GiB a run names the cache and says how to
+# clear it; the tool itself deletes nothing there, since the cache is shared with
+# anyone who runs fclones --cache by hand. Only fclones' own cache files count:
+# clones of one file under its snapshot name make the cache read past the bound
+# while holding one file's blocks, and a large file of another name beside them
+# is not counted.
+d="$WORK/cache-size"
+mkdir -p "$d/bin" "$d/scope"
+cat >"$d/bin/fclones" <<'EOF'
+#!/bin/sh
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+chmod +x "$d/bin/fclones"
+fc="$d/home/Library/Caches/fclones"
+mkdir -p "$fc"
+printf 'conf\n' >"$fc/conf"
+printf 'db\n' >"$fc/db"
+head -c 67108864 /dev/zero | tr '\0' 'x' >"$fc/snap.0000000000000001"
+i=2
+while [ "$i" -le 65 ]; do
+    cp -c "$fc/snap.0000000000000001" "$fc/snap.$(printf '%016x' "$i")"
+    i=$((i + 1))
+done
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*"the hash cache ($fc) holds"*"past 4 GiB"*"remove that directory"*) pass "cache size: a cache past 4 GiB is named, with how to clear it" ;;
+    *) fail "cache size: a cache past 4 GiB was not reported (rc=$rc, got: $err)" ;;
+esac
+assert_eq "cache size: nothing in the cache is deleted" "$(find "$fc" -type f | wc -l | tr -d ' ')" "67"
+# Under the bound, and with only other files large, nothing is said.
+rm "$fc"/snap.*
+big="$d/other-big"
+mkdir -p "$big"
+head -c 67108864 /dev/zero | tr '\0' 'x' >"$big/seed"
+i=0
+while [ "$i" -lt 65 ]; do
+    cp -c "$big/seed" "$fc/unrelated$i"
+    i=$((i + 1))
+done
+rc=0
+err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*"past 4 GiB"*) fail "cache size: files fclones does not keep were counted (got: $err)" ;;
+    0:*) pass "cache size: only fclones' own cache files are counted" ;;
+    *) fail "cache size: the run under the bound failed (rc=$rc, got: $err)" ;;
 esac
 
 # ---- the per-user agent caps its own log so a daily scheduled run cannot grow it

@@ -265,14 +265,19 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   reason (see [Output](#output)); `--verbose` restores the per-file `cloned` line on
   stdout, adds a per-file skip line on stderr, and surfaces the raw `fclones`
   diagnostics for the folders it couldn't read. A dry-run always prints its full plan.
-- `--no-cache` - do not use `fclones`' hash cache. By default `fclones` keeps the
-  hashes it computes in `~/Library/Caches/fclones` (`/var/root/Library/Caches/fclones`
-  when run as root), keyed by inode, size and mtime, so an unchanged file is not
-  read again on the next run. `fclones` never prunes it; delete the directory to
-  reclaim the space, while no run is using it. When a run reaches its hashing
-  step (after the listing) and another run holds the cache, it stops there and
-  changes nothing: one note on stderr saying another run is in progress, no plan
-  or summary, exit status 0.
+- `--no-cache` - do not use `fclones`' hash cache. By default `fclones` keeps
+  the hashes it computes in `~/Library/Caches/fclones`
+  (`/var/root/Library/Caches/fclones` when run as root), keyed by inode, size
+  and mtime, so an unchanged file is not read again on the next run. `fclones`
+  never prunes it, so it grows with every file it has seen; one cold run over
+  4.35M entries left about 1.1 GB. A run says so once the cache passes **4
+  GiB**, naming it. To clear it, remove the whole directory while no run is
+  using it (nor `fclones --cache` of your own); the next run hashes from
+  scratch. apfs-dedupe never deletes it, and `install-daily.sh --uninstall`
+  leaves it and says where it is. When a run reaches its hashing step (after the
+  listing) and another run holds the cache, it stops there and changes nothing:
+  one note on stderr saying another run is in progress, no plan or summary, exit
+  status 0.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always

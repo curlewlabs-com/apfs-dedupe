@@ -349,6 +349,24 @@ if [ "$ACTION" = "uninstall" ]; then
     else
         echo "Removed the daily apfs-dedupe agent ($LABEL)."
     fi
+    # fclones' hash cache is left in place: it is shared with anyone who runs
+    # fclones --cache by hand. Say where it is, the running account's home taken
+    # from the user database (root's for the daemon, whose cache is root's).
+    user=$(id -un)
+    cache_home=""
+    case "$user" in
+        '' | *[!A-Za-z0-9._-]*) ;;
+        *) eval "cache_home=~$user" ;;
+    esac
+    case "$cache_home" in
+        /*)
+            if [ -d "$cache_home/Library/Caches/fclones" ]; then
+                echo "The fclones hash cache at $cache_home/Library/Caches/fclones was left in place."
+                echo "To reclaim its space, remove that directory while no apfs-dedupe run"
+                echo "(or fclones --cache of your own) is using it."
+            fi
+            ;;
+    esac
     exit 0
 fi
 
