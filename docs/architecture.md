@@ -319,21 +319,29 @@ prunes the cache, so it grows with every file it has seen, and each file the
 apply clones leaves a dead entry behind. Under the lock described next, before
 `fclones` starts, `lib/cache_lock.py` adds up the allocated size of `fclones`'
 own cache files (`conf`, `db` and `snap.` plus 16 hex digits, the layout of the
-pinned 0.35.0, which a test checks) and, past 4 GiB, the run says where the
-cache is and how to clear it: with scheduled runs paused and nothing using it,
-check that nothing anywhere under it is an `.apfsdedupe-work` directory, which
-would hold originals left by an interrupted apply whose first scope was inside
-the cache, or anything else of the user's, then remove the whole directory. The
-tool deletes nothing there, since the same cache serves anyone who runs `fclones
---cache` by hand, and `install-daily.sh --uninstall` leaves it and says where it
-is: the user's `~/Library/Caches/fclones`, or root's,
+pinned 0.35.0, which a test checks) and, past 4 GiB, removes them and the run
+says so. The order is what keeps the cache usable: with 0.35.0 it still opens
+with the snapshots gone, then `db`, then `conf`, while a snapshot left without
+its `db` makes `fclones` exit 1, so the first file that cannot be removed stops
+the rest. Each is unlinked by name inside the locked directory and only if it
+is a plain file, never following a link or recursing, and nothing else there is
+touched, so nothing the tool cannot name is ever removed: not the empty `blobs`
+directory, not an `.apfsdedupe-work` directory an interrupted apply left there.
+A run of `fclones --cache` by hand does not take this lock but holds a `flock`
+on `db` while the cache is open, and clearing takes that too, leaving the cache
+as it is when it is held. The same cache serves that person, whose next run is
+cold too: lost hashing time, never a file. `install-daily.sh --uninstall`
+removes the same files under the same lock (`cache_lock.py --clear`), then a
+plain `rmdir` of `blobs` and of the directory, which leaves either if anything
+else is in it: the user's `~/Library/Caches/fclones`, or root's,
 `/var/root/Library/Caches/fclones`, for the daemon. The wrapper and the
 installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
 account and of root, wherever links lead. A cache reached some other way, or one
-this account cannot see (under a home it cannot enter), is not recognised, which
-is why the advice above still says to look before deleting.
+this account cannot see (under a home it cannot enter), is not recognised; a
+cache is cleared by hand by deleting it, which is why the first scope is kept
+out of it.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`
 through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache
@@ -351,7 +359,9 @@ the lock at all hashes without the cache. Locking the directory rather than a
 file beside it adds nothing to the tree for a scan to find. The lock follows the
 directory it opened, so deleting or replacing the cache while a run uses it
 would let the next run lock a new directory while the old database is still
-open; the cache is deleted by hand only when no run is using it.
+open; the cache is deleted by hand only when no run is using it. Clearing
+unlinks files inside the directory it holds and never replaces the directory,
+and an uninstall removes the directory only once it is empty.
 
 **The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which

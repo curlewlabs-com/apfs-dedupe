@@ -25,11 +25,16 @@ is using it.
 
 fclones never prunes its cache. With --note, once the lock is held and before
 fclones starts, this adds up the allocated size of fclones' own cache files and,
-past NOTE_KIB, leaves a note in the --note file saying where
-the cache is and how to clear it. It deletes nothing: the cache is shared with
-anyone who runs fclones --cache by hand, and clearing it is theirs to decide.
+past LIMIT_KIB, removes them (clear_cache) and leaves a note in the --note file
+saying so. The cache is shared with anyone who runs fclones --cache by hand, so
+their next run is cold too; what is lost is hashing time, never a file.
+
+With --clear, for install-daily.sh --uninstall, it takes the same lock on the
+same directory, removes the same files, then removes the directory if nothing
+else is left in it.
 
 Usage: cache_lock.py --why FILE [--note FILE] -- fclones ARG...
+       cache_lock.py --clear
 """
 
 import errno
@@ -64,22 +69,29 @@ def cannot_lock(why: str, reason: str) -> int:
 
 
 # The files fclones 0.35.0 keeps its hash cache in (a sled database): conf, db
-# and snap.<hex>. Only these are counted, so nothing else that happens to sit in
-# the directory is taken for the cache.
+# and snap.<hex>. Only these are counted or removed, so nothing else that
+# happens to sit in the directory is taken for the cache.
 CACHE_FILES = ("conf", "db")
 # sled names a snapshot snap.<16 uppercase hex digits>, with .generating while it
 # is being written.
 SNAPSHOT = re.compile(r"snap\.[0-9A-F]{16}(\.generating)?")
-# fclones never prunes its cache; past this a run says where it is and how to
-# clear it. About four times what a cold run over 4.35M entries left (1.1 GB).
-NOTE_KIB = 4 * 1024 * 1024
+# fclones never prunes its cache; past this a run clears it. About four times
+# what a cold run over 4.35M entries left (1.1 GB), so a tree that size is
+# cleared only once dead entries outnumber live ones several times over.
+LIMIT_KIB = 4 * 1024 * 1024
+# The empty directory fclones makes beside them. Only --clear removes it, and
+# only while it is empty.
+BLOBS = "blobs"
+# Why the cache was left when a run, this tool's or fclones --cache by hand, has
+# it open: the one reason an uninstall run again later can get past.
+IN_USE = "a run is using it"
 
 
-def cache_kib(path: str) -> int:
-    """The allocated size of fclones' own cache files in path. Nothing is read
-    but their metadata, and nothing is followed."""
+def cache_kib(fd: int) -> int:
+    """The allocated size of fclones' own cache files in the directory open on
+    fd. Nothing is read but their metadata, and nothing is followed."""
     total = 0
-    with os.scandir(path) as entries:
+    with os.scandir(fd) as entries:
         for entry in entries:
             if entry.name in CACHE_FILES or SNAPSHOT.fullmatch(entry.name):
                 st = entry.stat(follow_symlinks=False)
@@ -88,26 +100,94 @@ def cache_kib(path: str) -> int:
     return total
 
 
-def check_size(path: str, note: str) -> None:
-    """Leave a note for the wrapper to print when the cache is past NOTE_KIB.
-    fclones never prunes its cache, and clearing it is the user's call, so this
-    says where it is and how to clear it, and deletes nothing."""
+def lock_db(fd: int) -> int:
+    """Take fclones' own lock on its db, or raise BlockingIOError.
+
+    fclones holds a flock on db for as long as it has the cache open, and a run
+    of fclones --cache by hand takes only that one, not this file's lock on the
+    directory. Returns the descriptor holding it, or -1 when there is no plain
+    file named db to lock. O_NONBLOCK, so a FIFO by that name cannot hang the
+    open."""
     try:
-        size = cache_kib(path)
+        db = os.open("db", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return -1
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            return -1
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(db).st_mode):
+            os.close(db)
+            return -1
+        fcntl.flock(db, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(db)
+        raise
+    return db
+
+
+def clear_cache(fd: int) -> str:
+    """Remove fclones' own cache files from the locked directory open on fd, and
+    return "" when they are gone, else why it stopped.
+
+    Snapshots first, then db, then conf: with fclones 0.35.0 the cache still
+    opens after each step, while a snapshot left without its db makes fclones
+    exit 1, so the first file that cannot be removed stops the rest. Each is
+    removed by name relative to fd and only if it is a plain file; nothing is
+    followed or removed recursively, and nothing else in the directory is
+    touched."""
+    try:
+        names = os.listdir(fd)
+        db = lock_db(fd)
+    except BlockingIOError:
+        return IN_USE
+    except OSError as e:
+        return e.strerror or str(e)
+    try:
+        snapshots = sorted(name for name in names if SNAPSHOT.fullmatch(name))
+        for name in [*snapshots, "db", "conf"]:
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+    except OSError as e:
+        return f"{e.filename}: {e.strerror}"
+    finally:
+        if db >= 0:
+            os.close(db)
+    return ""
+
+
+def check_size(fd: int, path: str, note: str) -> None:
+    """Clear the cache when it is past LIMIT_KIB, and leave a note saying so for
+    the wrapper to print; with no note file, the note goes to stderr, which the
+    wrapper replays as fclones' own, so a cleared cache is never unannounced."""
+    try:
+        size = cache_kib(fd)
     except OSError as e:
         text = f"note: cannot measure the hash cache ({path}: {e.strerror})."
     else:
-        if size <= NOTE_KIB:
+        if size <= LIMIT_KIB:
             return
-        text = (
-            f"note: the hash cache ({path}) holds {size / (1024 * 1024):.1f} GiB, past "
-            "4 GiB; fclones never prunes it. To clear it, pause any scheduled run and "
-            "let running ones (apfs-dedupe, or fclones --cache of your own) finish; "
-            "check nothing anywhere under it is an .apfsdedupe-work directory (that "
-            "would hold originals left by an interrupted --apply) or anything else "
-            "of yours; then remove the directory. The next run hashes from scratch."
-        )
+        gib = f"{size / (1024 * 1024):.1f} GiB"
+        why = clear_cache(fd)
+        if why:
+            text = (
+                f"note: the hash cache ({path}) holds {gib}, past 4 GiB, and could "
+                f"not be cleared ({why}); this run uses it as it is."
+            )
+        else:
+            text = (
+                f"note: the hash cache ({path}) held {gib}, past 4 GiB, so it was "
+                "cleared; this run hashes from scratch."
+            )
     try:
+        if not note:
+            print(text, file=sys.stderr)
+            return
         with open(note, "w", encoding="utf-8", errors="backslashreplace") as f:
             f.write(text + "\n")
     except OSError as e:
@@ -125,15 +205,72 @@ def check_size(path: str, note: str) -> None:
             pass
 
 
+def uninstall(path: str) -> int:
+    """--clear: for install-daily.sh --uninstall, say on stdout what became of
+    the cache at path. 0 when its files are gone, or it was never there, and 1
+    when it was left."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        print(f"The fclones hash cache at {path} was left in place ({e.strerror}).")
+        return 1
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            why = IN_USE
+        except OSError as e:
+            why = e.strerror or str(e)
+        else:
+            why = clear_cache(fd)
+        if why:
+            again = (
+                "; run the uninstall again once it has finished to remove it"
+                if why == IN_USE
+                else ""
+            )
+            print(f"The fclones hash cache at {path} was left in place ({why}){again}.")
+            return 1
+        # Plain rmdir: either one stays if anything else is in it.
+        try:
+            os.rmdir(BLOBS, dir_fd=fd)
+        except OSError:
+            pass
+        try:
+            os.rmdir(path)
+        except OSError as e:
+            print(
+                f"Removed the fclones hash cache files at {path}; the directory itself "
+                f"was left ({e.strerror})."
+            )
+        else:
+            print(f"Removed the fclones hash cache at {path}.")
+        return 0
+    finally:
+        os.close(fd)
+
+
 def main(argv: Sequence[str]) -> int:
     args = list(argv)
-    note = ""
+    if args == ["--clear"]:
+        try:
+            path = cache_dir()
+        except KeyError:
+            print(
+                f"fclones' hash cache was left in place (no home directory for uid {os.getuid()})."
+            )
+            return 1
+        return uninstall(path)
+    note: str | None = None
     if len(args) >= 4 and args[2] == "--note":
         note = args[3]
         del args[2:4]
     if len(args) < 4 or args[0] != "--why" or args[2] != "--":
         print(
-            "usage: cache_lock.py --why FILE [--note FILE] -- COMMAND ARG...",
+            "usage: cache_lock.py --why FILE [--note FILE] -- COMMAND ARG...\n"
+            "       cache_lock.py --clear",
             file=sys.stderr,
         )
         return 64
@@ -153,8 +290,8 @@ def main(argv: Sequence[str]) -> int:
         return EX_TEMPFAIL
     except OSError as e:
         return cannot_lock(why, f"{path}: {e.strerror}")
-    if note:
-        check_size(path, note)
+    if note is not None:
+        check_size(fd, path, note)
     os.set_inheritable(fd, True)
     try:
         os.execvp(command[0], command)

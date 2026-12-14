@@ -394,30 +394,20 @@ if [ "$ACTION" = "uninstall" ]; then
     else
         echo "Removed the daily apfs-dedupe agent ($LABEL)."
     fi
-    # fclones' hash cache is left in place: it is shared with anyone who runs
-    # fclones --cache by hand. Say where it is, the running account's home taken
-    # from the user database (root's for the daemon, whose cache is root's).
-    # Only a message: an account with no name just goes without it.
-    user=$(id -un 2>/dev/null) || user=""
-    cache_home=""
-    case "$user" in
-        '' | *[!A-Za-z0-9._-]*) ;;
-        *) eval "cache_home=~$user" ;;
-    esac
-    case "$cache_home" in
-        /*)
-            if [ -d "$cache_home/Library/Caches/fclones" ]; then
-                echo "The fclones hash cache at $cache_home/Library/Caches/fclones was left in place."
-                echo "To reclaim its space, first run: launchctl print $DOMAIN/$LABEL"
-                echo "It must report that the service could not be found; if it shows the job,"
-                echo "or you cannot tell, leave the cache alone. Then let any running"
-                echo "apfs-dedupe (or fclones --cache of your own) finish, check that nothing"
-                echo "anywhere under it is an .apfsdedupe-work directory (that would hold"
-                echo "originals left by an interrupted --apply) or anything else of yours, then"
-                echo "remove the directory."
-            fi
-            ;;
-    esac
+    # fclones' hash cache goes too: lib/cache_lock.py --clear removes the files a
+    # run clears past 4 GiB, under the same lock, and says what became of it. It
+    # finds the cache as a run does, from $HOME; for the daemon, from root's
+    # account with HOME unset, since sudo can pass on the caller's HOME.
+    if find_python 2>/dev/null; then
+        if [ "$MODE" = "system" ]; then
+            env -u HOME "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+        else
+            "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+        fi
+    else
+        echo "fclones' hash cache, if there is one, was left in place (no Python 3.12 or newer to remove it with)."
+    fi
+    echo "The log, $LOG, was left in place."
     exit 0
 fi
 

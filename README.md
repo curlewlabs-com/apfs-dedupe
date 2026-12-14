@@ -229,7 +229,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   under the first scope, and an `--apply` run refuses one that carries ACL
   entries, which it can inherit from an inheritable entry on that scope). A
   first scope recognised as `fclones`' hash cache, or inside it, is refused,
-  since clearing the cache means deleting that directory. Do
+  since a cache is cleared by hand by deleting it. Do
   not point a root `--apply` run at a volume set to "Ignore ownership on this
   volume": macOS can then treat another local user as the owner of the work
   directory.
@@ -272,16 +272,17 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   (`/var/root/Library/Caches/fclones` when run as root), keyed by inode, size
   and mtime, so an unchanged file is not read again on the next run. `fclones`
   never prunes it, so it grows with every file it has seen; one cold run over
-  4.35M entries left about 1.1 GB. A run says so once the cache passes **4
-  GiB**, naming it. To clear it, first pause any scheduled run and let running
-  ones (apfs-dedupe, or `fclones --cache` of your own) finish, check that
-  nothing anywhere under it is an `.apfsdedupe-work` directory (that would hold
-  originals left by an interrupted `--apply`) or anything else of yours, then
-  remove the whole directory; the next run hashes from scratch. apfs-dedupe
-  never deletes it, and `install-daily.sh --uninstall` leaves it and says where
-  it is. When a run reaches its hashing step (after the listing) and another run
-  holds the cache, it stops there and changes nothing: one note on stderr saying
-  another run is in progress, no plan or summary, exit status 0.
+  4.35M entries left about 1.1 GB. Once it passes **4 GiB**, a run clears it
+  before hashing and says so, and that run hashes from scratch. Clearing removes
+  only `fclones`' own files there: `snap.*`, then `db`, then `conf`, never
+  following a link and never anything else in the directory. The same cache
+  serves anyone who runs `fclones --cache` by hand, so their next run is cold
+  too. `install-daily.sh --uninstall` removes the same files, then the
+  directory if nothing else is left in it. A run or an uninstall that finds the
+  cache in use leaves it as it is. When a run reaches its hashing step (after
+  the listing) and another run holds the cache, it stops there and changes
+  nothing: one note on stderr saying another run is in progress, no plan or
+  summary, exit status 0.
 - `--no-prefilter` - hash every file. By default the scope is listed first and
   files that already share all their storage with an identical file are not hashed
   (see "Does not re-read clones on a re-run" above); overlapping scopes are always
@@ -397,7 +398,8 @@ It runs **as root** whether or not anyone is logged in, writes
 paths under every user's home). A `newsyslog` rule
 (`/etc/newsyslog.d/com.curlewlabs.apfs-dedupe.conf`, removed by `--uninstall`) keeps
 that log size-capped and gzipped - macOS's own rotator, with archives kept
-`root:wheel 0600` like the log itself. The default system floor is `--min 1M` for
+`root:wheel 0600` like the log itself. `--uninstall` leaves the log and its
+archives in place. The default system floor is `--min 1M` for
 whole-machine recurring runs; pass `--min 1` if you want the daemon to scan every
 non-empty file daily.
 
