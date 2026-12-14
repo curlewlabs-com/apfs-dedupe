@@ -231,8 +231,9 @@ would make per-user runs useless, so the run proceeds and the summary states the
 
 A reader of the path can also see the pre-write version for a fraction of a second
 before an undo. `--exclude` is the only complete protection, because it keeps a run
-away from a tree entirely. It does not cover `fclones`' hash cache, which a run
-clears past 4 GiB wherever the scopes are; `--no-cache` does.
+away from cloning a tree entirely. It does not cover `fclones`' hash cache, which
+a run writes and clears past 4 GiB even inside a scope or an excluded tree;
+`--no-cache` does.
 
 ## Inspecting on threads
 
@@ -343,8 +344,9 @@ the run would still get the lock afterwards; that window is narrowed, not
 closed. It is accepted rather than closed with more machinery: it needs the
 user's own second process stalled between two adjacent system calls for a
 whole run, and its worst outcome is a cache the next run cannot open, which
-the wrapper names with a note that removing those files is safe. No user file
-is involved, and the cache is rebuilt from nothing by design. The same cache serves that person, whose next run is cold too:
+`fclones` reports and the user clears by hand, the same files in the same
+order. No user file is involved, and the cache is rebuilt from nothing by
+design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
 same files under the same lock (`cache_lock.py --clear`) and leaves the emptied
 directory: the user's `~/Library/Caches/fclones`, or root's,
@@ -494,9 +496,9 @@ README ("Why didn't free space change? Snapshots") for the operator-facing steps
 ## Defaults, and why
 
 - **Dry-run unless `--apply`.** This modifies files, often as root across all of
-  `/Users`. The default must show its work and change no file it scans; the
-  hash cache, the tool's own working state, is the exception (see "fclones'
-  hash cache").
+  `/Users`. The default must show its work and clone or replace nothing; the
+  hash cache, the tool's own working state, is still written and cleared (see
+  "fclones' hash cache").
 - **`fclones group --no-ignore --hidden`.** By default fclones honours `.gitignore`
   and skips dotfiles - which excludes exactly the build caches and `build/` trees
   where duplicates concentrate. Without these flags a sweep looks like it ran but

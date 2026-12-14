@@ -1409,7 +1409,7 @@ assert_eq "cache size: a cache fclones has open by hand is left whole" "$(cache_
 # either one left behind without db would break the cache: a link in either
 # place, or a snap. name not in sled's own form, leaves the cache whole, and
 # the link's target untouched.
-for odd in link-snapshot link-db other-snapshot; do
+for odd in link-snapshot link-db other-snapshot db-in-capitals; do
     fill_cache
     case "$odd" in
         link-snapshot)
@@ -1425,6 +1425,17 @@ for odd in link-snapshot link-db other-snapshot; do
             printf 'old\n' >"$fc/snap.old"
             want="snap.old is not one of fclones' own snapshot files"
             ;;
+        db-in-capitals)
+            # On a volume that ignores case, as the suite's usually is, DB is the
+            # db fclones opens; the clear does not fold case, so it stops.
+            mv "$fc/db" "$fc/DB"
+            want="the database is not listed as db"
+            if [ ! -e "$fc/db" ]; then
+                mv "$fc/DB" "$fc/db"
+                pass "cache size: db-in-capitals needs a volume that ignores case (skipped)"
+                continue
+            fi
+            ;;
     esac
     rc=0
     err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
@@ -1432,9 +1443,13 @@ for odd in link-snapshot link-db other-snapshot; do
         link-snapshot) [ -L "$fc/snap.00000000000000FF" ] && kept=yes || kept=no ;;
         link-db) [ -L "$fc/db" ] && kept=yes || kept=no ;;
         other-snapshot) [ -f "$fc/snap.old" ] && kept=yes || kept=no ;;
+        db-in-capitals) [ "$(entries "$fc" | tr ' ' '\n' | grep -cx DB)" = 1 ] && kept=yes || kept=no ;;
     esac
     assert_eq "cache size: $odd itself is kept" "$kept" "yes"
     rm -f "$fc/snap.00000000000000FF" "$fc/snap.old"
+    if [ "$odd" = db-in-capitals ]; then
+        mv "$fc/DB" "$fc/db"
+    fi
     left=$(cache_files)
     if [ -L "$fc/db" ]; then
         rm "$fc/db"
@@ -1447,26 +1462,19 @@ for odd in link-snapshot link-db other-snapshot; do
     assert_eq "cache size: $odd leaves fclones' files in place" "$left" "67"
     assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
 done
-# A cache fclones cannot open fails the run with one line naming it and saying
-# it is safe to clear; the tool does nothing to it. Under the bound here, so
-# the clearing does not run first.
-rm "$fc"/snap.*
-mkdir -p "$d/broken-bin"
-cat >"$d/broken-bin/fclones" <<EOF
-#!/bin/sh
-echo "[2026-12-14 09:24:50.185] fclones: error: Failed to open hash database at $fc: Read corrupted data at file offset Some(Inline(130)) backtrace ()" >&2
-exit 1
-EOF
-chmod +x "$d/broken-bin/fclones"
-before=$(entries "$fc")
-rc=0
-err=$(HOME="$d/home" PATH="$d/broken-bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    1:*"note: fclones could not open its hash cache ($fc); with no run using it, removing its conf, db and snap.* files is safe"*"fclones exited with status 1"*) pass "cache size: a cache fclones cannot open is named, with that it is safe to clear" ;;
-    *) fail "cache size: a cache fclones cannot open was not explained (rc=$rc, got: $err)" ;;
-esac
-assert_eq "cache size: a cache fclones cannot open is left to the user" "$(entries "$fc")" "$before"
+# With no note file, or one that cannot be written, what became of the cache
+# still reaches stderr, which the wrapper replays.
+for note in "" "$d/no-such-dir/note"; do
+    fill_cache
+    rc=0
+    err=$(HOME="$d/home" python3 -I "$HERE/../lib/cache_lock.py" --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr without a note file (${note:-empty})" ;;
+        *) fail "cache size: the note was lost without a note file (${note:-empty}; rc=$rc, got: $err)" ;;
+    esac
+done
 # Under the bound, and with only other files large, nothing is said.
+rm -f "$fc"/snap.*
 big="$d/other-big"
 mkdir -p "$big"
 head -c 67108864 /dev/zero | tr '\0' 'x' >"$big/seed"

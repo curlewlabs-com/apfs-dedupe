@@ -13,7 +13,7 @@
 #   ./install-daily.sh --uninstall                # remove the per-user agent
 #   sudo ./install-daily.sh --system              # all-users daemon; scope defaults to /Users
 #   sudo ./install-daily.sh --system --min 1      # all-users daemon; scan every non-empty file
-#   sudo ./install-daily.sh --system --exclude GLOB  # leave paths matching GLOB alone; repeatable
+#   sudo ./install-daily.sh --system --exclude GLOB  # never clone paths matching GLOB; repeatable
 #   sudo ./install-daily.sh --system --uninstall  # remove the all-users daemon
 #
 # Both use the CLI's safe defaults: cloud-backed roots (so nothing is faulted

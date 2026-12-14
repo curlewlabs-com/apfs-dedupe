@@ -116,7 +116,7 @@ def clear_cache(fd: int) -> str:
     exit 1. So the first file that cannot be removed stops the rest, and so does
     anything fclones would read as a snapshot or a db that this will not
     remove: a snap. name that is not a plain file in sled's own form, or a db
-    that is not a plain file. Each file is removed by the name the listing gave,
+    that is not a plain file or not listed under that exact name. Each file is removed by the name the listing gave,
     relative to fd, so a lookup that ignores case never reaches another entry;
     nothing is followed or removed recursively, and nothing else is touched.
 
@@ -150,6 +150,10 @@ def clear_cache(fd: int) -> str:
             if not (SNAPSHOT.fullmatch(name) and stat.S_ISREG(st.st_mode)):
                 return f"{name} is not one of fclones' own snapshot files"
             snapshots.append(name)
+        if db >= 0 and "db" not in names:
+            # On a volume that ignores case, the db opened and locked can be
+            # listed as DB: fclones' database, which this would not remove.
+            return "the database is not listed as db"
         if "db" in names:
             st = os.stat("db", dir_fd=fd, follow_symlinks=False)
             held = os.fstat(db) if db >= 0 else None
