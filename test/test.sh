@@ -5,9 +5,8 @@
 # invariant that is the whole reason this tool exists rather than `fclones
 # dedupe` -- metadata/ACL fidelity, the dry-run contract, fail-safe on locked
 # files, and the false-equal guard. They drive lib/apply.py with hand-built
-# fclones-shaped JSON so the apply is exercised directly. One wrapper smoke uses
-# real fclones to pin the external JSON/argv contract without duplicating the
-# apply-engine safety suite.
+# fclones-shaped JSON so the apply is exercised directly. The wrapper cases
+# use real fclones to pin the external JSON/argv contract.
 #
 # Runs as the invoking user (no sudo); scratch lives on the APFS data volume
 # so clonefile actually shares extents.
@@ -843,6 +842,61 @@ if cmp -s "$d/canon" "$d/dup" \
 else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
+
+# The scanner, plan, and applied replacement must agree on each path's identity.
+d="$WORK/fclones-escaped"
+mkdir "$d"
+if python3 - "$SCRIPT" "$d" <<'PY'
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[2])
+data = os.urandom(4096)
+(root / "canon").write_bytes(data)
+names = {
+    r"name\nend": r"name\\nend",
+    "name\nend": r"name\nend",
+    "name\tend": r"name\tend",
+    "name\rend": r"name\rend",
+    "name\x1b\xe9end": r"name\x1b" + "\xe9end",
+}
+for name in names:
+    (root / name).write_bytes(data)
+
+def verify(root, names, *, prefiltered=False):
+    inodes = {name: (root / name).stat().st_ino for name in names}
+    cmd = [sys.argv[1], "--scope", str(root), "--min", "1", "--no-cache", "--verbose"]
+    for verb, options in (("would clone", []), ("cloned", ["--apply"])):
+        result = subprocess.run(cmd + options, capture_output=True, text=True, check=True)
+        lines = result.stdout.splitlines()
+        if prefiltered:
+            assert any(line.startswith("not re-hashed: 1 files") for line in lines), result.stdout
+        for display in names.values():
+            start = f"{verb} {root}/canon -> {root}/{display}  ("
+            assert any(line.startswith(start) for line in lines), result.stdout
+    for name, inode in inodes.items():
+        assert (root / name).stat().st_ino != inode, repr(name)
+        assert (root / name).read_bytes() == data, repr(name)
+
+verify(root, names)
+
+# The withheld clone reaches the engine as a native path, while its offered
+# sibling comes from scanner JSON. Both must join the independent canonical.
+root = root.with_name("fclones-escaped-prefilter")
+root.mkdir()
+(root / "canon").write_bytes(data)
+(root / r"first\nfile").write_bytes(data)
+subprocess.run(["cp", "-c", root / r"first\nfile", root / r"second\tfile"], check=True)
+verify(root, {r"first\nfile": r"first\\nfile", r"second\tfile": r"second\\tfile"}, prefiltered=True)
+PY
+then
+    pass "wrapper: real fclones escaped paths are reported and cloned distinctly"
+else
+    fail "wrapper: real fclones escaped paths were lost or conflated"
+fi
+
 # The size check counts fclones' own cache files by name (lib/cache_lock.py), so
 # pin those names against the real fclones: a later version that keeps its cache
 # under other names would otherwise go unmeasured without a word.

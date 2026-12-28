@@ -47,6 +47,7 @@ macOS / APFS only. See docs/architecture.md for the full rationale.
 """
 
 import argparse
+import binascii
 import collections
 import concurrent.futures
 import enum
@@ -57,6 +58,7 @@ import itertools
 import json
 import os
 import platform
+import re
 import secrets
 import stat
 import struct
@@ -104,14 +106,19 @@ finally:
 
 # A path that resolves on its own -- absolute, or relative to the process cwd --
 # so it is safe to hand to a path-based syscall and to name a file in a
-# diagnostic. fclones reports absolute paths; the JSON boundary in main() is the
-# one place external strings are branded FullPath.
+# diagnostic. The JSON boundary in main() turns scanner strings into FullPath.
 FullPath = NewType("FullPath", str)
 # A single trailing path component, meaningful ONLY relative to a directory fd.
 # Branding it apart from FullPath turns the ambiguous-basename mistake -- logging
 # a basename as if it named the file, or opening it by path instead of relative
 # to the fd -- into a type error rather than a latent diagnostic regression.
 Basename = NewType("Basename", str)
+
+
+def _display_path(path: FullPath) -> str:
+    # A literal backslash must stay distinct from an escaped control character.
+    return path if path.isprintable() and "\\" not in path else repr(path)[1:-1]
+
 
 # Output sinks (see dedupe_group/main): log -> stderr (progress, and per-file skip
 # lines only under --verbose -- otherwise skips are summarized by reason, see
@@ -444,7 +451,7 @@ class _Skips:
     def add(self, kind: SkipKind, path: FullPath, detail: str) -> None:
         self.counts[kind] = self.counts.get(kind, 0) + 1
         if self._verbose:
-            self._log(f"skip {path}: {detail}")
+            self._log(f"skip {_display_path(path)}: {detail}")
 
     def total(self) -> int:
         return sum(self.counts.values())
@@ -602,9 +609,7 @@ class _Swaps:
                     os.stat(canonical, follow_symlinks=False).st_flags
                     & apfs_syscalls.LOCKED_FLAGS
                 ):
-                    locked = (
-                        f"its canonical {canonical} is now immutable or undeletable"
-                    )
+                    locked = f"its canonical {_display_path(canonical)} is now immutable or undeletable"
             except OSError as e:
                 self._skips.add(_oserror_kind(e), dup, str(e))
                 return
@@ -635,7 +640,7 @@ class _Swaps:
                         self._skips.add(
                             SkipKind.CHANGED,
                             dup,
-                            f"changed since scan, no longer identical to {canonical}",
+                            f"changed since scan, no longer identical to {_display_path(canonical)}",
                         )
                         return
                     # Last look, on the very file whose metadata the clone takes.
@@ -669,8 +674,8 @@ class _Swaps:
                         pass
                     except OSError as e:
                         self._log(
-                            f"warning: {dup}: could not remove the unused clone "
-                            f"{self._work_dir}/{tmp_name}: {e}"
+                            f"warning: {_display_path(dup)}: could not remove the unused clone "
+                            f"{_display_path(self._work_dir)}/{tmp_name}: {e}"
                         )
                 os.close(dirfd)
         if not self._pending:
@@ -739,7 +744,9 @@ class _Swaps:
             os.unlink(s.tmp_name, dir_fd=self._work_fd)
             if path_is_clone:
                 if self._verbose:
-                    self._emit(f"cloned {s.canonical} -> {s.dup}  ({s.space})")
+                    self._emit(
+                        f"cloned {_display_path(s.canonical)} -> {_display_path(s.dup)}  ({s.space})"
+                    )
                 self.cloned += 1
                 self.reclaimed_logical += s.logical
                 self.reclaimed_allocated += s.allocated
@@ -775,7 +782,8 @@ class _Swaps:
         """The one outcome that needs a person: two versions exist and nothing can
         say which matters, so neither is deleted. Logged whatever the verbosity."""
         self._log(
-            f"warning: {s.dup}: {why}. Check {self._work_dir}/{s.tmp_name}; "
+            f"warning: {_display_path(s.dup)}: {why}. "
+            f"Check {_display_path(self._work_dir)}/{s.tmp_name}; "
             f"it may hold data that is not at that path."
         )
         self._skips.add(SkipKind.KEPT, s.dup, why)
@@ -914,7 +922,7 @@ def _protected(
         skips.add(
             SkipKind.PROTECTED,
             dup,
-            f"its canonical {canonical} is immutable or undeletable; "
+            f"its canonical {_display_path(canonical)} is immutable or undeletable; "
             "skipped without cloning",
         )
         return True
@@ -1025,7 +1033,9 @@ def dedupe_group(
 
         space = _space_detail(dst.st_size, _allocated_bytes(dst))
         if swaps is None:
-            emit(f"would clone {canonical} -> {dup}  ({space})")
+            emit(
+                f"would clone {_display_path(canonical)} -> {_display_path(dup)}  ({space})"
+            )
             cloned += 1
             reclaimed_logical += dst.st_size
             reclaimed_allocated += _allocated_bytes(dst)
@@ -1091,14 +1101,32 @@ def _supports_symlink_safe_clone(mac_ver: str) -> bool:
     return major >= 15
 
 
-# Shape of the `fclones group --format json` report we read on stdin. Only the
-# fields we consume are declared; fclones emits more (file_len, file_hash, ...)
-# which the cast at the boundary lets ride along untyped. Paths arrive as the
-# absolute strings fclones resolved, so the report's `files` are branded FullPath
-# here -- this TypedDict + the cast in main() are the single trusted point where
-# external strings become FullPath.
+# Missing the scanner's second layer of escaping changes which path we inspect.
+_PATH_ESCAPE = re.compile(rb"\\(?:[\\tnr]|x[0-9A-Fa-f]{2})?")
+_ESCAPED_BYTES = {b"\\\\": b"\\", b"\\t": b"\t", b"\\n": b"\n", b"\\r": b"\r"}
+
+
+def _path_byte(match: re.Match[bytes]) -> bytes:
+    token = match[0]
+    if token == b"\\":
+        raise ValueError("invalid fclones path escape")
+    if token.startswith(b"\\x"):
+        return binascii.unhexlify(token[2:])
+    return _ESCAPED_BYTES[token]
+
+
+def _decode_fclones_path(path: str) -> FullPath:
+    # Unix fclones uses STFU-8's byte encoder, so hex escapes represent bytes
+    # even when they are outside ASCII. JSON has already been decoded.
+    if "\\" in path:
+        path = os.fsdecode(_PATH_ESCAPE.sub(_path_byte, os.fsencode(path)))
+    if "\0" in path:
+        raise ValueError("NUL in fclones path")
+    return FullPath(path)
+
+
 class _FclonesGroup(TypedDict):
-    files: list[FullPath]
+    files: list[str]
 
 
 class _FclonesStats(TypedDict, total=False):
@@ -1106,9 +1134,13 @@ class _FclonesStats(TypedDict, total=False):
     redundant_file_count: int
 
 
+class _SharedGroup(TypedDict):
+    files: list[FullPath]
+
+
 class _SharedReport(TypedDict):
     withheld: int
-    groups: list[_FclonesGroup]
+    groups: list[_SharedGroup]
 
 
 def merge_shared(
@@ -1203,6 +1235,7 @@ def _main(held: list[int]) -> int:
         if args.work_dir is None:
             print("error: --apply requires --work-dir.", file=sys.stderr)
             return 1
+        work_display = _display_path(args.work_dir)
         try:
             swaps_work_fd = apfs_syscalls.open_work_dir(args.work_dir)
             held.append(swaps_work_fd)
@@ -1217,7 +1250,7 @@ def _main(held: list[int]) -> int:
             except BlockingIOError:
                 print(
                     "note: another apfs-dedupe run is applying in this scope (it holds "
-                    f"{args.work_dir}); this run did nothing.",
+                    f"{work_display}); this run did nothing.",
                     file=sys.stderr,
                 )
                 return BUSY_STATUS if args.report_busy else 0
@@ -1231,13 +1264,13 @@ def _main(held: list[int]) -> int:
             leftovers = os.listdir(swaps_work_fd)
         except OSError as e:
             print(
-                f"error: cannot use work directory {args.work_dir}: {e}",
+                f"error: cannot use work directory {work_display}: {e}",
                 file=sys.stderr,
             )
             return 1
         if leftovers:
             print(
-                f"note: {len(leftovers)} file(s) in {args.work_dir} were left by an interrupted "
+                f"note: {len(leftovers)} file(s) in {work_display} were left by an interrupted "
                 "run or a warning, or belong to a run still in progress. They are not "
                 "deleted automatically: once no apfs-dedupe run is using this directory, "
                 "check them, then remove them.",
@@ -1246,15 +1279,16 @@ def _main(held: list[int]) -> int:
 
     try:
         report = json.load(sys.stdin)
-    except json.JSONDecodeError as e:
+        groups = [
+            [_decode_fclones_path(path) for path in g.get("files", [])]
+            for g in cast("list[_FclonesGroup]", report.get("groups", []))
+        ]
+    except (ValueError, TypeError) as e:
         print(f"error: could not parse fclones JSON report: {e}", file=sys.stderr)
         return 1
 
-    # report is Any off json.load; the casts pin the two slices we read to their
-    # typed shapes (and brand the paths FullPath) at this one trusted boundary.
-    groups = cast("list[_FclonesGroup]", report.get("groups", []))
     stats = cast("_FclonesStats", report.get("header", {}).get("stats", {}))
-    shared: list[_FclonesGroup] = []
+    shared: list[_SharedGroup] = []
     withheld = 0
     if args.shared is not None:
         try:
@@ -1264,7 +1298,7 @@ def _main(held: list[int]) -> int:
             withheld = shared_report["withheld"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             print(
-                f"error: could not read prefilter report {args.shared}: {e}",
+                f"error: could not read prefilter report {_display_path(args.shared)}: {e}",
                 file=sys.stderr,
             )
             return 1
@@ -1295,8 +1329,7 @@ def _main(held: list[int]) -> int:
     total_already_shared_logical = 0
     total_already_shared_allocated = 0
     file_groups = merge_shared(
-        [g["files"] for g in groups if len(g.get("files", [])) >= 2],
-        [g["files"] for g in shared],
+        [group for group in groups if len(group) >= 2], [g["files"] for g in shared]
     )
     file_count = sum(map(len, file_groups))
     workers = _inspect_workers()

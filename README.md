@@ -184,7 +184,9 @@ What can still go wrong:
   version from before a concurrent write, until that swap is undone.
 
 Three outcomes need your attention, and the run reports each, with or without
-`--verbose`:
+`--verbose`. The plan and engine diagnostics display literal backslashes as
+`\\` and control characters as escapes such as `\n`. Use the actual filename
+when opening a path from a diagnostic.
 
 - **`warning: ... Check <path>`**: two writers changed a file from both sides of a
   swap. Neither version is deleted; one stays in the work directory
