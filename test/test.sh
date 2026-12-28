@@ -24,8 +24,12 @@ WORK=$(mktemp -d /private/tmp/apfsdedupe-test.XXXXXX)
 HOME="$WORK/home"
 mkdir -p "$HOME"
 export HOME
+FAT_MOUNT=""
 # shellcheck disable=SC2329  # invoked indirectly via the trap below
 cleanup() {
+    if [ -n "$FAT_MOUNT" ]; then
+        /usr/bin/hdiutil detach -quiet "$FAT_MOUNT" || return 1
+    fi
     chflags -R nouchg "$WORK" 2>/dev/null || true
     rm -rf "$WORK"
 }
@@ -2215,6 +2219,26 @@ case "$rc:$err" in
     *"same volume"*) pass "multi-scope: cross-volume scopes are refused" ;;
     *) fail "multi-scope: unexpected error for cross-volume scopes (rc=$rc, err=$err)" ;;
 esac
+
+# ---- a filesystem that cannot clone must not produce a clone plan ----
+d="$WORK/non-apfs"
+mkdir -p "$d/mounted disk"
+/usr/bin/hdiutil create -quiet -size 64m -fs 'MS-DOS FAT32' -volname DEDUPE_TEST "$d/fat.dmg"
+/usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$d/mounted disk" "$d/fat.dmg"
+FAT_MOUNT="$d/mounted disk"
+s="$FAT_MOUNT/scope"
+mkdir "$s"
+head -c 4096 /dev/urandom >"$s/canon"
+cp "$s/canon" "$s/dup"
+rc=0
+out=$("$SCRIPT" --scope "$s" --min 1 --no-cache 2>&1) || rc=$?
+case "$rc:$out" in
+    *"Scanning "* | *"would reclaim:"*) fail "non-APFS: dry-run started scanning (got: $out)" ;;
+    1:*"$s"*"msdos"*"APFS"*) pass "non-APFS: dry-run refuses FAT32, naming the scope and filesystem" ;;
+    *) fail "non-APFS: unexpected response (rc=$rc, got: $out)" ;;
+esac
+/usr/bin/hdiutil detach -quiet "$FAT_MOUNT"
+FAT_MOUNT=""
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"

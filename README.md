@@ -222,6 +222,7 @@ is found, both refuse with a message naming where they looked. `--apply` additio
 15+**: it uses `CLONE_NOFOLLOW_ANY` for symlink-safe path resolution, which
 Apple's headers first define in macOS 15, and refuses to run on older systems.
 Dry-run uses none of that and works on any macOS version.
+Every scope must be on an APFS volume, including in dry-run mode.
 
 ## Usage
 

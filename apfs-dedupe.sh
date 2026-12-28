@@ -455,6 +455,9 @@ CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
 . "$HERE/lib/python.sh"
 find_python || exit 1
 
+# The device check above ties every scope to the first scope's volume.
+"$PYTHON" -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+
 # Reading other users' files under /Users requires root; without it fclones
 # silently skips what it cannot read, undercounting savings.
 if [ "$(id -u)" -ne 0 ] && [ -n "$HAS_USERS_SCOPE" ]; then
