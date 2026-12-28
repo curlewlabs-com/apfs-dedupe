@@ -254,7 +254,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   keeps there while it swaps. Do
   not point a root `--apply` run at a volume set to "Ignore ownership on this
   volume": macOS can then treat another local user as the owner of the work
-  directory.
+  directory. On case-insensitive APFS, pass the target directory with its
+  on-disk capitalization so the prefilter can match case-sensitive exclusions.
 - `--min SIZE` - ignore files smaller than this (default `1M`). A bare number is
   **bytes** (`--min 100000` ~ 98 KiB); add a suffix for units - `500K`, `1M`,
   `2G` (decimal) or `KiB`/`MiB`/`GiB` (binary). The default bounds _work_, not
@@ -270,7 +271,10 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   `fclones` also checks prefixes when opening a directory or an individual
   path supplied by the prefilter. For example, it can skip `archive.iso.bak`
   in those cases. Quote the glob so your shell doesn't expand it first.
-  Repeatable.
+  For an absolute glob, use the target's on-disk path directly, including
+  when you normally reach it through a symlink. Escape any literal glob
+  characters in its prefix, for example
+  `--exclude '/Users/me/Projects \[Old\]/protected/**'`. Repeatable.
 - `--allow-root` - permit scanning `/` or the data-volume root (refused by default;
   the tool is meant for `/Users`).
 - `--include-cloud` - also scan cloud-backed roots (iCloud Drive,
@@ -464,7 +468,9 @@ require root-owned, non-group/world-writable tool paths before aiming this at
 adversarial multi-user machines.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
-into the job and passed to the CLI's own `--exclude`, on top of the defaults above.
+into the job and passed to the CLI's own `--exclude`, on top of the defaults
+above. Follow the [scope spelling and absolute glob guidance](#usage) for
+scheduled scopes too.
 It is the one complete protection against [concurrent writers](#concurrent-writers),
 and the fix for a tree another process reads while a scheduled run is still going. A
 clone replaces each duplicate with a new inode and a fresh ctime, so a tool that
