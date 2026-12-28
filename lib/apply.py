@@ -5,37 +5,30 @@ Reads an `fclones group --format json` report on stdin and replaces each
 duplicate with an APFS clone of the first file in its group, so identical
 files share storage (copy-on-write) until one of them is modified.
 
-This exists instead of `fclones dedupe` because the apply differs on three
-points that matter when running broadly, as root, against live data:
+This exists instead of `fclones dedupe` because several apply details matter
+when running broadly, as root, against live data:
 
-  1. Windowless, crash-safe, and symlink-safe. We clone canonical into an
+  1. Atomic and fd-anchored. We clone canonical into an
      unguessably named temp in a private work directory, then atomically swap it
      with the duplicate, *relative to a fd for the duplicate's parent directory*
-     (opened refusing a symlink in any path component). The path is never absent
-     and a crash loses nothing; resolving every step against those dir fds
+     (opened refusing a symlink in any path component). The swap keeps the path
+     present and the displaced name available for settlement. Using the dir fds
      (clonefileat/openat/renameatx_np) keeps a local user who owns an ancestor
      from swapping a path component to redirect a root clone elsewhere.
      (fclones moves the original aside first by path, so the path briefly has
      no file -- and stays that way across a crash.)
 
-  2. Metadata-complete, including ACLs. clonefile(2) gives the clone the
-     *source's* metadata, which is wrong -- we want the duplicate's own. A
-     single fcopyfile(3) with COPYFILE_METADATA replicates the duplicate's
-     mode, owner, timestamps, xattrs AND ACLs onto the clone. (fclones drops
-     ACLs.)
+  2. Copy metadata before the swap. clonefile(2) starts with the canonical's
+     metadata. fcopyfile(3) with COPYFILE_METADATA copies the duplicate's
+     metadata, including its ACLs, before swapping.
 
   3. Fail-safe. A file we cannot modify -- immutable (uchg), locked by a
      deny ACL, or permission denied -- is skipped with a warning, never
      forced.
 
-  4. Never deletes what it has not verified. macOS has no kernel-verified
-     compare-and-replace, so a check before the swap always leaves a gap. The
-     order here closes it as far as the platform allows: swap first, then check
-     the displaced file. Once swapped it has no name in the user's tree, so no
-     new writer can reach it; any writer left is one that already held it, and
-     the process scan can see those. A displaced file is deleted only after that
-     scan and a byte compare both pass; otherwise it is swapped back. This is
-     not perfect: docs/architecture.md names what remains.
+  4. Settle after swapping. Checking the displaced inode reduces the race
+     after the pre-swap comparison. docs/architecture.md#concurrent-writers
+     describes when settlement compares bytes or retains a work file.
 
 clonefile(2) is not content-verified by the kernel (unlike Linux
 FIDEDUPERANGE), so after cloning we re-compare the clone against the
@@ -495,8 +488,10 @@ class _Progress:
 
 
 class _FileId(NamedTuple):
-    """Enough to tell that a file is the one we looked at and has not been written
-    since. ctime is left out on purpose: the swap itself changes it."""
+    """A sampled identity that lets settlement recognize many changes.
+
+    The swap itself changes ctime, so it cannot be part of this comparison.
+    """
 
     ino: int
     mtime_ns: int
@@ -534,11 +529,9 @@ class _Swap(NamedTuple):
 
 class _Swaps:
     """The apply: swaps duplicates in, then settles them in batches against one
-    writer scan. It owns the rule the tool's safety rests on: a displaced file is
-    deleted only once nothing can still be writing it and its bytes are proven to
-    match. Failing that it goes back where it was, or, if the path has also moved
-    on, it stays in the work directory and the run says so. Totals live here
-    because a batch outlives the group that started it."""
+    writer scan. See docs/architecture.md#concurrent-writers for the
+    settlement policy. Totals live here because a batch outlives the group
+    that started it."""
 
     def __init__(
         self,
@@ -704,11 +697,9 @@ class _Swaps:
     def flush(self) -> None:
         """Settle every pending swap against one writer scan after all swaps.
 
-        The displaced files have lost their names in the user tree, so a new
-        open there reaches the clone. A reader that already held a displaced
-        inode can keep reading the identical bytes. Without root, blind spots
-        are reported so per-user runs can proceed. A root run that cannot see
-        a process undoes the batch, and blind_report says which process and why.
+        A new open at the swapped path reaches the clone. A late hard link
+        can still reach the displaced inode. Blind spots are reported, and a
+        root run treats them as an unverified batch.
         """
         if not self._pending:
             return
@@ -751,8 +742,7 @@ class _Swaps:
                 self.reclaimed_logical += s.logical
                 self.reclaimed_allocated += s.allocated
             else:
-                # Someone wrote the path after the swap. Theirs is the newest
-                # version, so it stands and the old original is not needed.
+                # The saved clone state no longer describes the live path.
                 self._skips.add(
                     SkipKind.CHANGED, s.dup, "written after the swap; left as written"
                 )
@@ -779,8 +769,7 @@ class _Swaps:
             self._keep(s, "the path changed while the original was being restored")
 
     def _keep(self, s: _Swap, why: str) -> None:
-        """The one outcome that needs a person: two versions exist and nothing can
-        say which matters, so neither is deleted. Logged whatever the verbosity."""
+        """Point the operator to the work path when settlement cannot finish."""
         self._log(
             f"warning: {_display_path(s.dup)}: {why}. "
             f"Check {_display_path(self._work_dir)}/{s.tmp_name}; "

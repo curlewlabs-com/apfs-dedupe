@@ -2,12 +2,10 @@
 
 `apfs-dedupe` runs as root and rewrites files in place across user home
 directories, so its safety properties are part of its security surface. The
-apply is symlink-safe and anchored to a directory file descriptor, content is
-re-verified against a frozen clone immediately before each atomic swap, an
-original is deleted only after a scan of every process and a second compare, and a
-crash leaves both versions on disk. Concurrent writers are handled as far as macOS
-allows, and the README states what remains. The README "Safety" section and
-[`docs/architecture.md`](docs/architecture.md) document the full threat model.
+apply anchors swaps to a directory file descriptor and re-verifies content
+before each atomic swap. The [Safety section](README.md#safety) and
+[architecture guide](docs/architecture.md#concurrent-writers) describe what the
+settlement checks cover and the remaining risks to live data.
 
 ## Supported versions
 

@@ -195,7 +195,8 @@ What can still go wrong:
 Three outcomes need your attention, and the run reports each, with or without
 `--verbose`. The plan and engine diagnostics display literal backslashes as
 `\\` and control characters as escapes such as `\n`. Use the actual filename
-when opening a path from a diagnostic.
+when opening a path from a diagnostic. Save stderr for these recovery paths
+when recording any apply, even if the command exits successfully.
 
 - **`warning: ... Check <path>`**: a swap could not be settled or cleaned up.
   Check the named file in the work directory (`<scope>/.apfsdedupe-work`) for
@@ -208,16 +209,15 @@ when opening a path from a diagnostic.
   one is not the one they hold.
 - **`warning: ... could not remove the unused clone <path>`**: a copy made for a
   swap that did not happen, which something prevented the run from deleting. It
-  never replaced your file and holds only the canonical's bytes; delete it once
-  no run is using the work directory (`chflags nouchg` and `chmod -N` first if it
-  is protected).
+  never replaced your file, but may hold metadata copied from the duplicate.
+  With no run using the work directory, confirm that any data and metadata you
+  need are available elsewhere before clearing protections or removing it.
 - **`warning: running as root, but N process(es) could not be checked`**: this should
   not happen. The run lists affected processes and reasons up to a reporting
   limit. It restores displaced originals it could not verify or keeps them for
   recovery. Check any reported work paths. The `Nothing was lost` message can
-  accompany a rollback that discards changes to the clone. Save stderr as well
-  as the stdout summary so any reported recovery path is visible, even if the
-  command exits successfully. Please report the warning.
+  accompany a rollback that discards changes to the clone. Please report the
+  warning.
 
 `--exclude` is the only complete protection for a tree: a file a run does not touch
 cannot be affected. For most trees that should not be necessary. It decides what a
@@ -353,7 +353,7 @@ summary or snapshot advice, and exits 0 (see `--no-cache`):
 
 ```sh
 ./apfs-dedupe.sh > plan.txt                      # dry-run plan + summary saved; progress on screen
-./apfs-dedupe.sh --apply --verbose > clones.txt   # full per-file apply record on disk
+./apfs-dedupe.sh --apply --verbose > clones.txt 2> apply-diagnostics.txt
 ./apfs-dedupe.sh --verbose ...                    # also list every skipped file (else summarized)
 ```
 
