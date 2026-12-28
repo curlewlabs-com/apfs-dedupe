@@ -120,7 +120,9 @@ files can't be modified in any case (they would simply error and be skipped).
   skipped, never forced: the summary counts them by reason, and `--verbose`
   names each.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
-- **Never breaks hard links.**
+- Apply can lose a metadata edit (including changes to extended attributes,
+  ACLs, and resource forks) made between the metadata copy and the swap, or
+  split a hard link created between the last link-count check and the swap.
 - **Reports allocated space separately from logical bytes.** Sparse and
   APFS-compressed files can be much larger logically than the blocks they occupy,
   so summaries lead with the estimated allocated bytes reclaimed and keep the
