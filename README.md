@@ -378,6 +378,9 @@ reports the error so you can retry. An already absent job can still be cleaned u
 Run a per-user uninstall as the account that installed the agent. If launchd
 cannot inspect the agent from an SSH session, retry after logging in at the GUI.
 
+Installation and `--print` require macOS 15 or newer, APFS scopes, and
+`fclones` on the scheduled job's PATH.
+
 `install-daily.sh` sets up a scheduled run so duplicates created since the last
 run are reclaimed automatically.
 

@@ -303,22 +303,14 @@ if [ -n "${APFS_DEDUPE_LOGFILE:-}" ]; then
     rotate_log "$APFS_DEDUPE_LOGFILE"
 fi
 
-# The apply relies on CLONE_NOFOLLOW_ANY for symlink-safe path resolution, which
-# Apple's <sys/clonefile.h> first defines in macOS 15; on older systems that flag
-# bit is silently ignored -- degrading the safety to nothing -- so refuse apply
-# mode rather than clone unsafely. (O_NOFOLLOW_ANY is older, macOS 11, but
-# CLONE_NOFOLLOW_ANY is the binding floor.) Dry-run uses none of it and works on
-# any macOS version (the Darwin check above still keeps this macOS-only). This is
-# a fast precheck; lib/apply.py enforces the same floor itself, since it is
-# independently runnable as root.
-# (min of {version,15} == 15 iff version >= 15; sort -V handles 15 vs 26 and the
-# legacy 10.x ordering correctly.)
+HERE=$(
+    unset CDPATH
+    cd -- "$(dirname -- "$0")" && pwd
+)
 if [ -n "$APPLY" ]; then
-    OS_VER=$(sw_vers -productVersion 2>/dev/null || echo 0)
-    if [ "$(printf '%s\n15\n' "$OS_VER" | sort -V | head -n1)" != "15" ]; then
-        echo "error: --apply requires macOS 15+ for symlink-safe cloning (this is macOS $OS_VER)." >&2
-        exit 1
-    fi
+    # shellcheck source=lib/apply_requirements.sh
+    . "$HERE/lib/apply_requirements.sh"
+    require_apply_macos || exit 1
 fi
 
 # Default to /Users when no --scope was given.
@@ -360,10 +352,6 @@ if [ -z "$ALLOW_ROOT" ]; then
     done
 fi
 USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
 # A first scope that lib/cache_scope.sh recognises as fclones' hash cache, or
 # inside it, is refused; install-daily.sh refuses the same at install time.
 # shellcheck source=lib/cache_scope.sh

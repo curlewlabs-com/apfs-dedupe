@@ -764,6 +764,7 @@ esac
 sudo_path="$d/old:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$d/brew"
 ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
+ln -s "$d/bin/fclones" "$d/brew/fclones"
 expected=$("$d/brew/python3" -c 'import sys; print(sys.executable)')
 rc=0
 env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --system --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
@@ -776,6 +777,77 @@ if [ "$rc" -eq 0 ] && [ -e "$d/fclones-ran" ]; then
     pass "interpreter: a job with no recorded interpreter runs with the python3 in a Homebrew prefix"
 else
     fail "interpreter: a job with no recorded interpreter did not run (rc=$rc)"
+fi
+
+# A preview is the same preflight a scheduled apply must pass before launchd
+# receives it, and lets the tests exercise rejection without installing a job.
+# Check the OS floor directly because the installer must use Apple's
+# version command even when tool directories are on its PATH.
+# shellcheck source=lib/apply_requirements.sh
+. "$HERE/../lib/apply_requirements.sh"
+for unsupported in 14.7 unknown; do
+    if macos_supports_apply "$unsupported"; then
+        fail "install preflight: the macOS floor accepts $unsupported"
+    else
+        pass "install preflight: the macOS floor rejects $unsupported"
+    fi
+done
+if macos_supports_apply 15.0; then
+    pass "install preflight: the macOS floor accepts 15.0"
+else
+    fail "install preflight: the macOS floor rejects 15.0"
+fi
+
+d="$WORK/install-requirements"
+mkdir -p "$d/scope" "$d/bin"
+test_python=$(python3 -c 'import sys; print(sys.executable)')
+expect_unschedulable() {
+    reason=$1
+    shift
+    rc=0
+    diagnostic=$("$@" 2>&1 >"$d/refused.plist") || rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -s "$d/refused.plist" ]; then
+        case "$diagnostic" in
+            *"$reason"*) pass "install preflight: refuses $reason" ;;
+            *) fail "install preflight: wrong diagnostic for $reason ($diagnostic)" ;;
+        esac
+    else
+        fail "install preflight: generated a job for $reason (rc=$rc, $diagnostic)"
+    fi
+}
+
+# The preview check should ignore the caller's Python module search path,
+# just as the scheduled command does.
+mkdir "$d/pythonpath"
+printf '%s\n' 'raise AssertionError("ctypes import was shadowed")' >"$d/pythonpath/ctypes.py"
+if PYTHONPATH="$d/pythonpath" APFS_DEDUPE_PYTHON="$test_python" \
+    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/isolated.plist"; then
+    pass "install preflight: the filesystem check ignores PYTHONPATH"
+else
+    fail "install preflight: PYTHONPATH affected the filesystem check"
+fi
+
+expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
+    "$HERE/../install-daily.sh" --system --print --scope "$d/scope"
+
+# Package directories belong on the scanner's PATH, but cannot supply
+# the command that decides whether an apply is safe on this version of macOS.
+cat >"$d/bin/sw_vers" <<EOF
+#!/bin/sh
+: >"$d/sw-vers-ran"
+printf '%s\n' 14.7
+EOF
+chmod +x "$d/bin/sw_vers"
+if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" APFS_DEDUPE_PYTHON="$test_python" \
+    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
+    recorded_path=$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/job.plist")
+    case ":$recorded_path:" in
+        *":$d/bin:"*) pass "install preflight: ignores sw_vers from the scheduled PATH" ;;
+        *) fail "install preflight: the job PATH did not contain the sw_vers fixture" ;;
+    esac
+else
+    fail "install preflight: a PATH-provided sw_vers affected the macOS check"
 fi
 
 # ---- the dry-run plan and the --apply audit trail go to STDOUT (so '> file'
@@ -2237,6 +2309,8 @@ case "$rc:$out" in
     1:*"$s"*"msdos"*"APFS"*) pass "non-APFS: dry-run refuses FAT32, naming the scope and filesystem" ;;
     *) fail "non-APFS: unexpected response (rc=$rc, got: $out)" ;;
 esac
+expect_unschedulable "uses msdos. An APFS volume is required." \
+    "$HERE/../install-daily.sh" --print --scope "$s"
 /usr/bin/hdiutil detach -quiet "$FAT_MOUNT"
 FAT_MOUNT=""
 

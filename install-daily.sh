@@ -296,6 +296,22 @@ job_path() {
     printf '%s' "$p"
 }
 
+if [ "$ACTION" != uninstall ]; then
+    # shellcheck source=lib/apply_requirements.sh
+    . "$HERE/lib/apply_requirements.sh"
+    require_apply_macos || exit 1
+
+    "$PYTHON" -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+
+    JOB_PATH=$(job_path)
+    # A relative PATH entry is evaluated from launchd's working directory,
+    # and functions from the installing shell are not available in the job.
+    if ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
+        echo "error: fclones not found on the scheduled job's PATH ($JOB_PATH)." >&2
+        exit 1
+    fi
+fi
+
 gen_plist() {
     cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -315,7 +331,7 @@ $WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>$(xml_escape "$(job_path)")</string>
+        <string>$(xml_escape "$JOB_PATH")</string>
         <key>APFS_DEDUPE_PYTHON</key>
         <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML
     </dict>
