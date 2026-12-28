@@ -620,6 +620,36 @@ else
     fail "excludes: glob was expanded against the cwd (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
 fi
 
+# Pin the documented recursive example against real fclones in both scan paths.
+# Separate pairs catch a regression that misses either the root or a subdirectory.
+d="$WORK/exclude-recursive"
+mkdir -p "$d/cwd" "$d/scope/nested"
+printf 'root disk image\n' >"$d/scope/root-a.iso"
+cp "$d/scope/root-a.iso" "$d/scope/root-b.iso"
+printf 'nested disk image\n' >"$d/scope/nested/nested-a.iso"
+cp "$d/scope/nested/nested-a.iso" "$d/scope/nested/nested-b.iso"
+printf 'other file\n' >"$d/scope/keep-a"
+cp "$d/scope/keep-a" "$d/scope/keep-b"
+cp -c "$d/scope/keep-a" "$d/scope/keep-c" # force the default scan through fclones --stdin
+for option in '' --no-prefilter; do
+    set -- --scope "$d/scope" --min 1 --no-cache
+    if [ -n "$option" ]; then
+        set -- "$@" "$option"
+    fi
+    out=$(cd "$d/cwd" && "$SCRIPT" "$@" --exclude='**/*.iso' 2>/dev/null)
+    case "$out" in
+        *"would clone "*".iso"*) fail "excludes: the recursive glob left an ISO in the plan ($option)" ;;
+        *"would clone "*"keep-a"*"keep-b"*) pass "excludes: the recursive glob excludes root and nested ISOs ($option)" ;;
+        *) fail "excludes: the duplicate control files did not reach the plan ($option)" ;;
+    esac
+    if [ -z "$option" ]; then
+        case "$out" in
+            *"not re-hashed:"*) ;;
+            *) fail "excludes: the prefiltered scan did not withhold the existing clone" ;;
+        esac
+    fi
+done
+
 # ---- install-daily.sh --exclude reaches fclones through the installed job ----
 # The installer writes each --exclude into the launchd job's ProgramArguments,
 # and the job's wrapper hands it on to fclones. A glob broken on the way - split

@@ -249,8 +249,12 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   small content-addressed files (git objects, build caches) where savings
   concentrate there get deduped too. Scans and clones far more files; an explicit
   `--min` overrides it.
-- `--exclude GLOB` - skip paths matching `GLOB`, e.g. `--exclude '*.iso'`; quote it
-  so your shell doesn't expand it first. Repeatable.
+- `--exclude GLOB` - pass a path glob to `fclones`. A bare `*.iso` starts at the
+  working directory. Use `--exclude '**/*.iso'` to match nested ISO paths.
+  `fclones` also checks prefixes when opening a directory or an individual
+  path supplied by the prefilter. For example, it can skip `archive.iso.bak`
+  in those cases. Quote the glob so your shell doesn't expand it first.
+  Repeatable.
 - `--allow-root` - permit scanning `/` or the data-volume root (refused by default;
   the tool is meant for `/Users`).
 - `--include-cloud` - also scan cloud-backed roots (iCloud Drive,
