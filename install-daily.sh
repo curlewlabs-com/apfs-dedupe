@@ -385,8 +385,42 @@ if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# A sudo invocation can keep the caller's HOME while switching to gui/0.
+# Per-user operations must target the same account on disk and in launchd.
+if [ "$MODE" = user ] && [ "$(id -u)" -eq 0 ]; then
+    if [ "$ACTION" = uninstall ]; then
+        echo "error: uninstall the per-user agent as the account that installed it." >&2
+    else
+        echo "error: run this as your normal user, not root." >&2
+        echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
+        echo "       privileges; for an all-users root sweep use: sudo $0 --system." >&2
+    fi
+    exit 1
+fi
+
 if [ "$ACTION" = "uninstall" ]; then
-    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    service="$DOMAIN/$LABEL"
+    if ! unload_error=$(launchctl bootout "$service" 2>&1); then
+        print_status=0
+        launchctl print "$service" >/dev/null 2>&1 || print_status=$?
+        # A LaunchAgent can be staged on disk while its GUI domain is absent.
+        # On headless Macs launchctl can report the service lookup as 125;
+        # allow cleanup only when the domain lookup also confirms it is absent.
+        if [ "$MODE:$print_status" = "user:125" ]; then
+            domain_status=0
+            launchctl print "$DOMAIN" >/dev/null 2>&1 || domain_status=$?
+            [ "$domain_status" -ne 112 ] || print_status=112
+        fi
+        # 113 means no such service. For a per-user agent, 112 also means
+        # no such domain. Anything else could leave a daily apply registered.
+        case "$MODE:$print_status" in
+            *:113 | user:112) ;;
+            *)
+                printf 'error: could not unload %s: %s\n' "$service" "$unload_error" >&2
+                exit 1
+                ;;
+        esac
+    fi
     rm -f "$PLIST"
     if [ "$MODE" = "system" ]; then
         rm -f "$NEWSYSLOG_CONF"
@@ -411,17 +445,6 @@ if [ "$ACTION" = "uninstall" ]; then
     exit 0
 fi
 
-# install
-# The per-user agent runs as you and needs no privileges; installing it as root
-# would schedule the daily --apply under root (gui/0, /var/root) instead. Refuse
-# that -- the --system daemon is the supported way to run the sweep as root. The
-# --uninstall path above stays usable as any user for cleanup.
-if [ "$MODE" != "system" ] && [ "$(id -u)" -eq 0 ]; then
-    echo "error: run this as your normal user, not root." >&2
-    echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
-    echo "       privileges; for an all-users root sweep use: sudo $0 --system." >&2
-    exit 1
-fi
 [ -x "$TOOL" ] || {
     echo "error: $TOOL not found or not executable." >&2
     exit 1

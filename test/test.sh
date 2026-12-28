@@ -2402,9 +2402,19 @@ assert_eq "scope in cache: the installer accepts a scope the locale cannot decod
 # one inside the cache or one since removed, whichever side of --uninstall it
 # is on. A stub launchctl and a scratch HOME keep it off the real agent.
 mkdir -p "$d/bin"
+agent_domain="gui/$(id -u)"
+agent_service="$agent_domain/com.curlewlabs.apfs-dedupe.daily"
 cat >"$d/bin/launchctl" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >>"$d/launchctl.log"
+case "\$1:\$2:\${UNINSTALL_TEST_STATE:-}" in
+    bootout:$agent_service:?*) printf '%s\n' 'Boot-out failed: 5' >&2; exit 5 ;;
+    print:$agent_service:loaded | print:$agent_domain:ambiguous) exit 0 ;;
+    print:$agent_service:unknown) exit 5 ;;
+    print:$agent_service:no-domain | print:$agent_domain:missing-gui) exit 112 ;;
+    print:$agent_service:headless | print:$agent_domain:headless | print:$agent_service:ambiguous | print:$agent_service:missing-gui) exit 125 ;;
+    print:*) exit 113 ;;
+esac
 EOF
 chmod +x "$d/bin/launchctl"
 for order in scope-first uninstall-first; do
@@ -2436,8 +2446,56 @@ fill_uninstall_cache() {
 }
 uninstall() {
     rc=0
-    out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
+    out=$(UNINSTALL_TEST_STATE="${1:-}" UNINSTALL_TEST_ROOT="${2:-}" \
+        HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
 }
+# Simulate sudo preserving HOME. The root UID names a different GUI domain
+# from the account whose plist and cache are in the scratch home.
+cat >"$d/bin/id" <<'EOF'
+#!/bin/sh
+if [ "${UNINSTALL_TEST_ROOT:-}" = yes ] && [ "$1" = -u ]; then
+    printf '%s\n' 0
+else
+    exec /usr/bin/id "$@"
+fi
+EOF
+chmod +x "$d/bin/id"
+# Keep the plist and its cache while an apply job may still be running.
+agent_plist="$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
+for state in loaded unknown ambiguous headless; do
+    : >"$agent_plist"
+    fill_uninstall_cache
+    uninstall "$state"
+    if [ "$rc" -ne 0 ] && [ -f "$agent_plist" ] && [ -f "$uc/db" ]; then
+        case "$out" in
+            *'Boot-out failed: 5'*) pass "uninstall: keeps the plist and cache when launchd status is $state" ;;
+            *) fail "uninstall: did not report the bootout error ($out)" ;;
+        esac
+    else
+        fail "uninstall: reported removal or deleted job state when launchd status is $state (rc=$rc, $out)"
+    fi
+done
+for state in absent no-domain missing-gui; do
+    : >"$agent_plist"
+    fill_uninstall_cache
+    uninstall "$state"
+    if [ "$rc" -eq 0 ] && [ ! -e "$agent_plist" ] && [ ! -e "$uc/db" ]; then
+        pass "uninstall: removes an inactive job and its cache ($state)"
+    else
+        fail "uninstall: could not remove the inactive job ($state, rc=$rc, $out)"
+    fi
+done
+: >"$agent_plist"
+fill_uninstall_cache
+uninstall absent yes
+if [ "$rc" -ne 0 ] && [ -f "$agent_plist" ] && [ -f "$uc/db" ]; then
+    case "$out" in
+        *"as the account that installed it"*) pass "uninstall: sudo with a preserved home cannot remove the caller's agent" ;;
+        *) fail "uninstall: did not report the account mismatch ($out)" ;;
+    esac
+else
+    fail "uninstall: root reported removal or deleted the caller's job state (rc=$rc, $out)"
+fi
 fill_uninstall_cache
 uninstall
 case "$rc:$out" in

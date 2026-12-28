@@ -373,6 +373,11 @@ deletes snapshots; that's your call).
 
 ## Schedule a daily run
 
+If launchd fails to unload an existing job, `--uninstall` keeps its plist and
+reports the error so you can retry. An already absent job can still be cleaned up.
+Run a per-user uninstall as the account that installed the agent. If launchd
+cannot inspect the agent from an SSH session, retry after logging in at the GUI.
+
 `install-daily.sh` sets up a scheduled run so duplicates created since the last
 run are reclaimed automatically.
 
