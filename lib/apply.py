@@ -1256,8 +1256,8 @@ def _main(held: list[int]) -> int:
                 return BUSY_STATUS if args.report_busy else 0
             if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
-                    "error: cannot detect open files on this macOS version, so a swap "
-                    "could lose a writer's data; refusing to apply.",
+                    "error: the writer probe could not verify open file and writable mapping "
+                    "detection. Refusing to apply because a swap could lose a writer's data.",
                     file=sys.stderr,
                 )
                 return 1

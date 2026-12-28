@@ -10,6 +10,7 @@ import mmap
 import os
 import secrets
 import struct
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 from apfs_syscalls import libsystem
@@ -65,6 +66,20 @@ libsystem.proc_pidfdinfo.restype = ctypes.c_int
 # int proc_name(int pid, void *buffer, uint32_t buffersize)
 libsystem.proc_name.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
 libsystem.proc_name.restype = ctypes.c_int
+# Python's mmap keeps a duplicate fd on supported versions such as 3.12, so
+# the startup probe needs the native mapping to exercise the map walk alone.
+libsystem.mmap.argtypes = (
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int64,
+)
+libsystem.mmap.restype = ctypes.c_void_p
+libsystem.munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+libsystem.munmap.restype = ctypes.c_int
+_MAP_FAILED = ctypes.c_void_p(-1).value
 
 
 class BlindSpot(NamedTuple):
@@ -165,6 +180,12 @@ def scan_writers(maps: bool) -> WriterScan:
     return WriterScan(files, blind)
 
 
+def _unmap_probe(address: int | None, length: int) -> None:
+    if libsystem.munmap(address, length) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"cannot unmap the writer probe: {os.strerror(error)}")
+
+
 def writer_scan_works(work_fd: int) -> bool:
     """Prove the scan sees a real writer and a real writable mapping, using this
     process as the subject. This is the protection that stops a run from losing
@@ -173,26 +194,38 @@ def writer_scan_works(work_fd: int) -> bool:
     opened = cast("Basename", ".apfsdedupe-" + secrets.token_hex(16))
     mapped = cast("Basename", ".apfsdedupe-" + secrets.token_hex(16))
     flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC
-    open_fd = os.open(opened, flags, 0o600, dir_fd=work_fd)
-    map_fd = os.open(mapped, flags, 0o600, dir_fd=work_fd)
-    try:
-        os.write(map_fd, b"x")
-        mapping = mmap.mmap(map_fd, 1)
+    with ExitStack() as cleanup:
+        open_fd = os.open(opened, flags, 0o600, dir_fd=work_fd)
+        cleanup.callback(os.unlink, opened, dir_fd=work_fd)
+        cleanup.callback(os.close, open_fd)
+        map_fd = os.open(mapped, flags, 0o600, dir_fd=work_fd)
+        cleanup.callback(os.unlink, mapped, dir_fd=work_fd)
         try:
-            os.close(map_fd)
-            map_fd = -1
-            st_opened = os.fstat(open_fd)
-            st_mapped = os.stat(mapped, dir_fd=work_fd)
-            files = scan_writers(maps=True).files
-            return (st_opened.st_dev, st_opened.st_ino) in files and (
-                st_mapped.st_dev,
-                st_mapped.st_ino,
-            ) in files
+            length = os.write(map_fd, b"x")
+            st_mapped = os.fstat(map_fd)
+            address: int | None = libsystem.mmap(
+                None,
+                length,
+                mmap.PROT_READ | mmap.PROT_WRITE,
+                mmap.MAP_SHARED,
+                map_fd,
+                0,
+            )
+            if address == _MAP_FAILED:
+                error = ctypes.get_errno()
+                raise OSError(
+                    error, f"cannot map the writer probe: {os.strerror(error)}"
+                )
+            cleanup.callback(_unmap_probe, address, length)
         finally:
-            mapping.close()
-    finally:
-        os.close(open_fd)
-        if map_fd >= 0:
             os.close(map_fd)
-        os.unlink(opened, dir_fd=work_fd)
-        os.unlink(mapped, dir_fd=work_fd)
+
+        st_opened = os.fstat(open_fd)
+        opened_id = (st_opened.st_dev, st_opened.st_ino)
+        mapped_id = (st_mapped.st_dev, st_mapped.st_ino)
+        fd_files = scan_writers(maps=False).files
+        return (
+            opened_id in fd_files
+            and mapped_id not in fd_files
+            and mapped_id in scan_writers(maps=True).files
+        )

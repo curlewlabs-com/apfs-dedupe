@@ -216,7 +216,9 @@ only cost is leaving an in-use file for another night.
 **Blind spots are never silent.** The structs `libproc` returns are parsed by offset,
 and a layout change in a future macOS would make the scan quietly report nothing, so
 every `--apply` first proves the scan can see a real writer and a real mapping, and
-refuses to run if it cannot. As root every process should be readable. One that is not
+refuses to run if it cannot. The mapping probe closes its file descriptor before
+either scan so a working descriptor scan cannot mask a broken map walk.
+As root every process should be readable. One that is not
 is named in the summary with its reason, and every swap in that batch is undone rather
 than trusted. Without root other users' processes cannot be read at all, and refusing
 would make per-user runs useless, so the run proceeds and the summary states the cost.

@@ -407,6 +407,17 @@ def main() -> int:
             not writer_scan.writer_scan_works(f.work_fd),
         )
         restore()
+
+        # A working descriptor scan alone cannot prove mappings are visible.
+        real_scan = writer_scan.scan_writers
+        restore = with_hooks(scan=lambda _maps: real_scan(maps=False))
+        try:
+            check(
+                "self-check fails if only descriptors can be seen",
+                not writer_scan.writer_scan_works(f.work_fd),
+            )
+        finally:
+            restore()
         check("self-check leaves nothing behind", f.work_files() == [])
 
         # A batch must survive its group and settle all at once: many swaps, one scan.
