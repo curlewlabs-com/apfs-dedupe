@@ -483,12 +483,13 @@ non-empty file daily.
 
 Use absolute paths to CPython 3.12+ and native fclones. Keep the checkout and
 tools root-owned on the startup disk, without group/other writes or ACLs.
-Stop the job before updating Python in place. Python.org installation can grant
-group writes. Restore the protections and preview again before reinstalling.
+Before updating Python in place, successfully uninstall the job with
+`sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant
+group writes. Restore the protections and preview before reinstalling.
 
 Trust the installer you invoke with `sudo`, the binaries you supply, and any
-dependencies they load outside the checked trees. A refused reinstall leaves
-the existing job in place. System removal works without the old tools. It clears
+dependencies they load outside the checked trees. A preflight refusal leaves the
+existing job in place. System removal works without the old tools. It clears
 the root cache only when supplied with a trusted deployment and Python.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
