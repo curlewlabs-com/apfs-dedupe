@@ -212,13 +212,11 @@ unsafe_path() {
 
 startup_device() {
     # With ownership disabled, macOS can report misleading file owners.
-    if info=$(/usr/sbin/diskutil info -plist "$1") \
+    info=$(/usr/sbin/diskutil info -plist "$1") \
         && [ "$(printf '%s' "$info" | /usr/bin/plutil -extract GlobalPermissionsEnabled raw -expect bool -o - -)" = true ] \
-        && bad=$(/usr/bin/find -P "$1" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) && [ -z "$bad" ]; then
-        /usr/bin/stat -f %d "$1"
-    else
-        unsafe_path "$1" "cannot confirm startup volume ownership"
-    fi
+        && bad=$(/usr/bin/find -P "$1" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) \
+        && [ -z "$bad" ] || unsafe_path "$1" "cannot confirm startup volume ownership" || return 1
+    /usr/bin/stat -f %d "$1"
 }
 
 trusted_path() (
@@ -300,9 +298,8 @@ system_preflight() {
     done
     PYTHON_ROOT=$(trusted_path "${APFS_DEDUPE_PYTHON_ROOT:?set the absolute Python installation directory}") \
         && trusted_tree "$PYTHON_ROOT" || return 1
-    for zip in "$PYTHON_ROOT"/lib/[Pp][Yy][Tt][Hh][Oo][Nn][0-9]*.[Zz][Ii][Pp]; do
-        [ ! -e "$zip" ] || [ -f "$zip" ] || unsafe_path "$zip" "expected a regular startup ZIP" || return 1
-    done
+    bad=$(/usr/bin/find -P "$PYTHON_ROOT" -iname 'python[0-9]*.zip' ! -exec /bin/test -f {} \; -print -quit) \
+        && [ -z "$bad" ] || unsafe_path "${bad:-$PYTHON_ROOT}" "expected a regular startup ZIP" || return 1
     PYTHON=$(trusted_path "${APFS_DEDUPE_PYTHON:?set the absolute Python executable}") || return 1
     [ "${PYTHON#"$PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $PYTHON_ROOT" || return 1
     if [ "$ACTION" != uninstall ]; then

@@ -429,7 +429,10 @@ done
 
 FCLONES=${APFS_DEDUPE_FCLONES:-fclones}
 command -v "$FCLONES" >/dev/null 2>&1 || {
-    echo "error: fclones not found -- install with: brew install fclones" >&2
+    case "$FCLONES" in
+        fclones) echo "error: fclones not found -- install with: brew install fclones" ;;
+        *) printf 'error: pinned fclones not found at %s. Restore it or reinstall the job.\n' "$FCLONES" ;;
+    esac >&2
     exit 1
 }
 

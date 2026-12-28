@@ -867,7 +867,7 @@ expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 cp "$HERE/../install-daily.sh" "$d/install-daily.sh"
 expect_unschedulable 'unsafe --system path: /private/tmp (' "$d/install-daily.sh" --system --print
 expect_unschedulable 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh" --system --print
-expect_unschedulable 'unsafe --system path:' "$HERE/../install-daily.sh" --system --print
+[ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unschedulable 'unsafe --system path:' "$HERE/../install-daily.sh" --system --print
 
 # Package directories belong on the scanner's PATH, but cannot supply
 # the command that decides whether an apply is safe on this version of macOS.
