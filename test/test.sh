@@ -2010,10 +2010,12 @@ assert_eq "prefilter: the canonical is the one a full hash picks" \
 # ---- fclones' hash cache is on by default, and --no-cache turns it off ----
 d4="$WORK/cache"
 mkdir -p "$d4/scope"
-PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d4/scope" >/dev/null 2>&1 || true
-if grep -qxF -- '--cache' "$d/argv"; then pass "cache: fclones' hash cache is used by default"; else fail "cache: --cache not passed (argv: $(tr '\n' '|' <"$d/argv"))"; fi
-PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d4/scope" --no-cache >/dev/null 2>&1 || true
-if grep -qxF -- '--cache' "$d/argv"; then fail "cache: --no-cache still passed --cache"; else pass "cache: --no-cache leaves the cache off"; fi
+: >"$d/argv"
+if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" >/dev/null 2>&1 \
+    && grep -qxF -- '--cache' "$d/argv"; then pass "cache: the pinned scanner receives --cache by default"; else fail "cache: the pinned scanner did not run with --cache"; fi
+: >"$d/argv"
+if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" --no-cache >/dev/null 2>&1 \
+    && [ -s "$d/argv" ] && ! grep -qxF -- '--cache' "$d/argv"; then pass "cache: --no-cache runs the pinned scanner without --cache"; else fail "cache: --no-cache did not run the pinned scanner without --cache"; fi
 
 # ---- the apply never destroys a concurrent write ----
 # Python rather than shell: the gaps are microseconds wide, so these cases wrap the

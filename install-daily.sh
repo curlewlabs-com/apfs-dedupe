@@ -11,9 +11,8 @@
 #   ./install-daily.sh --scope DIR                # per-user agent, custom scope (repeatable)
 #   ./install-daily.sh --print                    # preview what would be installed; install nothing
 #   ./install-daily.sh --uninstall                # remove the per-user agent
-#   sudo ./install-daily.sh --system              # all-users daemon; scope defaults to /Users
-#   sudo ./install-daily.sh --system --min 1      # all-users daemon; scan every non-empty file
-#   sudo ./install-daily.sh --system --exclude GLOB  # never clone paths matching GLOB; repeatable
+#   --system installs over /Users by default. For required environment settings
+#   and preview/install commands, see "Schedule a daily run" in the README.
 #   sudo ./install-daily.sh --system --uninstall  # remove the all-users daemon
 #
 # Both use the CLI's safe defaults: cloud-backed roots (so nothing is faulted
@@ -123,6 +122,7 @@ add_scope() {
 }
 
 MODE="user"
+FCLONES_ENV_XML=
 MIN=""
 ACTION="install"
 # Each option is taken off the front of the arguments as it is read; a scope's
@@ -223,12 +223,8 @@ startup_device() {
 
 trusted_path() (
     boundary=${2:-}
-    case "$1" in "$boundary"/*) ;; *)
-        unsafe_path "$1" "expected an absolute path inside ${boundary:-/}"
-        return 1
-        ;;
-    esac
     pending=${1#"$boundary"/}
+    [ "$pending" != "$1" ] || unsafe_path "$1" "expected an absolute path inside ${boundary:-/}" || return 1
     resolved=$boundary
     links=0
     while [ -n "$pending" ]; do
@@ -265,14 +261,13 @@ trusted_path() (
             "$boundary" | "$boundary"/*)
                 resolved=$boundary
                 target=${target#"$boundary"}
-                target=${target#/}
                 ;;
             /*)
                 unsafe_path "$entry" "link leaves $boundary"
                 return 1
                 ;;
         esac
-        pending=$target${pending:+/$pending}
+        pending=${target#/}${pending:+/$pending}
     done
     printf '%s\n' "${resolved:-/}"
 )
@@ -305,15 +300,11 @@ system_preflight() {
     done
     PYTHON_ROOT=$(trusted_path "${APFS_DEDUPE_PYTHON_ROOT:?set the absolute Python installation directory}") \
         && trusted_tree "$PYTHON_ROOT" || return 1
-    for zip in "$PYTHON_ROOT"/lib/python[0-9]*.zip; do
+    for zip in "$PYTHON_ROOT"/lib/[Pp][Yy][Tt][Hh][Oo][Nn][0-9]*.[Zz][Ii][Pp]; do
         [ ! -e "$zip" ] || [ -f "$zip" ] || unsafe_path "$zip" "expected a regular startup ZIP" || return 1
     done
     PYTHON=$(trusted_path "${APFS_DEDUPE_PYTHON:?set the absolute Python executable}") || return 1
-    case "$PYTHON" in "$PYTHON_ROOT"/*) ;; *)
-        unsafe_path "$PYTHON" "outside $PYTHON_ROOT"
-        return 1
-        ;;
-    esac
+    [ "${PYTHON#"$PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $PYTHON_ROOT" || return 1
     if [ "$ACTION" != uninstall ]; then
         FCLONES=$(trusted_path "${APFS_DEDUPE_FCLONES:?set the absolute fclones executable}") || return 1
         [ -f "$FCLONES" ] && [ -x "$FCLONES" ] || unsafe_path "$FCLONES" "expected an executable file" || return 1
@@ -332,6 +323,7 @@ if [ "$MODE" = user ]; then
     . "$HERE/lib/python.sh"
 elif [ "$ACTION" != uninstall ]; then
     system_preflight || exit 1
+    FCLONES_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>PYTHONNOUSERSITE</key>\n        <string>1</string>' "$(xml_escape "$FCLONES")")
 fi
 TOOL="$HERE/apfs-dedupe.sh"
 
@@ -342,15 +334,13 @@ TOOL="$HERE/apfs-dedupe.sh"
 # --apply and --scope SCOPE. The log-rotation split leans on the OS's own rotator
 # where it can reach: the root daemon log gets a newsyslog rule (NEWSYSLOG_CONF);
 # the agent log can't (newsyslog needs root the agent install refuses), so the
-# agent self-rotates and MODE_ENV_XML points it at its log via APFS_DEDUPE_LOGFILE.
+# agent self-rotates and LOG_ENV_XML points it at its log via APFS_DEDUPE_LOGFILE.
 if [ "$MODE" = "system" ]; then
     LABEL="com.curlewlabs.apfs-dedupe.system"
     PLIST="/Library/LaunchDaemons/$LABEL.plist"
     LOG="/Library/Logs/apfs-dedupe.log"
     NEWSYSLOG_CONF="/etc/newsyslog.d/com.curlewlabs.apfs-dedupe.conf"
-    if [ "$ACTION" != uninstall ]; then
-        MODE_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>PYTHONNOUSERSITE</key>\n        <string>1</string>' "$(xml_escape "$FCLONES")")
-    fi
+    LOG_ENV_XML=""
     DOMAIN="system"
     DEFAULT_SCOPE="/Users"
     : "${MIN:=1M}"
@@ -360,7 +350,7 @@ else
     PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
     LOG="$HOME/Library/Logs/apfs-dedupe.log"
     NEWSYSLOG_CONF=""
-    MODE_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
+    LOG_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
     DOMAIN="gui/$(id -u)"
     DEFAULT_SCOPE="$HOME"
     if [ -n "$MIN" ]; then
@@ -407,10 +397,6 @@ fi
 # Intel; APFS_DEDUPE_BREW_BINS) and system locations, so the job finds the same
 # tools the installing shell has.
 job_path() {
-    if [ "$MODE" = system ]; then
-        printf '%s' "$SYSTEM_PATH"
-        return
-    fi
     p=""
     for dir in $APFS_DEDUPE_BREW_BINS; do
         p="$p$dir:"
@@ -434,7 +420,8 @@ if [ "$ACTION" != uninstall ]; then
 
     "$PYTHON" -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
 
-    JOB_PATH=$(job_path)
+    JOB_PATH=$SYSTEM_PATH
+    [ "$MODE" = system ] || JOB_PATH=$(job_path)
     # A relative PATH entry is evaluated from launchd's working directory,
     # and functions from the installing shell are not available in the job.
     if [ "$MODE" = user ] && ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
@@ -464,7 +451,7 @@ $WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
         <key>PATH</key>
         <string>$(xml_escape "$JOB_PATH")</string>
         <key>APFS_DEDUPE_PYTHON</key>
-        <string>$(xml_escape "$PYTHON")</string>$MODE_ENV_XML
+        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML$FCLONES_ENV_XML
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -540,7 +527,7 @@ if [ "$MODE" = user ] && [ "$(id -u)" -eq 0 ]; then
     else
         echo "error: run this as your normal user, not root." >&2
         echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
-        echo "       privileges; for an all-users root sweep use: sudo $0 --system." >&2
+        echo "       privileges. For an all-users sweep, see the README's system setup." >&2
     fi
     exit 1
 fi

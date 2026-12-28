@@ -253,8 +253,8 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 ## Requirements
 
 Requires macOS on Apple silicon (APFS), `fclones`, and **Python 3.12 or newer**
-(for example `brew install python`). Both `apfs-dedupe.sh` and
-`install-daily.sh` take `python3` from `PATH` when it is new enough, and
+(for example `brew install python`). CLI and per-user scheduling take
+`python3` from `PATH` when it is new enough, and
 otherwise look for one in Homebrew's prefixes (`/opt/homebrew/bin`, then
 `/usr/local/bin`). The `/usr/bin/python3` macOS ships is older; if nothing newer
 is found, both refuse with a message naming where they looked. `--apply` additionally requires **macOS
@@ -334,7 +334,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   with or without `.generating`), then `db`, then `conf`, never following a
   link and never anything else in the directory. The same cache
   serves anyone who runs `fclones --cache` by hand, so their next run is cold
-  too. `install-daily.sh --uninstall` removes the same files and leaves the
+  too. Uninstall with a usable toolchain removes the same files and leaves the
   emptied directory. A run or an uninstall that finds the cache in use, or
   finds something there it would not remove where `fclones` expects its own
   files, leaves the cache as it is. One case is not ruled out: an
@@ -462,11 +462,12 @@ the run happens at the next wake.
 over all of `/Users`, covering every account:
 
 ```sh
-sudo ./install-daily.sh --system                 # scope defaults to /Users, --min 1M
-sudo ./install-daily.sh --system --min 1         # scan every non-empty file
-sudo ./install-daily.sh --system --exclude GLOB  # never clone paths matching GLOB (repeatable)
-./install-daily.sh --system --print              # preview what would be installed; install nothing
-sudo ./install-daily.sh --system --uninstall     # remove it
+# Example from a protected checkout with a versioned Python.org installation.
+export APFS_DEDUPE_PYTHON_ROOT=/Library/Frameworks/Python.framework/Versions/3.14
+export APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON_ROOT/bin/python3.14" APFS_DEDUPE_FCLONES=/Library/apfs-dedupe/bin/fclones
+./install-daily.sh --system --print
+sudo APFS_DEDUPE_PYTHON_ROOT="$APFS_DEDUPE_PYTHON_ROOT" APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON" APFS_DEDUPE_FCLONES="$APFS_DEDUPE_FCLONES" ./install-daily.sh --system
+sudo ./install-daily.sh --system --uninstall
 ```
 
 It runs **as root** whether or not anyone is logged in, writes
@@ -480,12 +481,10 @@ archives in place. The default system floor is `--min 1M` for
 whole-machine recurring runs; pass `--min 1` if you want the daemon to scan every
 non-empty file daily.
 
-For system install or preview, set `APFS_DEDUPE_PYTHON_ROOT` to the versioned
-Python.org CPython 3.12+ installation, `APFS_DEDUPE_PYTHON` to its absolute
-interpreter path, and `APFS_DEDUPE_FCLONES` to an absolute native binary path.
-Pass those assignments after `sudo` for install. The checkout and tools must be
-on the startup disk, root-owned, and free of group/other writes and ACLs. Re-run
-the installer after changing them and keep those protections in place.
+Use absolute paths to CPython 3.12+ and native fclones. Keep the checkout and
+tools root-owned on the startup disk, without group/other writes or ACLs.
+Stop the job before updating Python in place. Python.org installation can grant
+group writes. Restore the protections and preview again before reinstalling.
 
 Trust the installer you invoke with `sudo`, the binaries you supply, and any
 dependencies they load outside the checked trees. A refused reinstall leaves
