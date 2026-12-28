@@ -420,8 +420,9 @@ design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
 same files under the same lock (`cache_lock.py --clear`) and leaves the emptied
 directory: the user's `~/Library/Caches/fclones`, or root's,
-`/var/root/Library/Caches/fclones`, for the daemon. The wrapper and the
-installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
+`/var/root/Library/Caches/fclones` when system uninstall has trusted tools. The
+wrapper and installer refuse a first scope at or inside a cache
+(`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
 account and of root, wherever links lead. A cache reached some other way, or one

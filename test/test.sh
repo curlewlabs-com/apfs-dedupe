@@ -799,7 +799,7 @@ ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
 ln -s "$d/bin/fclones" "$d/brew/fclones"
 expected=$("$d/brew/python3" -c 'import sys; print(sys.executable)')
 rc=0
-env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --system --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
+env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
 recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job-sudo.plist" 2>/dev/null || true)
 assert_eq "interpreter: under a sudo PATH the installer records the python3 in a Homebrew prefix" "$rc:$recorded" "0:$expected"
 rm -f "$d/fclones-ran"
@@ -861,7 +861,13 @@ fi
 
 expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --system --print --scope "$d/scope"
+    "$HERE/../install-daily.sh" --print --scope "$d/scope"
+
+# A daemon must refuse before generating a job below an unsafe parent.
+cp "$HERE/../install-daily.sh" "$d/install-daily.sh"
+expect_unschedulable 'unsafe --system path: /private/tmp (' "$d/install-daily.sh" --system --print
+expect_unschedulable 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh" --system --print
+expect_unschedulable 'unsafe --system path:' "$HERE/../install-daily.sh" --system --print
 
 # Package directories belong on the scanner's PATH, but cannot supply
 # the command that decides whether an apply is safe on this version of macOS.

@@ -427,7 +427,8 @@ while [ "$argc" -gt 0 ]; do
     esac
 done
 
-command -v fclones >/dev/null 2>&1 || {
+FCLONES=${APFS_DEDUPE_FCLONES:-fclones}
+command -v "$FCLONES" >/dev/null 2>&1 || {
     echo "error: fclones not found -- install with: brew install fclones" >&2
     exit 1
 }
@@ -585,7 +586,7 @@ fclones_group() {
         lock_rc=0
         "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
             --note "$LOCKNOTE" -- \
-            fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
+            "$FCLONES" group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
         case "$lock_rc" in
             75)
@@ -596,7 +597,7 @@ fclones_group() {
             *) return "$lock_rc" ;;
         esac
     fi
-    fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
+    "$FCLONES" group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
 
 # The prefilter (lib/prefilter.py) lists the scopes first and holds back all but

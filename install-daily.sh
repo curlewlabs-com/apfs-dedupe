@@ -49,22 +49,15 @@
 # without limit: the daemon's root-owned log via a macOS-native newsyslog rule, the
 # agent's via size-capped self-rotation in apfs-dedupe.sh (newsyslog would need the
 # root the agent install refuses). See docs/architecture.md.
-#
-# Known limitation: the daemon uses the script and toolchain paths available at
-# install time, including Homebrew paths. That is fine for the intended
-# self-managed-machine use case; a future hardening pass can require root-owned
-# paths if this is aimed at adversarial multi-user hosts.
 set -eu
 
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
-TOOL="$HERE/apfs-dedupe.sh"
-# shellcheck source=lib/python.sh
-. "$HERE/lib/python.sh"
-# shellcheck source=lib/cache_scope.sh
-. "$HERE/lib/cache_scope.sh"
+SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+CALLER_PATH=${PATH:-$SYSTEM_PATH}
+# Option parsing also invokes commands before we know the final mode.
+export PATH="$SYSTEM_PATH"
+HERE=$(dirname -- "$0" && printf .)
+HERE=${HERE%??}
+case "$HERE" in /*) ;; *) HERE="$(pwd -P)/$HERE" ;; esac
 
 # Escape the three characters that would break the plist XML. Paths with spaces
 # are fine inside an XML <string>; &, <, > are not, so a home or repo path
@@ -212,6 +205,136 @@ while [ "$argc" -gt 0 ]; do
     esac
 done
 
+unsafe_path() {
+    printf 'error: unsafe --system path: %s (%s)\n' "$1" "$2" >&2
+    return 1
+}
+
+startup_device() {
+    # With ownership disabled, macOS can report misleading file owners.
+    if info=$(/usr/sbin/diskutil info -plist "$1") \
+        && [ "$(printf '%s' "$info" | /usr/bin/plutil -extract GlobalPermissionsEnabled raw -expect bool -o - -)" = true ] \
+        && bad=$(/usr/bin/find -P "$1" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) && [ -z "$bad" ]; then
+        /usr/bin/stat -f %d "$1"
+    else
+        unsafe_path "$1" "cannot confirm startup volume ownership"
+    fi
+}
+
+trusted_path() (
+    boundary=${2:-}
+    case "$1" in "$boundary"/*) ;; *)
+        unsafe_path "$1" "expected an absolute path inside ${boundary:-/}"
+        return 1
+        ;;
+    esac
+    pending=${1#"$boundary"/}
+    resolved=$boundary
+    links=0
+    while [ -n "$pending" ]; do
+        part=${pending%%/*}
+        pending=${pending#"$part"}
+        pending=${pending#/}
+        [ -d "${resolved:-/}" ] || unsafe_path "$resolved" "expected a directory" || return 1
+        case "$part" in
+            "" | .) continue ;;
+            ..)
+                [ -z "$boundary" ] || [ "$resolved" != "$boundary" ] || unsafe_path "$1" "outside $boundary" || return 1
+                resolved=${resolved%/*}
+                continue
+                ;;
+            *[[:cntrl:]]*)
+                unsafe_path "$1" "control character in path"
+                return 1
+                ;;
+        esac
+        entry="$resolved/$part"
+        device=$(/usr/bin/stat -f %d "$entry") \
+            && { [ "$device" = "$SYSTEM_DEVICE" ] || [ "$device" = "$DATA_DEVICE" ]; } \
+            && bad=$(/usr/bin/find -P "$entry" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) \
+            && [ -z "$bad" ] || unsafe_path "$entry" "expected a root-owned startup disk path without group/other writes or ACLs" || return 1
+        if [ ! -L "$entry" ]; then
+            resolved=$entry
+            continue
+        fi
+        links=$((links + 1))
+        [ "$links" -le 32 ] && target=$(/usr/bin/readlink -n "$entry" && printf .) \
+            || unsafe_path "$entry" "cannot resolve symlink" || return 1
+        target=${target%.}
+        case "$target" in
+            "$boundary" | "$boundary"/*)
+                resolved=$boundary
+                target=${target#"$boundary"}
+                target=${target#/}
+                ;;
+            /*)
+                unsafe_path "$entry" "link leaves $boundary"
+                return 1
+                ;;
+        esac
+        pending=$target${pending:+/$pending}
+    done
+    printf '%s\n' "${resolved:-/}"
+)
+
+trusted_tree() {
+    # Inspect entries before descending. A mounted directory can change which
+    # ownership rules apply even when its ancestors are on the startup disk.
+    # shellcheck disable=SC2016
+    bad=$(/usr/bin/find -P "$1" \( ! -uid 0 -o -acl -o -perm +022 -o -name '*[[:cntrl:]]*' \
+        -o ! \( -type d -o -type f -o -type l \) \
+        -o \( -type d ! -exec /bin/sh -c '[ "$(/usr/bin/stat -f %d "$3")" = "$1" ] ||
+            [ "$(/usr/bin/stat -f %d "$3")" = "$2" ]' sh "$SYSTEM_DEVICE" "$DATA_DEVICE" {} \; \) \) -print -quit) \
+        && [ -z "$bad" ] || unsafe_path "${bad:-$1}" "cannot trust tree entry" || return 1
+    symlinks=$(/usr/bin/find -P "$1" -type l -print) || return 1
+    while IFS= read -r link; do
+        [ -z "$link" ] || trusted_path "$link" "$1" >/dev/null || return 1
+    done <<LINKS
+$symlinks
+LINKS
+}
+
+system_preflight() {
+    SYSTEM_DEVICE=$(startup_device /) && DATA_DEVICE=$(startup_device /System/Volumes/Data) || return 1
+    HERE=$(trusted_path "$HERE") && lib=$(trusted_path "$HERE/lib" "$HERE") && trusted_tree "$lib" || return 1
+    [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
+        && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
+        || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
+    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py python.sh writer_scan.py; do
+        [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
+    done
+    PYTHON_ROOT=$(trusted_path "${APFS_DEDUPE_PYTHON_ROOT:?set the absolute Python installation directory}") \
+        && trusted_tree "$PYTHON_ROOT" || return 1
+    for zip in "$PYTHON_ROOT"/lib/python[0-9]*.zip; do
+        [ ! -e "$zip" ] || [ -f "$zip" ] || unsafe_path "$zip" "expected a regular startup ZIP" || return 1
+    done
+    PYTHON=$(trusted_path "${APFS_DEDUPE_PYTHON:?set the absolute Python executable}") || return 1
+    case "$PYTHON" in "$PYTHON_ROOT"/*) ;; *)
+        unsafe_path "$PYTHON" "outside $PYTHON_ROOT"
+        return 1
+        ;;
+    esac
+    if [ "$ACTION" != uninstall ]; then
+        FCLONES=$(trusted_path "${APFS_DEDUPE_FCLONES:?set the absolute fclones executable}") || return 1
+        [ -f "$FCLONES" ] && [ -x "$FCLONES" ] || unsafe_path "$FCLONES" "expected an executable file" || return 1
+    fi
+    [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || unsafe_path "$PYTHON" "expected an executable file" || return 1
+    /usr/bin/env -i PATH="$SYSTEM_PATH" "$PYTHON" -IS -c '
+import sys
+sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_prefix == sys.argv[1]))
+' "$PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $PYTHON_ROOT"
+}
+
+if [ "$MODE" = user ]; then
+    export PATH="$CALLER_PATH"
+    HERE=$(cd -- "$HERE" && pwd)
+    # shellcheck source=lib/python.sh
+    . "$HERE/lib/python.sh"
+elif [ "$ACTION" != uninstall ]; then
+    system_preflight || exit 1
+fi
+TOOL="$HERE/apfs-dedupe.sh"
+
 # Per-user agent (default) vs all-users daemon (--system) differ in launchd
 # domain, plist location, log path, default scope, default dedup work floor, and
 # how the log is bounded; see the header comment for the why. WORK_FLAGS_XML is
@@ -219,13 +342,15 @@ done
 # --apply and --scope SCOPE. The log-rotation split leans on the OS's own rotator
 # where it can reach: the root daemon log gets a newsyslog rule (NEWSYSLOG_CONF);
 # the agent log can't (newsyslog needs root the agent install refuses), so the
-# agent self-rotates and LOG_ENV_XML points it at its log via APFS_DEDUPE_LOGFILE.
+# agent self-rotates and MODE_ENV_XML points it at its log via APFS_DEDUPE_LOGFILE.
 if [ "$MODE" = "system" ]; then
     LABEL="com.curlewlabs.apfs-dedupe.system"
     PLIST="/Library/LaunchDaemons/$LABEL.plist"
     LOG="/Library/Logs/apfs-dedupe.log"
     NEWSYSLOG_CONF="/etc/newsyslog.d/com.curlewlabs.apfs-dedupe.conf"
-    LOG_ENV_XML=""
+    if [ "$ACTION" != uninstall ]; then
+        MODE_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>PYTHONNOUSERSITE</key>\n        <string>1</string>' "$(xml_escape "$FCLONES")")
+    fi
     DOMAIN="system"
     DEFAULT_SCOPE="/Users"
     : "${MIN:=1M}"
@@ -235,7 +360,7 @@ else
     PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
     LOG="$HOME/Library/Logs/apfs-dedupe.log"
     NEWSYSLOG_CONF=""
-    LOG_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
+    MODE_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
     DOMAIN="gui/$(id -u)"
     DEFAULT_SCOPE="$HOME"
     if [ -n "$MIN" ]; then
@@ -246,6 +371,8 @@ else
 fi
 
 if [ "$ACTION" != "uninstall" ]; then
+    # shellcheck source=lib/cache_scope.sh
+    . "$HERE/lib/cache_scope.sh"
     for scope in "$@"; do
         add_scope "$scope"
     done
@@ -258,7 +385,7 @@ fi
 # path in APFS_DEDUPE_PYTHON: launchd starts the job with a PATH of its own, on
 # which python3 can be another, older interpreter than the one found here.
 # --uninstall writes no job, so it needs none.
-if [ "$ACTION" != "uninstall" ]; then
+if [ "$MODE" = user ] && [ "$ACTION" != "uninstall" ]; then
     find_python || exit 1
     # The interpreter itself, as it names itself: what PATH found can be a
     # relative path, or a launcher such as a pyenv shim that picks its Python
@@ -273,13 +400,17 @@ if [ "$ACTION" != "uninstall" ]; then
     esac
 fi
 
-# PATH for the scheduled job. A LaunchAgent/LaunchDaemon inherits a minimal PATH
+# PATH for the LaunchAgent. launchd supplies a minimal PATH
 # that excludes Homebrew, where fclones is installed, so the job would fail
 # "fclones not found" without this. Prepend the dirs of the
 # fclones/python3 we can resolve now to the usual Homebrew (Apple-silicon and
 # Intel; APFS_DEDUPE_BREW_BINS) and system locations, so the job finds the same
 # tools the installing shell has.
 job_path() {
+    if [ "$MODE" = system ]; then
+        printf '%s' "$SYSTEM_PATH"
+        return
+    fi
     p=""
     for dir in $APFS_DEDUPE_BREW_BINS; do
         p="$p$dir:"
@@ -306,7 +437,7 @@ if [ "$ACTION" != uninstall ]; then
     JOB_PATH=$(job_path)
     # A relative PATH entry is evaluated from launchd's working directory,
     # and functions from the installing shell are not available in the job.
-    if ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
+    if [ "$MODE" = user ] && ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
         echo "error: fclones not found on the scheduled job's PATH ($JOB_PATH)." >&2
         exit 1
     fi
@@ -333,7 +464,7 @@ $WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
         <key>PATH</key>
         <string>$(xml_escape "$JOB_PATH")</string>
         <key>APFS_DEDUPE_PYTHON</key>
-        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML
+        <string>$(xml_escape "$PYTHON")</string>$MODE_ENV_XML
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -448,12 +579,14 @@ if [ "$ACTION" = "uninstall" ]; then
     # run clears past 4 GiB, under the same lock, and says what became of it. It
     # finds the cache as a run does, from $HOME; for the daemon, from root's
     # account with HOME unset, since sudo can pass on the caller's HOME.
-    if find_python 2>/dev/null; then
-        if [ "$MODE" = "system" ]; then
-            env -u HOME "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+    if [ "$MODE" = system ]; then
+        if [ -n "${APFS_DEDUPE_PYTHON_ROOT:-}" ] && [ -n "${APFS_DEDUPE_PYTHON:-}" ] && system_preflight; then
+            /usr/bin/env -i PATH="$SYSTEM_PATH" "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
         else
-            "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+            echo "Left the root fclones cache in place. Cache cleanup needs a trusted deployment and Python."
         fi
+    elif find_python 2>/dev/null; then
+        "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
     else
         echo "fclones' hash cache, if there is one, was left in place (no Python 3.12 or newer to remove it with)."
     fi

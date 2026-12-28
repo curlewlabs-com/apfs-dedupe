@@ -33,6 +33,6 @@ SLA; we will acknowledge and work toward a fix as soon as we reasonably can.
 
 In scope: path resolution and symlink handling during the apply, privilege
 boundaries when running as root over multi-user trees, metadata/ACL fidelity,
-and the scheduled LaunchAgent/LaunchDaemon install. The `--system` daemon's use
-of install-time tool paths is a documented limitation (README "Schedule a daily
-run"), not a separate vulnerability.
+and the scheduled LaunchAgent/LaunchDaemon install. The system installer checks deployment
+paths against replacement by non-root accounts. Operators must trust the
+installer, both binaries, and runtime dependencies outside the checked trees.

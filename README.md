@@ -422,7 +422,7 @@ Run a per-user uninstall as the account that installed the agent. If launchd
 cannot inspect the agent from an SSH session, retry after logging in at the GUI.
 
 Installation and `--print` require macOS 15 or newer, APFS scopes, and
-`fclones` on the scheduled job's PATH.
+`fclones` available to the scheduled job.
 
 `install-daily.sh` sets up a scheduled run so duplicates created since the last
 run are reclaimed automatically.
@@ -480,18 +480,17 @@ archives in place. The default system floor is `--min 1M` for
 whole-machine recurring runs; pass `--min 1` if you want the daemon to scan every
 non-empty file daily.
 
-Under `sudo`, `PATH` leaves out Homebrew's prefixes, so `python3` there is the
-system's older one. The installer then takes the first Python 3.12 or newer in
-`/opt/homebrew/bin` or `/usr/local/bin` instead, and records that interpreter's
-absolute path in the job, so no `PATH` needs passing through `sudo`.
+For system install or preview, set `APFS_DEDUPE_PYTHON_ROOT` to the versioned
+Python.org CPython 3.12+ installation, `APFS_DEDUPE_PYTHON` to its absolute
+interpreter path, and `APFS_DEDUPE_FCLONES` to an absolute native binary path.
+Pass those assignments after `sudo` for install. The checkout and tools must be
+on the startup disk, root-owned, and free of group/other writes and ACLs. Re-run
+the installer after changing them and keep those protections in place.
 
-Known limitation: `--system` stores this checkout's script path, the installer
-shell's `fclones` search path and the absolute path of its `python3` in a root
-daemon. The job runs the engine with that `python3`, since launchd's `PATH` can
-lead to an older one; re-run the installer after moving to another Python. That is appropriate for a
-self-managed personal machine or trusted CI host; a future hardening pass can
-require root-owned, non-group/world-writable tool paths before aiming this at
-adversarial multi-user machines.
+Trust the installer you invoke with `sudo`, the binaries you supply, and any
+dependencies they load outside the checked trees. A refused reinstall leaves
+the existing job in place. System removal works without the old tools. It clears
+the root cache only when supplied with a trusted deployment and Python.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
 into the job and passed to the CLI's own `--exclude`, on top of the defaults
