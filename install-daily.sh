@@ -273,6 +273,8 @@ trusted_path() (
 trusted_tree() {
     # Inspect entries before descending. A mounted directory can change which
     # ownership rules apply even when its ancestors are on the startup disk.
+    # Known limitation: If find reads a file's other metadata but the ACL read
+    # fails, find reports no ACL and the ACL check passes.
     # shellcheck disable=SC2016
     bad=$(/usr/bin/find -P "$1" \( ! -uid 0 -o -acl -o -perm +022 -o -name '*[[:cntrl:]]*' \
         -o ! \( -type d -o -type f -o -type l \) \
