@@ -5,10 +5,8 @@
  *
  * Each form is one the Python engine wrote, so logs read the same whichever
  * version of the tool wrote them, and each takes the name decoded as UTF-8
- * with invalid bytes kept. print_name writes the name as Python writes such a
- * str to stderr: valid UTF-8 as it is, and a byte that does not start a
- * well-formed UTF-8 sequence as \udcNN, where NN is the byte. print_quoted is
- * Python's repr(), the form an error message names a file in:
+ * with invalid bytes kept. print_quoted is Python's repr(), the form an error
+ * message names a file in:
  *
  *   - in single quotes, or in double quotes if the name holds a single quote
  *     and no double quote;
@@ -77,22 +75,6 @@ static void print_code_point(FILE *out, uint32_t c) {
         fprintf(out, "\\u%04x", c);
     } else {
         fprintf(out, "\\U%08x", c);
-    }
-}
-
-void print_name(FILE *out, const char *name, size_t len) {
-    const unsigned char *s = (const unsigned char *)name;
-    size_t i = 0;
-    while (i < len) {
-        uint32_t c;
-        size_t n = utf8_sequence(s + i, len - i, &c);
-        if (n == 0) {
-            fprintf(out, "\\udc%02x", s[i]);
-            i++;
-        } else {
-            fwrite(s + i, 1, n, out);
-            i += n;
-        }
     }
 }
 

@@ -28,7 +28,8 @@ still runs `lib/apply.py`. The engine reads no file beside
 itself, and nothing it reads from its environment decides what it trusts, so a
 build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
-messages is quoted by `src/quote.c`, which says how; a name any account can
+messages is written by `src/quote.c`, which says how, escaped whenever it holds
+a backslash or a character that is not printable, so a name any account can
 create cannot add a line to a log or reach a terminal raw.
 
 `make` builds it into `lib/` with a warning set that includes `-Wconversion`,

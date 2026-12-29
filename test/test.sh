@@ -1869,6 +1869,24 @@ rc=0
 HOME="$d/mk/slashes//" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
 assert_eq "cache lock: a HOME ending in slashes is made" \
     "$rc:$(test -d "$d/mk/slashes/Library/Caches/fclones" && echo made)" "0:made"
+# A cache path holding a newline or a backslash is written escaped, as a
+# plan line writes a path: the wrapper reads only the first line of the --why
+# file, so a raw newline there would hide the reason, and in a log it would
+# forge a line. Ordinary paths are written as they are.
+nl_home="$d/mk/new
+line"
+: >"$nl_home"
+rc=0
+HOME="$nl_home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
+assert_eq "cache lock: a newline in the cache path is escaped in the reason" "$rc:$(cat "$d/why")" \
+    "73:$d/mk/new\\nline/Library/Caches/fclones: Not a directory"
+bs_home="$d/mk/back\\slash"
+mkdir -p "$bs_home/Library/Caches/fclones"
+: >"$bs_home/Library/Caches/fclones/conf"
+rc=0
+out=$(HOME="$bs_home" "$TREE/lib/apfs-dedupe-engine" clear-cache) || rc=$?
+assert_eq "cache lock: a backslash in the cache path is escaped when the cache is cleared" "$rc:$out" \
+    "0:Removed the fclones hash cache files at $d/mk/back\\\\slash/Library/Caches/fclones."
 # Under the bound, and with only other files large, nothing is said.
 rm -f "$fc"/snap.*
 big="$d/other-big"

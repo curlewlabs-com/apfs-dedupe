@@ -80,7 +80,7 @@ static const char USAGE[] =
 
 /*
  * Why clearing stopped, or why the cache could not be measured. It holds raw
- * name bytes; print_name escapes them where the message goes. A name read
+ * name bytes; print_path escapes them where the message goes. A name read
  * from a directory is shorter than PATH_MAX, the size of struct dirent's
  * d_name, so nothing written here is cut.
  */
@@ -428,10 +428,10 @@ static int cannot_lock(const char *why, const char *path, const char *text) {
     FILE *f = fopen(why, "w");
     if (f != NULL) {
         if (path != NULL) {
-            print_name(f, path, strlen(path));
+            print_path(f, path, strlen(path));
             fputs(": ", f);
         }
-        print_name(f, text, strlen(text));
+        print_path(f, text, strlen(text));
         putc('\n', f);
         fclose(f);
     }
@@ -444,21 +444,21 @@ static void print_note(FILE *out, const char *path, bool measured, double gib, b
     fputs("note: ", out);
     if (!measured) {
         fputs("cannot measure the hash cache (", out);
-        print_name(out, path, strlen(path));
+        print_path(out, path, strlen(path));
         fputs(": ", out);
-        print_name(out, why->text, strlen(why->text));
+        print_path(out, why->text, strlen(why->text));
         fputs(").\n", out);
         return;
     }
     fputs("the hash cache (", out);
-    print_name(out, path, strlen(path));
+    print_path(out, path, strlen(path));
     if (cleared) {
         fprintf(out,
                 ") held %.1f GiB, past 4 GiB, so it was cleared; this run hashes from scratch.\n",
                 gib);
     } else {
         fprintf(out, ") holds %.1f GiB, past 4 GiB, and could not be cleared (", gib);
-        print_name(out, why->text, strlen(why->text));
+        print_path(out, why->text, strlen(why->text));
         fputs("); this run uses it as it is.\n", out);
     }
 }
@@ -578,7 +578,7 @@ int with_cache_lock(int argc, char **argv) {
     execvp(command[0], command);
     int error = errno;
     fputs("apfs-dedupe-engine: cannot run ", stderr);
-    print_name(stderr, command[0], strlen(command[0]));
+    print_path(stderr, command[0], strlen(command[0]));
     fprintf(stderr, ": %s\n", strerror(error));
     return 127;
 }
@@ -599,7 +599,10 @@ int clear_cache(int argc, char **argv) {
         if (errno == ENOENT) {
             return 0;
         }
-        printf("The fclones hash cache at %s was left in place (%s).\n", path, strerror(errno));
+        int error = errno;
+        fputs("The fclones hash cache at ", stdout);
+        print_path(stdout, path, strlen(path));
+        printf(" was left in place (%s).\n", strerror(error));
         return 1;
     }
     struct why why = {{0}};
@@ -614,9 +617,15 @@ int clear_cache(int argc, char **argv) {
         const char *again = strcmp(why.text, IN_USE) == 0
                                 ? "; run the uninstall again once it has finished to remove it"
                                 : "";
-        printf("The fclones hash cache at %s was left in place (%s)%s.\n", path, why.text, again);
+        fputs("The fclones hash cache at ", stdout);
+        print_path(stdout, path, strlen(path));
+        fputs(" was left in place (", stdout);
+        print_path(stdout, why.text, strlen(why.text));
+        printf(")%s.\n", again);
         return 1;
     }
-    printf("Removed the fclones hash cache files at %s.\n", path);
+    fputs("Removed the fclones hash cache files at ", stdout);
+    print_path(stdout, path, strlen(path));
+    fputs(".\n", stdout);
     return 0;
 }
