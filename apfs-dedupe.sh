@@ -424,11 +424,9 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
 }
 
 # The compiled engine, which make builds in lib/; see "Quick start" in README.md.
-ENGINE="$HERE/lib/apfs-dedupe-engine"
-[ -x "$ENGINE" ] || {
-    echo "error: the engine is not built ($ENGINE is missing); run make in $HERE." >&2
-    exit 1
-}
+# shellcheck source=lib/engine.sh
+. "$HERE/lib/engine.sh"
+require_engine "$HERE" || exit 1
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
 CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"

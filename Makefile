@@ -10,9 +10,11 @@
 #   make format            reformat the C sources; make format-check only reports
 #   make clean             remove everything make built
 #
-# Every target compiles all of the sources in one command. The engine is small
-# enough that this takes about a second, and it leaves no object files or
-# header dependencies to keep track of.
+# Each target compiles everything, every time it runs: the engine is small
+# enough that this takes about a second. A build is then never older than its
+# source, which matters because the scripts refuse an engine older than any
+# file under src/, comparing to the nanosecond, while this make compares whole
+# seconds and could take a file saved in the same second as a build for built.
 
 # Apple's tools by their system paths, not whichever clang a package manager
 # puts first on PATH: the warning set and the formatting are checked against
@@ -33,24 +35,16 @@ SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 
 SOURCES = src/main.c src/quote.c src/require_apfs.c
 HEADERS = src/commands.h src/quote.h
-INJECT = build/test/statfs_eio.dylib
 
-all: lib/apfs-dedupe-engine
+all:
+	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine $(SOURCES)
 
-lib/apfs-dedupe-engine: $(SOURCES) $(HEADERS)
-	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o $@ $(SOURCES)
-
-# Never copied into lib/: a sanitizer build is slower, and its runtime takes
-# options from the environment, so it is not a build to install.
-build/sanitize/apfs-dedupe-engine: $(SOURCES) $(HEADERS)
-	mkdir -p build/sanitize
-	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o $@ $(SOURCES)
-
-build/test/%.dylib: test/inject/%.c
-	mkdir -p build/test
-	$(CC) $(WARNINGS) -Werror -dynamiclib -o $@ $<
-
-test-build: build/sanitize/apfs-dedupe-engine $(INJECT)
+# The sanitizer build is never copied into lib/: it is slower, and its runtime
+# takes options from the environment, so it is not a build to install.
+test-build:
+	mkdir -p build/sanitize build/test
+	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/sanitize/apfs-dedupe-engine $(SOURCES)
+	$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/statfs_eio.dylib test/inject/statfs_eio.c
 
 format:
 	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.c

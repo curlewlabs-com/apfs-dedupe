@@ -29,12 +29,21 @@ since the engine reads input any account can shape and a silent narrowing of a
 length is how a bounds check goes wrong. A plain `make` shows warnings without
 stopping, so a newer compiler with a new warning cannot stop an install; CI
 builds with `make WERROR=-Werror`, and the test build always makes every
-warning an error. It compiles every
-source in one command: at this size that takes about a second and leaves no
-object files or header dependencies to track. The scripts check that the
-engine is there and, if it is not, say in one line to run `make`; they do not
-build it themselves, since under `sudo` that would run a compiler as root in
-a checkout another account may own.
+warning an error.
+
+Each `make` target compiles everything every time it runs, which takes about a
+second at this size and leaves no object files or header dependencies to track.
+It also means a build is never older than its source, which the scripts rely
+on. Before they run the engine (`lib/engine.sh`), they check that it is there
+and, in a checkout with `src/` beside them, that neither the `Makefile` nor any
+file under `src/` is newer than it: after a `git pull` without `make`, the
+engine would be a build of other source than the scripts expect. Either way
+they say in one line to run `make`. `find -newer` compares to the nanosecond,
+and the `make` macOS ships compares whole seconds, so a `make` that skipped an
+up-to-date target could leave the scripts refusing an engine it calls current.
+A copy without `src/` has nothing to compare with and is not checked. The
+scripts do not build the engine themselves, since under `sudo` that would run
+a compiler as root in a checkout another account may own.
 
 `make test-build` builds a second engine under `build/` with the address and
 undefined-behaviour sanitizers, set to stop at the first report.

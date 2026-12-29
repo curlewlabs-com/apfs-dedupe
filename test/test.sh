@@ -2469,6 +2469,28 @@ rc=0
 err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 assert_eq "unbuilt: the installer says to run make" "$rc:$err" "$unbuilt"
 
+# ---- a checkout whose engine is older than its source says so, in one line ----
+# After a pull without make, the engine is a build of other source than the
+# scripts beside it expect. The rest of the suite runs a copy without src/,
+# which has nothing to compare with and is not checked.
+d="$WORK/stale"
+mkdir -p "$d/lib" "$d/scope"
+cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
+cp "$TREE/lib/"*.sh "$TREE/lib/"*.py "$TREE/lib/apfs-dedupe-engine" "$d/lib/"
+cp -R "$HERE/../src" "$HERE/../Makefile" "$d/"
+touch -t 202001010000 "$d/lib/apfs-dedupe-engine"
+stale="1:error: the engine is older than its source ($d/lib/apfs-dedupe-engine); run make in $d."
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: the wrapper says to run make" "$rc:$err" "$stale"
+rc=0
+err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: the installer says to run make" "$rc:$err" "$stale"
+touch "$d/lib/apfs-dedupe-engine"
+rc=0
+"$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache >/dev/null 2>&1 || rc=$?
+assert_eq "stale: an engine newer than its source runs" "$rc" "0"
+
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
 mkdir -p "$d/bin" "$d/dir one" "$d/R&D"

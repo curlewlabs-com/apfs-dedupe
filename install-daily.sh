@@ -301,7 +301,7 @@ system_preflight() {
     [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
         && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
         || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
-    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
+    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh engine.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
         [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
     done
     SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
@@ -453,11 +453,9 @@ if [ "$ACTION" != uninstall ]; then
     . "$HERE/lib/apply_requirements.sh"
     require_apply_macos || exit 1
 
-    ENGINE="$HERE/lib/apfs-dedupe-engine"
-    [ -x "$ENGINE" ] || {
-        echo "error: the engine is not built ($ENGINE is missing); run make in $HERE." >&2
-        exit 1
-    }
+    # shellcheck source=lib/engine.sh
+    . "$HERE/lib/engine.sh"
+    require_engine "$HERE" || exit 1
     "$ENGINE" require-apfs "$FIRST_SCOPE" || exit 1
 
     JOB_PATH=$SYSTEM_PATH

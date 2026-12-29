@@ -29,8 +29,8 @@ make                                      # builds the engine, lib/apfs-dedupe-e
 ```
 
 Run `make` again after each `git pull`: the scripts and the engine they run
-come from the same commit. A checkout without the built engine refuses to run
-and says so in one line.
+come from the same commit. A checkout without the built engine, or with one
+older than its source, refuses to run and says so in one line.
 
 ```
 Scanning /Users/you/Projects (files >= 1M) with fclones...
