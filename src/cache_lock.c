@@ -493,53 +493,40 @@ static void check_size(int dir, const char *path, const char *note) {
 }
 
 /*
- * Create PATH and each missing directory above it, as os.makedirs(path,
- * exist_ok=True) does, so that the --why reason names the same error: a
- * directory above is created only when stat cannot reach it, and PATH may
- * already exist as a directory. -1 with errno set on failure. PATH never ends
- * in a slash: it ends in fclones, and each directory above has its trailing
- * slashes taken off.
+ * Create PATH and each missing directory above it, with the result
+ * os.makedirs(path, exist_ok=True) had, so that the --why reason names the
+ * same error: a directory above that exists, as anything, is passed over and
+ * the next mkdir reports what is wrong with it, and PATH may already exist as
+ * a directory, which stat decides rather than mkdir's errno. -1 with errno
+ * set on failure.
+ *
+ * One mkdir per component, in a loop over PATH's own bytes, each separator
+ * cut to a NUL in turn and put back: HOME comes from the environment and can
+ * have any number of components, so the walk neither recurses nor allocates.
+ * PATH never ends in a slash, since it ends in fclones; repeated slashes are
+ * one separator.
  */
-static int make_dirs(const char *path) {
-    /* head and tail as os.path.split gives them */
-    const char *slash = strrchr(path, '/');
-    const char *tail = slash != NULL ? slash + 1 : path;
-    size_t head_len = (size_t)(tail - path);
-    size_t all_slashes = 0;
-    while (all_slashes < head_len && path[all_slashes] == '/') {
-        all_slashes++;
-    }
-    while (head_len > 0 && all_slashes < head_len && path[head_len - 1] == '/') {
-        head_len--;
-    }
-    if (head_len > 0 && *tail != '\0') {
-        char *head = strndup(path, head_len);
-        if (head == NULL) {
+static int make_dirs(char *path) {
+    for (size_t i = 1;; i++) {
+        bool last = path[i] == '\0';
+        if (!last && (path[i] != '/' || path[i - 1] == '/')) {
+            continue;
+        }
+        char saved = path[i];
+        path[i] = '\0';
+        int error = mkdir(path, 0777) == 0 ? 0 : errno;
+        struct stat st;
+        bool exists = error != 0 && stat(path, &st) == 0;
+        path[i] = saved;
+        if (error != 0 &&
+            (last ? !(exists && S_ISDIR(st.st_mode)) : !(exists || error == EEXIST))) {
+            errno = error;
             return -1;
         }
-        struct stat st;
-        if (stat(head, &st) != 0) {
-            if (make_dirs(head) != 0 && errno != EEXIST) {
-                free(head);
-                return -1;
-            }
-            if (strcmp(tail, ".") == 0) {
-                free(head);
-                return 0;
-            }
-        }
-        free(head);
-    }
-    if (mkdir(path, 0777) != 0) {
-        int error = errno;
-        struct stat st;
-        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (last) {
             return 0;
         }
-        errno = error;
-        return -1;
     }
-    return 0;
 }
 
 int with_cache_lock(int argc, char **argv) {
@@ -582,8 +569,10 @@ int with_cache_lock(int argc, char **argv) {
     if (note != NULL) {
         check_size(dir, path, note);
     }
-    /* fclones holds the lock from here on. */
-    fcntl(dir, F_SETFD, 0);
+    /* fclones holds the lock from here on, unless it would not inherit it. */
+    if (fcntl(dir, F_SETFD, 0) != 0) {
+        return cannot_lock(why, path, strerror(errno));
+    }
     execvp(command[0], command);
     int error = errno;
     fputs("apfs-dedupe-engine: cannot run ", stderr);

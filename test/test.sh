@@ -1806,6 +1806,50 @@ case "$rc:$err" in
         ;;
     *) fail "cache lock: the wrapper did not replay the engine's line (rc=$rc, got: $err)" ;;
 esac
+rc=0
+# PATH is left as it is: the sanitizer build looks on it for a symbolizer.
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- apfs-dedupe-no-such-command 2>&1) || rc=$?
+assert_eq "cache lock: a command not found on PATH is named on one line" "$rc:$err" \
+    "127:apfs-dedupe-engine: cannot run apfs-dedupe-no-such-command: No such file or directory"
+# An empty command is one the Python engine stopped on with a traceback.
+rc=0
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- "" 2>&1) || rc=$?
+assert_eq "cache lock: an empty command is named on one line" "$rc:$err" \
+    "127:apfs-dedupe-engine: cannot run : No such file or directory"
+cache_usage="usage: apfs-dedupe-engine with-cache-lock --why FILE [--note FILE] -- COMMAND ARG...
+       apfs-dedupe-engine clear-cache"
+for args in "with-cache-lock" "with-cache-lock --why $d/why" "with-cache-lock --why $d/why --" \
+    "with-cache-lock --why $d/why --note $d/note true" "with-cache-lock --note $d/note --why $d/why -- true" \
+    "clear-cache extra"; do
+    rc=0
+    # shellcheck disable=SC2086  # each case is a list of words
+    err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" $args 2>&1) || rc=$?
+    assert_eq "cache lock: $args is a usage error" "$rc:$err" "64:$cache_usage"
+done
+# The cache directory is made as os.makedirs made it, so a directory that
+# cannot be made is reported with the same reason; the reason goes in the
+# --why file and the scan goes on without the cache.
+mkdir -p "$d/mk/readonly" "$d/mk/cache-is-file/Library/Caches" "$d/mk/rel"
+chmod 555 "$d/mk/readonly"
+: >"$d/mk/home-is-file"
+: >"$d/mk/cache-is-file/Library/Caches/fclones"
+for case in "readonly:Permission denied" "home-is-file:Not a directory" "cache-is-file:File exists"; do
+    home="$d/mk/${case%%:*}"
+    rm -f "$d/why"
+    rc=0
+    HOME="$home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
+    assert_eq "cache lock: a cache under ${case%%:*} cannot be made" "$rc:$(cat "$d/why")" \
+        "73:$home/Library/Caches/fclones: ${case#*:}"
+done
+chmod 755 "$d/mk/readonly"
+rc=0
+(cd "$d/mk" && HOME=rel "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true) || rc=$?
+assert_eq "cache lock: a relative HOME is made relative to the working directory" \
+    "$rc:$(test -d "$d/mk/rel/Library/Caches/fclones" && echo made)" "0:made"
+rc=0
+HOME="$d/mk/slashes//" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
+assert_eq "cache lock: a HOME ending in slashes is made" \
+    "$rc:$(test -d "$d/mk/slashes/Library/Caches/fclones" && echo made)" "0:made"
 # Under the bound, and with only other files large, nothing is said.
 rm -f "$fc"/snap.*
 big="$d/other-big"
