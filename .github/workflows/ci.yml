@@ -1,9 +1,10 @@
 name: CI
 
 # Gate every PR (and post-merge main) on the checks a contributor runs locally:
-# strict mypy on Linux, and the real-clonefile integration test on macOS, plus
-# the checks every Curlew Labs repository shares, strict pyright among them. See
-# README "Development".
+# strict mypy on Linux; on macOS the engine's build with warnings as errors, its
+# formatting, and the real-clonefile integration test; plus the checks every
+# Curlew Labs repository shares, strict pyright among them. See README
+# "Development".
 on:
   push:
     branches: [main]
@@ -42,6 +43,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Apple's clang and clang-format from the runner's default Xcode. The
+      # Makefile builds with -Werror, so a compiler warning fails this step.
+      # The versions are printed because another Xcode can warn or format
+      # differently from the one a contributor used.
+      - name: build the engine
+        run: |
+          /usr/bin/clang --version
+          make
+      - name: check the engine's formatting
+        run: |
+          /usr/bin/xcrun clang-format --version
+          make format-check
       # The oldest Python the engine supports; test/test.sh runs it as python3.
       # No updater comment: 3.12.10 is the last 3.12 release setup-python
       # publishes a macOS build of (later ones are source-only security
