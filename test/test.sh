@@ -1779,6 +1779,25 @@ for note in "" "$d/no-such-dir/note"; do
         "note: the hash cache ($fc) held 4.1 GiB, past 4 GiB, so it was cleared; this run hashes from scratch."
     assert_eq "cache size: the cache the note on stderr describes is cleared (${note:-empty})" "$(cache_files)" "0"
 done
+# The descriptors the command inherits: 0, 1 and 2, the locked cache
+# directory, whose lock it then holds, and after a clear that removed db the
+# removed db, whose lock keeps an fclones that opened it just before from
+# writing a snapshot for a database that is gone. A clear that stopped before
+# removing db leaves no descriptor to it, so fclones can lock the db it opens.
+inherited() { # inherited: with-cache-lock's command lists its descriptors
+    HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$d/note" -- \
+        sh -c '/usr/sbin/lsof -a -p $$ -d 0-1023 -F fn; :' </dev/null 2>/dev/null \
+        | awk '/^f/ { fd = substr($0, 2) } /^n/ { printf "%s ", (fd < 3 ? fd : substr($0, 2)) }'
+}
+fill_cache
+assert_eq "cache lock: after a clear the command inherits 0-2, the cache directory and the removed db" \
+    "$(inherited)" "0 1 2 $fc $fc/db "
+fill_cache
+chflags uchg "$fc/snap.0000000000000001"
+held=$(inherited)
+chflags nouchg "$fc/snap.0000000000000001"
+assert_eq "cache lock: after a clear that stopped before db the command inherits 0-2 and the cache directory" \
+    "$held" "0 1 2 $fc "
 # with-cache-lock becomes the command it runs, so the caller gets that
 # command's own status, whether it exits or is killed: the wrapper reads any
 # status but the lock's two as fclones'.

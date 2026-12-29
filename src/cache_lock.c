@@ -397,9 +397,13 @@ done:
  * locks the same file. A db that is not the one locked (none was there when
  * the lock was tried) means an fclones has just started, and stops the rest.
  * O_NONBLOCK, so a FIFO named db cannot hang the open.
+ *
+ * Unlike every other descriptor here, db is opened without O_CLOEXEC, so that
+ * it is the one fclones inherits with nothing to change between: a db that
+ * stays is closed below, and clear-cache never execs.
  */
 static bool empty_cache(int dir, struct why *why) {
-    int db = openat(dir, "db", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int db = openat(dir, "db", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (db < 0 && errno != ENOENT) {
         if (errno == ELOOP) {
             snprintf(why->text, sizeof why->text, "%s", NOT_PLAIN_DB);
@@ -410,12 +414,8 @@ static bool empty_cache(int dir, struct why *why) {
     }
     bool db_removed = false;
     bool ok = remove_cache_files(dir, db, &db_removed, why);
-    if (db >= 0) {
-        if (db_removed) {
-            fcntl(db, F_SETFD, 0);
-        } else {
-            close(db);
-        }
+    if (db >= 0 && !db_removed) {
+        close(db);
     }
     return ok;
 }
@@ -556,7 +556,12 @@ int with_cache_lock(int argc, char **argv) {
     if (make_dirs(path) != 0) {
         return cannot_lock(why, path, strerror(errno));
     }
-    int dir = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    /*
+     * Without O_CLOEXEC, unlike the engine's other descriptors: fclones is to
+     * inherit this one, and with it the lock. Every path that does not exec
+     * ends the process, and nothing forks.
+     */
+    int dir = open(path, O_RDONLY | O_DIRECTORY);
     if (dir < 0) {
         return cannot_lock(why, path, strerror(errno));
     }
@@ -569,10 +574,7 @@ int with_cache_lock(int argc, char **argv) {
     if (note != NULL) {
         check_size(dir, path, note);
     }
-    /* fclones holds the lock from here on, unless it would not inherit it. */
-    if (fcntl(dir, F_SETFD, 0) != 0) {
-        return cannot_lock(why, path, strerror(errno));
-    }
+    /* fclones holds the lock from here on. */
     execvp(command[0], command);
     int error = errno;
     fputs("apfs-dedupe-engine: cannot run ", stderr);
