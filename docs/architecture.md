@@ -21,7 +21,10 @@ libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
 that is not on APFS, for the wrapper and, at install time, the installer.
 `with-cache-lock` and `clear-cache` (`src/cache_lock.c`) hold and clear
 `fclones`' hash cache, for the wrapper and the uninstall, as described under
-[Re-runs](#re-runs-hashing-only-what-changed). The engine reads no file beside
+[Re-runs](#re-runs-hashing-only-what-changed). `apply` (`src/apply.c`) is so
+far the apply's dry-run: it prints the plan and summary `lib/apply.py` prints
+for the same report, byte for byte, and refuses `--apply`, so the wrapper
+still runs `lib/apply.py`. The engine reads no file beside
 itself, and nothing it reads from its environment decides what it trusts, so a
 build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
@@ -52,11 +55,12 @@ a compiler as root in a checkout another account may own.
 `make test-build` builds a second engine under `build/` with the address and
 undefined-behaviour sanitizers, set to stop at the first report. It also
 builds the programs in `test/helpers/` from the engine's own sources, with the
-same sanitizers, for code no subcommand calls yet: `groups` reads `fclones`'
-report and the prefilter's shared file through `src/report.c`, which says how
-it reads and merges them, and writes the groups it read in the shared-groups
-form, so `test/test_report.sh` can check the reader before the apply uses it,
-on that build in both of the suite's runs. The engine itself carries no subcommand that only a test uses.
+same sanitizers, for code a test needs to see more of than a subcommand
+shows: `groups` reads `fclones`' report and the prefilter's shared file through
+`src/report.c`, which says how it reads and merges them, and writes the groups
+it read in the shared-groups form, so `test/test_report.sh` can check every
+group the reader returns, where the apply's plan shows only the files it
+would clone, on that build in both of the suite's runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
 from there. A sanitizer build is never installed: it is slower, and its runtime
@@ -430,8 +434,17 @@ this gives back little of the speedup.
 
 **Inspection stays close behind the apply.** Work is handed out in small tasks with a
 bounded queue, in file order rather than by group, since one group can hold most of a
-report. The bound is what keeps a result seconds old instead of minutes, and keeps a
-large report from being queued in memory twice.
+report. The bound keeps a large report from being queued in memory twice. It does not
+keep every result fresh: all of a group's inspections are taken before any of its
+duplicates is applied, so in a large group an inspection can be as old as the time
+the group takes, minutes rather than seconds. That costs nothing in safety, because an
+inspection only ever leaves a file alone and a duplicate on its way to a swap is
+looked at again, as above.
+
+The compiled engine's dry-run inspects in the same order, a whole group at a time,
+on its one thread. Measured on a large report it took about as long as the
+threaded Python, with much less processor time, so it gets threads only if a
+measurement shows they pay.
 
 ## Skipping files already cloned on an earlier run
 

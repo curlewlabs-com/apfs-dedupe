@@ -34,9 +34,14 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "clear-cache") == 0) {
         return clear_cache(argc - 2, argv + 2);
     }
+    if (argc >= 2 && strcmp(argv[1], "apply") == 0) {
+        return apply(argc - 2, argv + 2);
+    }
     fputs("usage: apfs-dedupe-engine require-apfs SCOPE\n"
           "       apfs-dedupe-engine with-cache-lock --why FILE [--note FILE] -- COMMAND ARG...\n"
-          "       apfs-dedupe-engine clear-cache\n",
+          "       apfs-dedupe-engine clear-cache\n"
+          "       apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-seconds N]\n"
+          "                                [--files-scanned N] < REPORT\n",
           stderr);
     return 2;
 }

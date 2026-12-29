@@ -43,7 +43,8 @@ and `.editorconfig`.
 against real writers, `test/test_inspect.py`, which covers the threaded
 inspection, `test/test_prefilter.py`, which covers the clone-id prefilter, and
 `test/test_report.sh`, which covers how the engine's reader takes `fclones`'
-report and the prefilter's shared file.
+report and the prefilter's shared file, and `test/test_apply.sh`, which checks
+the engine's dry-run against `lib/apply.py`.
 The integration test needs **macOS 15+** (it exercises real `clonefile` /
 `CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), Python
 3.12 or newer as `python3` (`brew install python`), and Apple's Command Line

@@ -36,9 +36,11 @@ SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	-fno-sanitize-recover=all
 
 SOURCES = src/main.c src/cache_lock.c src/errno_name.c src/failure.c src/human.c src/json.c \
-	src/machine.c src/memory.c src/quote.c src/report.c src/require_apfs.c src/utf8.c
+	src/machine.c src/memory.c src/quote.c src/report.c src/require_apfs.c src/utf8.c \
+	src/apply.c src/dedupe.c src/inspect.c src/progress.c src/protect.c src/skips.c
 HEADERS = src/commands.h src/errno_name.h src/failure.h src/human.h src/json.h src/machine.h \
-	src/memory.h src/path.h src/quote.h src/report.h src/utf8.h
+	src/memory.h src/path.h src/quote.h src/report.h src/utf8.h \
+	src/dedupe.h src/inspect.h src/progress.h src/protect.h src/skips.h
 # What test/helpers/groups.c needs of the engine's sources.
 READER = src/failure.c src/json.c src/memory.c src/quote.c src/report.c src/utf8.c
 
