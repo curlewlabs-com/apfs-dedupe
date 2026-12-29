@@ -222,7 +222,7 @@ read may be the one holding the clone. Otherwise, if the clone's recorded
 inode, mtime and size still match, the engine removes its name. That can
 discard changes already made to the clone, and it makes later writes
 unreachable for a writer that scan did not find: a descriptor opened after the
-scan, one held by another user's process in a run without root, or a writable
+scan, one held by a process a run without root could not read, or a writable
 mapping whose descriptor is closed. A kept file's warning says why it was
 kept: a writer seen on it, a scan that could not be relied on, or a change. See
 [Safety](../README.md#safety) for the metadata and hard-link races these checks
@@ -237,10 +237,12 @@ file's inspection, so a batch settles once its time is up whether or not another
 swap follows, but only between steps: the one in progress can add its length. That
 is a duplicate's own steps, its clone and byte compares above all, which for a large
 file can take longer than the bound, or a wait on one worker's inspection result.
-The look before a swap adds nothing, since the batch is settled before it. The time
-bound also sets the cost: a run that is steadily swapping settles several times a
-second, so on a large tree the scan is a noticeable share of the apply, about
-a tenth in one profile of a 4.7M-file run.
+The look before a swap adds nothing, since the batch is settled before it. All of
+that bounds when settlement starts; the settlement itself then compares each swap's
+bytes in turn, so in a batch of large files the last swap also waits for the
+compares before it. The time bound also sets the cost: a run that is steadily
+swapping settles several times a second, so on a large tree the scan is a noticeable
+share of the apply, about a tenth in one profile of a 4.7M-file run.
 
 **Writable mappings.** A process can map a file, close the descriptor, and keep
 writing, which a descriptor scan cannot see. Walking every process's memory map takes
@@ -257,13 +259,13 @@ and a layout change in a future macOS could make the scan report nothing. Apply
 refuses to run if its startup writer-scan probe fails. The mapping probe closes its
 file descriptor so descriptor detection cannot mask a broken map walk.
 Without root other users' processes cannot be read at all, and refusing would
-make per-user runs useless, so the run proceeds and the summary states the
-cost. Otherwise a scan cannot be relied on: one that could not list the
-processes read none of them, the run's own user's included, so its empty
-answer is no evidence that nothing is open, whoever runs it; and as root every
-process should be readable, so one that is not may hold any file. The map walk
-of a process counts as unread unless it ends where the kernel says the map
-ends or the process has gone.
+make per-user runs useless, so a run without root proceeds past any process it
+could not read, whoever owns it, and the summary states how many. Otherwise a scan
+cannot be relied on: one that could not list the processes read none of them, the
+run's own user's included, so its empty answer is no evidence that nothing is open,
+whoever runs it; and as root every process should be readable, so one that is not
+may hold any file. The map walk of a process counts as unread unless it ends where
+the kernel says the map ends or the process has gone.
 
 The first scan that cannot be relied on, whether the look before a swap or the
 scan made for a batch, ends swapping for the run. A look has nothing pending; the
@@ -279,12 +281,12 @@ reason, or the processes up to its reporting limit, and points to the per-file
 warnings rather than saying what was or was not lost.
 
 A run that stopped swapping still prints its summary, then exits with status
-71 (`EX_OSERR` in `sysexits.h`) where a run that checked everything exits 0, so
+71 (`EX_OSERR` in `sysexits.h`) where a run that did not stop exits 0, so
 a caller that reads only the status can tell the two apart. `apfs-dedupe.sh`
 passes it on as it does any engine failure, without the snapshot advice. The
 scheduled job has no restart rule, so launchd records the status and the next
-attempt is the next scheduled run. A run without root whose only blind spots
-are other users' processes is not this case and exits 0.
+attempt is the next scheduled run. A run without root that listed the processes
+and failed only to read some of them is not this case and exits 0.
 
 **What remains.** Each of these can still lose a write:
 
@@ -296,10 +298,10 @@ are other users' processes is not this case and exits 0.
 - Any process a non-root run could not inspect.
 
 A reader of the path can also see the pre-write version until a swap is settled
-and undone, which is as long as its batch waits. `--exclude` is the only complete
-protection, because it keeps a run away from cloning a tree entirely. It does not
-cover `fclones`' hash cache, which a run writes and clears past 4 GiB even inside a
-scope or an excluded tree; `--no-cache` does.
+and undone, which is as long as its batch waits and its settlement takes.
+`--exclude` is the only complete protection, because it keeps a run away from
+cloning a tree entirely. It does not cover `fclones`' hash cache, which a run writes
+and clears past 4 GiB even inside a scope or an excluded tree; `--no-cache` does.
 
 ## Inspecting on threads
 

@@ -110,8 +110,9 @@ class WriterScan(NamedTuple):
         """Whether a file missing from `files` can be taken as written by no
         process. Not when the process list failed, which read no process, or
         when root could not read one, which should never happen. Without root,
-        other users' processes are unreadable on every scan, which a run
-        without root accepts and its summary states."""
+        a process the scan could not read is accepted whoever owns it, since
+        other users' processes are unreadable on every scan, and the summary
+        states how many."""
         if os.geteuid() == 0:
             return not self.blind
         return all(spot.pid for spot in self.blind)

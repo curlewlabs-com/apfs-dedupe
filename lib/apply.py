@@ -155,7 +155,8 @@ SF_DATALESS = 0x40000000
 # large tree can swap millions of files, so one scan per file could add a day.
 # The file bound stays well under launchd's default 256 open-file limit, since
 # every pending swap holds a dir fd. The time bound caps how long a swap waits
-# unverified, give or take one step in progress (see _Swaps.settle_due).
+# before its batch's settlement starts, give or take one step in progress (see
+# _Swaps.settle_due).
 SETTLE_MAX_PENDING = 128
 SETTLE_MAX_SECONDS = 0.25
 # How often to redo the full scan that also walks every process's memory map. It
@@ -762,11 +763,13 @@ class _Swaps:
     def settle_due(self) -> None:
         """Scan and settle the batch if it is full or its oldest swap has waited
         SETTLE_MAX_SECONDS. The run asks before each duplicate and before it
-        takes each file's inspection, so a swap waits at most that long plus
-        the one step in progress: a duplicate's own steps, of which its clone
-        and byte compares take longest for a large file, or a wait on one
-        worker's inspection result. A look adds nothing, since the batch is
-        settled before it."""
+        takes each file's inspection, so a batch's settlement starts at most
+        that long after its oldest swap plus the one step in progress: a
+        duplicate's own steps, of which its clone and byte compares take
+        longest for a large file, or a wait on one worker's inspection result.
+        The settlement itself then compares each swap's bytes in turn, so a
+        swap also waits for the compares before it. A look adds nothing, since
+        the batch is settled before it."""
         if self._pending and (
             len(self._pending) >= SETTLE_MAX_PENDING
             or time.monotonic() - self._pending[0].at >= SETTLE_MAX_SECONDS
@@ -883,8 +886,8 @@ class _Swaps:
     def blind_report(self, skipped: int) -> list[str]:
         """What the run could not check, for the summary, in terms of what it
         means: why it stopped replacing files, if it did, which is a fault
-        worth reading for anyone, and the cost of the other users' processes a
-        run without root cannot read, which is normal."""
+        worth reading for anyone, and the cost of the processes a run without
+        root could not read, which is expected."""
         lines: list[str] = []
         if self.stopped:
             lines.append(
@@ -910,12 +913,12 @@ class _Swaps:
             )
         if self.unread:
             lines.append(
-                f"note: not running as root, so {len(self.unread)} processes owned by "
-                "other users or the system could not be checked for open files."
+                f"note: not running as root, so {len(self.unread)} processes could not "
+                "be read to check for open files."
             )
             lines.append(
-                "      A file one of them is writing could lose data. Run with sudo for "
-                "the full check."
+                "      A file one of them is writing could lose data. Run with sudo to "
+                "read every process."
             )
         return lines
 

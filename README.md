@@ -177,8 +177,8 @@ What the apply does:
   process holding the clone open for writing or could not be relied on (see
   below). Otherwise it can discard changes to the clone if its recorded file
   state still matches, or unlink it while a writer that scan did not find
-  still uses it: one that opened it after the scan, one in another user's
-  process a run without root cannot inspect, or one writing through a
+  still uses it: one that opened it after the scan, one in a process a run
+  without root could not read, or one writing through a
   mapping after closing its descriptor. If the live path changed, was
   replaced or is missing, settlement deletes a displaced original that passes
   the sampled checks without comparing its data fork.
@@ -194,14 +194,16 @@ What can still go wrong:
   so that runs every few minutes. A write through such a mapping after the swap
   can be lost after a byte compare, or without a comparison if the live path
   no longer matches the saved clone and the scan and file checks miss the write.
-- **Running without root.** A run can miss writes from other users' processes
-  or system processes it cannot inspect. Root can inspect more processes. The
-  scan at settlement still checks only open descriptors.
+- **Running without root.** A run can miss writes from any process it cannot
+  read, whoever owns it, which includes other users' and system processes.
+  Root can read every process. The scan at settlement still checks only open
+  descriptors.
 - **Reads during a swap.** Until a swap is settled, a reader of the path can see the
   version from before a concurrent write. That is normally a fraction of a
   second, but the run checks only between steps, so a large file being cloned
   and compared at the time, or a slow wait for a file's inspection, can add its
-  own length.
+  own length, and settling a batch compares each swap's bytes in turn, so large
+  files settled first add theirs.
 
 Three outcomes need your attention, and the run reports each, with or without
 `--verbose`. The plan and engine diagnostics display literal backslashes as
@@ -238,7 +240,7 @@ when recording any apply, even if the command exits successfully.
   up to a reporting limit. Check every reported work path, and please report
   the warning. Such a run exits with status 71 instead of 0, from
   `apfs-dedupe.sh` as from the engine, so a script that reads only the status
-  can tell it from a run that checked everything. A scheduled job ends with
+  can tell it from a run that did not stop. A scheduled job ends with
   that status too, and launchd runs it again at its next scheduled time, as
   after any run.
 
