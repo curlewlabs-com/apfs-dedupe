@@ -82,6 +82,10 @@ jobs:
           test "$(fclones --version)" = "fclones 0.35.0"
       - name: integration test (real APFS clonefile)
         run: sh test/test.sh
+      # The same suite on the -O2 engine users run: a miscompile that rests on
+      # undefined behaviour shows only there.
+      - name: integration test on the release build
+        run: sh test/test.sh release
 
   baseline:
     # The checks every Curlew Labs repository runs, in one place:

@@ -21,12 +21,14 @@ own (see the README "Development" section):
 make WERROR=-Werror                          # the engine, with every compiler warning an error
 make format-check                            # the C sources against .clang-format
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
+sh test/test.sh release                      # the same, on the -O2 engine users run
 pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
 
 `make format` rewrites the C sources in the style `.clang-format` sets, with
 the `clang-format` Apple's developer tools ship. `test/test.sh` builds its own
-engine with the address and undefined-behaviour sanitizers and runs that one;
+engine with the address and undefined-behaviour sanitizers and runs that one,
+or with `release` the engine in `lib/`;
 [the architecture guide](docs/architecture.md#the-engine-and-how-it-is-built)
 says how. A test that needs a system call to fail adds a library under
 `test/inject/` rather than anything in the engine; see

@@ -38,14 +38,24 @@ RUN_COMPLETE=0
 trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; cleanup; exit "$_trap_rc"' EXIT INT TERM
 
 # The suite builds what it runs, so it never tests an engine older than its
-# source, and runs it from a copy of the tree whose engine is the sanitizer
-# build: the engine make leaves in lib/ is the one a user runs.
-make -s -C "$HERE/.." test-build
+# source, and runs it from a copy of the tree. The engine there is the
+# sanitizer build, or with "release" the -O2 build make leaves in lib/, which
+# is what users run and where a miscompile that rests on undefined behaviour
+# would show.
+case "${1:-}" in
+    "") BUILT="$HERE/../build/sanitize/apfs-dedupe-engine" ;;
+    release) BUILT="$HERE/../lib/apfs-dedupe-engine" ;;
+    *)
+        echo "usage: sh test/test.sh [release]" >&2
+        exit 2
+        ;;
+esac
+make -s -C "$HERE/.." all test-build
 TREE="$WORK/tree"
 mkdir -p "$TREE/lib"
 cp "$HERE/../apfs-dedupe.sh" "$HERE/../install-daily.sh" "$TREE/"
 cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$TREE/lib/"
-cp "$HERE/../build/sanitize/apfs-dedupe-engine" "$TREE/lib/"
+cp "$BUILT" "$TREE/lib/"
 ENGINE="$TREE/lib/apply.py"
 SCRIPT="$TREE/apfs-dedupe.sh"
 INJECT="$HERE/../build/test"

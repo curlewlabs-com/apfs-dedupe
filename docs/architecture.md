@@ -47,10 +47,13 @@ a compiler as root in a checkout another account may own.
 
 `make test-build` builds a second engine under `build/` with the address and
 undefined-behaviour sanitizers, set to stop at the first report.
-`test/test.sh` makes it, copies the scripts and `lib/` into a scratch tree with
-that engine in place of the one in `lib/`, and runs everything from there. A
-sanitizer build is never installed: it is slower, and its runtime takes options
-from the environment.
+`test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
+with the sanitizer engine in place of the one in `lib/`, and runs everything
+from there. A sanitizer build is never installed: it is slower, and its runtime
+takes options from the environment. `sh test/test.sh release` runs the same
+suite on the `-O2` engine from `lib/` instead, the build users run, where a
+miscompile that rests on undefined behaviour would show and the sanitizer build
+could hide it. CI runs the suite both ways.
 
 ### How the tests make a system call fail
 
@@ -60,7 +63,7 @@ moment, loads a library from `test/inject/` into the engine with
 `DYLD_INSERT_LIBRARIES`. The library's `__interpose` section tells dyld to send
 the engine's calls to one libSystem function to the library's own, which can
 fail, count calls, or change the filesystem before calling the real one. The
-engine under test is the same sanitizer build as everywhere else in the suite.
+engine under test is the same build as the rest of the suite runs.
 
 dyld honours the variable for the engine because `make` signs it ad hoc without
 the hardened runtime, as the linker does by default. It does not reach the

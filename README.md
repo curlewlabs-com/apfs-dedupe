@@ -540,13 +540,15 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 make WERROR=-Werror                          # the engine, with every compiler warning an error, as CI builds it
 make format-check                            # the C sources against .clang-format (make format fixes)
 sh test/test.sh                              # integration tests (macOS 15+, real clonefile, fclones)
+sh test/test.sh release                      # the same, on the engine users run
 pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
 
 The engine's C source is in `src/`; see
 [docs/architecture.md](docs/architecture.md#the-engine-and-how-it-is-built).
 `test/test.sh` builds and runs a second build of the engine with the address
-and undefined-behaviour sanitizers, never the one in `lib/`.
+and undefined-behaviour sanitizers; `sh test/test.sh release` runs the one
+`make` puts in `lib/` instead. CI runs both.
 
 `requirements-dev.txt` pins mypy; use the same one, since another release can
 report differently. CI also runs the checks every Curlew Labs repository shares
