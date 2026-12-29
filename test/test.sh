@@ -57,6 +57,7 @@ report() { # report CANONICAL DUP  ->  fclones-shaped JSON on stdout
 ino() { stat -f '%i' "$1"; }
 perms() { stat -f '%Lp' "$1"; }
 mtime() { stat -f '%m' "$1"; }
+born() { stat -f '%B' "$1"; }
 
 # Exercise the standalone entry points from a clean checkout. With an
 # isolated import path, a file next to the engine cannot shadow the stdlib.
@@ -92,20 +93,51 @@ chmod 644 "$d/canon"
 chmod 600 "$d/dup"
 xattr -w com.example.tag DUPVAL "$d/dup"
 chmod +a "everyone allow read" "$d/dup"
+# A creation time that is neither the canonical's nor the duplicate's own
+# modification time. A clone starts with its source's, and setting an older
+# modification time on it drags the creation time back to that, so either of
+# those showing up after the apply is the clone's, not the duplicate's.
+touch -t 201901010101 "$d/dup"
 touch -t 202001010101 "$d/dup"
 ino_before=$(ino "$d/dup")
 mt_before=$(mtime "$d/dup")
+born_before=$(born "$d/dup")
 report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 
 if [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
 if cmp -s "$d/canon" "$d/dup"; then pass "apply: content identical after clone"; else fail "apply: content differs after clone"; fi
 assert_eq "apply: mode preserved" "$(perms "$d/dup")" "600"
 assert_eq "apply: mtime preserved" "$(mtime "$d/dup")" "$mt_before"
+assert_eq "apply: creation time preserved" "$(born "$d/dup")" "$born_before"
 assert_eq "apply: xattr preserved" "$(xattr -p com.example.tag "$d/dup" 2>/dev/null)" "DUPVAL"
 case "$(ls -le "$d/dup")" in
     *"allow read"*) pass "apply: ACL preserved (the headline guarantee)" ;;
     *) fail "apply: ACL was dropped" ;;
 esac
+
+# An ACL that denies changing the duplicate's attributes reaches the clone
+# with the rest of the metadata, and then none of the duplicate's times can be
+# set on it. Swapping that clone in would give the file the canonical's times
+# without a word, so the file must come out with its own: left alone, or
+# cloned by a root run, which the entry does not bind.
+d="$WORK/meta-deny"
+mkdir "$d"
+head -c 1048576 /dev/urandom >"$d/canon"
+cp "$d/canon" "$d/dup"
+touch -t 201901010101 "$d/dup"
+touch -t 202001010101 "$d/dup"
+chmod +a "everyone deny writeattr" "$d/dup"
+times_before="$(born "$d/dup") $(mtime "$d/dup")"
+out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1)
+assert_eq "apply: an ACL denying attribute changes does not cost the file its times" \
+    "$(born "$d/dup") $(mtime "$d/dup")" "$times_before"
+# Full Disk Access cannot lift an ACL entry, so advising it would send the
+# operator after a grant that changes nothing.
+case "$out" in
+    *"Full Disk Access"*) fail "apply: an ACL denying attribute changes is not put down to disk access ($out)" ;;
+    *) pass "apply: an ACL denying attribute changes is not put down to disk access" ;;
+esac
+chmod -N "$d/dup"
 
 # ---- dry-run changes nothing ----
 d="$WORK/dry"
@@ -152,7 +184,7 @@ case "$err" in
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
 # The default summary counts it as protected, with that reason.
-protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)"
+protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
 summary_has_protected() { # summary_has_protected FILE  ->  one protected skip, with its reason
     grep -qxF "skipped: 1 files" "$1" && grep -qxF -- "$protected_label" "$1"
 }

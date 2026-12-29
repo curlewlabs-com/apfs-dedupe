@@ -68,6 +68,7 @@ dirfd = open(dirname(dup), O_NOFOLLOW_ANY)        # no symlink in any component
 clonefileat(canonical -> work:tmp)                # shared extents; CLONE_NOFOLLOW_ANY
 compare(tmp, dup)                                  # current bytes still match
 fcopyfile(dup_fd -> tmp_fd, COPYFILE_METADATA)    # dup's mode/owner/times/xattrs/ACLs
+fsetattrlist(tmp_fd, ATTR_CMN_CRTIME)             # dup's creation time, which that leaves out
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP) # atomic: dup's path is never absent
 scan for writers                                  # after the swap, once per batch
 compare(displaced original, clone)                # if the original passes checks and the path matches the clone
@@ -118,7 +119,9 @@ files can't be modified in any case (they would simply error and be skipped).
   component to redirect a root clone into an arbitrary location.
 - **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
   skipped, never forced: the summary counts them by reason, and `--verbose`
-  names each.
+  names each. A duplicate whose ACL denies changing attributes to the user
+  running the apply is skipped as well and counted as protected, since its
+  clone could not be given the duplicate's own times.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - Apply can lose a metadata edit (including changes to extended attributes,
   ACLs, and resource forks) made between the metadata copy and the swap, or

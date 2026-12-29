@@ -21,6 +21,7 @@ dirfd = open(dirname(dup), O_NOFOLLOW_ANY | O_DIRECTORY)  # no symlink in any co
 clonefileat(canonical -> work:tmp, CLONE_NOFOLLOW_ANY)    # tmp = shared extents
 compare(tmp, dup)                                         # current bytes still match
 fcopyfile(open(dirfd:dup) -> open(work:tmp), COPYFILE_METADATA)   # dup's own metadata
+fsetattrlist(work:tmp, ATTR_CMN_CRTIME)                   # and its creation time
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP)         # atomic exchange
 scan for writers                                          # once per batch
 compare(work:tmp, dirfd:dup)                              # if the original passes checks and the path matches the clone
@@ -58,6 +59,17 @@ ACL). macOS `fcopyfile(3)` with `COPYFILE_METADATA` (`= COPYFILE_ACL | COPYFILE_
 | COPYFILE_XATTR`, no `COPYFILE_DATA`) copies metadata between the open file
 descriptors before the swap. This carries the ACL without copying the data fork.
 See [Safety](../README.md#safety) for edits that can arrive after the copy.
+
+`COPYFILE_STAT` carries the access and modification times but not the creation
+time, which the clone has from the canonical. The engine reads the duplicate's
+with `fgetattrlist(2)` and sets it on the clone with `fsetattrlist(2)`, after
+the copy: a modification time set earlier than a file's creation time moves
+the creation time back to it. If the duplicate's ACL denies changing attributes
+to the user running the apply, the ACL is on the clone by then and that call
+fails, as the copy's own setting of the times silently has, so the duplicate
+is skipped instead of taking the canonical's times, and counted as protected,
+since no grant of disk access would change that. Root is not bound by the
+entry.
 
 ### 3. Fail-safe
 

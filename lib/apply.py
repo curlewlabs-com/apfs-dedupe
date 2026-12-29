@@ -20,7 +20,8 @@ when running broadly, as root, against live data:
 
   2. Copy metadata before the swap. clonefile(2) starts with the canonical's
      metadata. fcopyfile(3) with COPYFILE_METADATA copies the duplicate's
-     metadata, including its ACLs, before swapping.
+     metadata, including its ACLs, before swapping, and the creation time,
+     which that leaves out, is set from the duplicate after it.
 
   3. Fail-safe. A file we cannot modify -- immutable (uchg), locked by a
      deny ACL, or permission denied -- is skipped with a warning, never
@@ -407,7 +408,7 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.IN_USE: "open for writing by another process",
     SkipKind.UNVERIFIED: "restored: a process could not be checked (see the warning below)",
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
-    SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)",
+    SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
     SkipKind.KEPT: "could not be settled or cleaned up (kept in the work directory, see the warnings above)",
 }
@@ -650,6 +651,11 @@ class _Swaps:
                     clone = _file_id(os.fstat(dst_fd))
                 apfs_syscalls.swap(self._work_fd, tmp_name, dirfd, dup_name)  # atomic
                 swapped = True
+            except apfs_syscalls.TimesNotSet as e:
+                # An ACL entry copied onto the clone denies changing its
+                # attributes, which no grant of disk access would change.
+                self._skips.add(SkipKind.PROTECTED, dup, f"{e}; left as it is")
+                return
             except OSError as e:
                 # Immutable, deny-ACL, permission, cross-device, ... -- fail safe.
                 self._skips.add(_oserror_kind(e), dup, str(e))
