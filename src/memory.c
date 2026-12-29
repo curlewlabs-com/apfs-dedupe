@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static _Noreturn void out_of_memory(void) {
+_Noreturn void out_of_memory(void) {
     fputs("error: out of memory\n", stderr);
     exit(1);
 }

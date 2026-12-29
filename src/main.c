@@ -28,9 +28,6 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "require-apfs") == 0) {
         return require_apfs(argc - 2, argv + 2);
     }
-    if (argc >= 2 && strcmp(argv[1], "groups") == 0) {
-        return groups(argc - 2, argv + 2);
-    }
     if (argc >= 2 && strcmp(argv[1], "with-cache-lock") == 0) {
         return with_cache_lock(argc - 2, argv + 2);
     }
@@ -38,7 +35,6 @@ int main(int argc, char **argv) {
         return clear_cache(argc - 2, argv + 2);
     }
     fputs("usage: apfs-dedupe-engine require-apfs SCOPE\n"
-          "       apfs-dedupe-engine groups [--shared FILE]\n"
           "       apfs-dedupe-engine with-cache-lock --why FILE [--note FILE] -- COMMAND ARG...\n"
           "       apfs-dedupe-engine clear-cache\n",
           stderr);

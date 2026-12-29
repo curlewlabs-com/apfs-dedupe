@@ -4,9 +4,11 @@
 #   make                   the engine; warnings are shown but do not stop it
 #   make WERROR=-Werror    the same, with every warning an error, as CI builds it
 #   make test-build        what test/test.sh runs: the engine built with the
-#                          address and undefined-behaviour sanitizers, and the
+#                          address and undefined-behaviour sanitizers, the
 #                          libraries in test/inject that make its system calls
-#                          fail, with every warning an error
+#                          fail, and the programs in test/helpers built from
+#                          the engine's sources with the sanitizers, with every
+#                          warning an error
 #   make format            reformat the C sources; make format-check only reports
 #   make clean             remove everything make built
 #
@@ -33,10 +35,12 @@ RELEASE = -O2
 SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	-fno-sanitize-recover=all
 
-SOURCES = src/main.c src/cache_lock.c src/errno_name.c src/failure.c src/groups.c src/human.c \
-	src/json.c src/machine.c src/memory.c src/quote.c src/report.c src/require_apfs.c src/utf8.c
+SOURCES = src/main.c src/cache_lock.c src/errno_name.c src/failure.c src/human.c src/json.c \
+	src/machine.c src/memory.c src/quote.c src/report.c src/require_apfs.c src/utf8.c
 HEADERS = src/commands.h src/errno_name.h src/failure.h src/human.h src/json.h src/machine.h \
 	src/memory.h src/path.h src/quote.h src/report.h src/utf8.h
+# What test/helpers/groups.c needs of the engine's sources.
+READER = src/failure.c src/json.c src/memory.c src/quote.c src/report.c src/utf8.c
 
 all:
 	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine $(SOURCES)
@@ -47,12 +51,13 @@ test-build:
 	mkdir -p build/sanitize build/test
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/sanitize/apfs-dedupe-engine $(SOURCES)
 	$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/statfs_eio.dylib test/inject/statfs_eio.c
+	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/groups test/helpers/groups.c $(READER)
 
 format:
-	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.c
+	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.c test/helpers/*.c
 
 format-check:
-	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.c
+	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.c test/helpers/*.c
 
 clean:
 	rm -rf build lib/apfs-dedupe-engine

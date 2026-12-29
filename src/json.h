@@ -53,6 +53,9 @@ bool json_string(struct json *j, struct path *out);
 /* Reads a number written as a whole number from 0 to UINT64_MAX. */
 bool json_uint(struct json *j, uint64_t *out);
 
+/* The value of the hex digit C, in either case, or -1 if it is not one. */
+int hex_value(char c);
+
 /* Reads any value and discards it. */
 bool json_skip(struct json *j);
 

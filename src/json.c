@@ -99,7 +99,7 @@ bool json_more(struct json *j, char closer, size_t index, bool *more) {
     return true;
 }
 
-static int hex_digit(char c) {
+int hex_value(char c) {
     if (c >= '0' && c <= '9') {
         return c - '0';
     }
@@ -119,7 +119,7 @@ static bool read_hex4(struct json *j, size_t at, uint32_t *out) {
     }
     uint32_t v = 0;
     for (int i = 0; i < 4; i++) {
-        int d = hex_digit(j->buf[j->pos + (size_t)i]);
+        int d = hex_value(j->buf[j->pos + (size_t)i]);
         if (d < 0) {
             return fail_at(j, at, "invalid \\u escape");
         }

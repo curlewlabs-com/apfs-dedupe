@@ -42,7 +42,7 @@ and `.editorconfig`.
 `test/test.sh` also runs `test/test_concurrent_writers.py`, which races the apply
 against real writers, `test/test_inspect.py`, which covers the threaded
 inspection, `test/test_prefilter.py`, which covers the clone-id prefilter, and
-`test/test_report.sh`, which covers how the compiled engine reads `fclones`'
+`test/test_report.sh`, which covers how the engine's reader takes `fclones`'
 report and the prefilter's shared file.
 The integration test needs **macOS 15+** (it exercises real `clonefile` /
 `CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), Python

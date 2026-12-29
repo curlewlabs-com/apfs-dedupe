@@ -1,10 +1,11 @@
 /*
- * groups [--shared FILE]: read fclones' JSON report on standard input, and
- * the prefilter's shared-groups file if given, and write the merged groups an
- * apply would work through to standard output, in the shared-groups form
- * (src/json.c). The scripts do not call it; it shows how the engine reads a
- * report, which is where a misread path would become a clone of the wrong
- * file.
+ * Test-only: groups [--shared FILE] reads fclones' JSON report on standard
+ * input, and the prefilter's shared-groups file if given, through the
+ * engine's own reader (src/report.c), and writes the merged groups an apply
+ * would work through to standard output in the shared-groups form
+ * (src/json.c). test/test_report.sh runs it, to reach the reader and the
+ * writer before any engine subcommand calls them; make test-build builds it
+ * from the engine's sources with the sanitizers.
  *
  * Each group's file_len is the one its report or shared group gave, or 0, and
  * withheld is the shared file's.
@@ -12,17 +13,16 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "commands.h"
 #include "json.h"
 #include "memory.h"
 #include "report.h"
 
-int groups(int argc, char **argv) {
+int main(int argc, char **argv) {
     const char *shared = NULL;
-    if (argc == 2 && strcmp(argv[0], "--shared") == 0) {
-        shared = argv[1];
-    } else if (argc != 0) {
-        fputs("usage: apfs-dedupe-engine groups [--shared FILE]\n", stderr);
+    if (argc == 3 && strcmp(argv[1], "--shared") == 0) {
+        shared = argv[2];
+    } else if (argc != 1) {
+        fputs("usage: groups [--shared FILE]\n", stderr);
         return 2;
     }
     struct report r;

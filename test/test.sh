@@ -2151,8 +2151,8 @@ if ! python3 "$HERE/test_concurrent_writers.py"; then FAILED=1; fi
 if ! python3 "$HERE/test_inspect.py"; then FAILED=1; fi
 if ! python3 "$HERE/test_prefilter.py"; then FAILED=1; fi
 
-# ---- the compiled engine reads the report and the shared file as fclones and the prefilter wrote them ----
-if ! sh "$HERE/test_report.sh" "$TREE/lib/apfs-dedupe-engine"; then FAILED=1; fi
+# ---- the engine's reader takes the report and the shared file as fclones and the prefilter wrote them ----
+if ! sh "$HERE/test_report.sh" "$INJECT/groups"; then FAILED=1; fi
 
 # ---- a real run leaves no work files in the tree, and skips its own directory ----
 d="$WORK/workdir"

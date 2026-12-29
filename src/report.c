@@ -74,19 +74,6 @@ static bool first_time(struct json *j, const struct path *key, bool *seen) {
     return true;
 }
 
-static int hex_value(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
 /*
  * Undoes fclones' escaping of a path, in place, or returns why it cannot.
  * fclones writes a name through STFU-8's byte encoder: \\, \t, \n and \r, and
@@ -334,70 +321,62 @@ static bool read_all(int fd, char **buf, size_t *len) {
     return true;
 }
 
-/* The index of the shared group a file was offered by, for the merge. */
-struct offered {
-    size_t *slots; /* shared group indexes, or NONE */
-    size_t mask;
-    const struct list *shared;
+/*
+ * The file a shared group offered fclones, and the group, for the merge. The
+ * index is sorted by the file's bytes and searched by halving: any account
+ * shapes these names, so the lookup is one whose cost no choice of names can
+ * raise, unlike a hash table without a secret seed.
+ */
+struct offer {
+    struct path path;
+    size_t group;
 };
 
-static const size_t NONE = (size_t)-1;
-
-static size_t hash_path(const struct path *p) {
-    /* FNV-1a, 64-bit. */
-    uint64_t h = 14695981039346656037u;
-    for (size_t i = 0; i < p->len; i++) {
-        h = (h ^ (unsigned char)p->bytes[i]) * 1099511628211u;
+static int compare_offers(const void *a, const void *b) {
+    const struct path *x = &((const struct offer *)a)->path;
+    const struct path *y = &((const struct offer *)b)->path;
+    int c = memcmp(x->bytes, y->bytes, x->len < y->len ? x->len : y->len);
+    if (c != 0) {
+        return c;
     }
-    return (size_t)h;
+    return (x->len > y->len) - (x->len < y->len);
 }
 
-static bool same_path(const struct path *a, const struct path *b) {
-    return a->len == b->len && memcmp(a->bytes, b->bytes, a->len) == 0;
-}
-
-/* The slot P is in, or the empty one it would go in. */
-static size_t *slot_of(const struct offered *o, const struct path *p) {
-    size_t i = hash_path(p) & o->mask;
-    while (o->slots[i] != NONE) {
-        const struct group *g = &o->shared->groups[o->slots[i]];
-        if (same_path(&o->shared->files[g->first], p)) {
-            break;
-        }
-        i = (i + 1) & o->mask;
-    }
-    return &o->slots[i];
-}
-
-/* Indexes the shared groups of two or more files by the file each offered. */
-static bool index_offered(struct offered *o, const struct list *shared, struct json *j) {
-    size_t size = 1;
-    while (size < shared->group_count * 2) {
-        size *= 2;
-    }
-    o->slots = alloc_array(size, sizeof *o->slots);
-    o->mask = size - 1;
-    o->shared = shared;
-    for (size_t i = 0; i < size; i++) {
-        o->slots[i] = NONE;
-    }
+/*
+ * Indexes the shared groups of two or more files by the file each offered,
+ * into *OFFERS and *COUNT, or fails on a file offered twice, naming the
+ * second offer that comes first in the file.
+ */
+static bool index_offers(const struct list *shared, struct json *j, struct offer **offers,
+                         size_t *count) {
+    struct offer *o = alloc_array(shared->group_count, sizeof *o);
+    size_t n = 0;
     for (size_t k = 0; k < shared->group_count; k++) {
         const struct group *g = &shared->groups[k];
-        if (g->count < 2) {
-            continue;
+        if (g->count >= 2) {
+            o[n++] = (struct offer){.path = shared->files[g->first], .group = k};
         }
-        const struct path *p = &shared->files[g->first];
-        size_t *slot = slot_of(o, p);
-        if (*slot != NONE) {
-            return json_fail(j, offset_of(j, p), "a file is offered by two groups");
-        }
-        *slot = k;
     }
+    /* mergesort is stable, so of two equal offers the earlier in the file stays first. */
+    if (mergesort(o, n, sizeof *o, compare_offers) != 0) {
+        out_of_memory();
+    }
+    const struct offer *twice = NULL;
+    for (size_t i = 1; i < n; i++) {
+        if (compare_offers(&o[i - 1], &o[i]) == 0 && (twice == NULL || o[i].group < twice->group)) {
+            twice = &o[i];
+        }
+    }
+    if (twice != NULL) {
+        return json_fail(j, offset_of(j, &twice->path), "a file is offered by two groups");
+    }
+    *offers = o;
+    *count = n;
     return true;
 }
 
 static void merge(struct report *r, const struct list *fc, const struct list *shared,
-                  const struct offered *o) {
+                  const struct offer *offers, size_t offer_count) {
     size_t n = 0, groups = 0;
     r->files = alloc_array(fc->file_count + shared->file_count, sizeof *r->files);
     r->groups = alloc_array(fc->group_count + shared->group_count, sizeof *r->groups);
@@ -412,13 +391,14 @@ static void merge(struct report *r, const struct list *fc, const struct list *sh
         struct group out = {.first = n, .file_len = g->file_len};
         memcpy(r->files + n, fc->files + g->first, g->count * sizeof *r->files);
         n += g->count;
-        for (size_t f = g->first; o != NULL && f < g->first + g->count; f++) {
-            size_t k = *slot_of(o, &fc->files[f]);
-            if (k == NONE || used[k]) {
+        for (size_t f = g->first; f < g->first + g->count; f++) {
+            struct offer key = {.path = fc->files[f]};
+            const struct offer *o = bsearch(&key, offers, offer_count, sizeof key, compare_offers);
+            if (o == NULL || used[o->group]) {
                 continue;
             }
-            const struct group *s = &shared->groups[k];
-            used[k] = true;
+            const struct group *s = &shared->groups[o->group];
+            used[o->group] = true;
             memcpy(r->files + n, shared->files + s->first + 1, (s->count - 1) * sizeof *r->files);
             n += s->count - 1;
         }
@@ -466,7 +446,8 @@ bool read_report(struct report *r, const char *shared) {
     }
 
     struct list sh = {0};
-    struct offered o;
+    struct offer *offers = NULL;
+    size_t offer_count = 0;
     if (shared != NULL) {
         int fd = open(shared, O_RDONLY | O_CLOEXEC);
         if (fd < 0 || !read_all(fd, &text, &len)) {
@@ -479,12 +460,12 @@ bool read_report(struct report *r, const char *shared) {
         }
         close(fd);
         json_init(&j, text, len);
-        if (!read_shared(&j, r, &sh) || !index_offered(&o, &sh, &j)) {
+        if (!read_shared(&j, r, &sh) || !index_offers(&sh, &j, &offers, &offer_count)) {
             say_shared_failed(shared);
             fprintf(stderr, "%s at byte %zu\n", j.error, j.error_at);
             return false;
         }
     }
-    merge(r, &fc, &sh, shared != NULL ? &o : NULL);
+    merge(r, &fc, &sh, offers, offer_count);
     return true;
 }

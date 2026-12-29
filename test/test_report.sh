@@ -1,18 +1,18 @@
 #!/bin/sh
-# How the compiled engine reads the apply's input: fclones' JSON report and
-# the prefilter's shared-groups file, through `apfs-dedupe-engine groups`.
+# How the engine's reader takes the apply's input: fclones' JSON report and
+# the prefilter's shared-groups file, through test/helpers/groups.c, which is
+# built from the engine's own reader and writer with the sanitizers.
 #
 # A path the engine misreads is a path it would clone over, so these cases
 # guard that every name comes back as the bytes fclones and the prefilter
 # named, that the prefilter's withheld files join the groups they belong to,
 # and that input neither of them writes is refused in one line rather than
-# read as something else. The engine is run directly, as the suite's own
-# build, so the sanitizers see every malformed case.
+# read as something else.
 #
-# Run by test/test.sh: sh test/test_report.sh ENGINE
+# Run by test/test.sh: sh test/test_report.sh HELPER, the built groups helper.
 set -eu
 
-ENGINE=$1
+HELPER=$1
 WORK=$(mktemp -d /private/tmp/apfsdedupe-report.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
@@ -31,14 +31,14 @@ PARSE="error: could not parse fclones JSON report:"
 # report_error LABEL JSON REASON: the report JSON is refused with REASON.
 report_error() {
     rc=0
-    err=$(printf '%s' "$2" | "$ENGINE" groups 2>&1 >/dev/null) || rc=$?
+    err=$(printf '%s' "$2" | "$HELPER" 2>&1 >/dev/null) || rc=$?
     assert_eq "report: $1" "$rc:$err" "1:$PARSE $3"
 }
 
 # report_reads LABEL JSON OUTPUT: the report JSON is read, and its groups written as OUTPUT.
 report_reads() {
     rc=0
-    out=$(printf '%s' "$2" | "$ENGINE" groups 2>&1) || rc=$?
+    out=$(printf '%s' "$2" | "$HELPER" 2>&1) || rc=$?
     assert_eq "report: $1" "$rc:$out" "0:$3"
 }
 
@@ -153,7 +153,7 @@ n=1
 bad=""
 while [ "$n" -lt "$size" ]; do
     rc=0
-    err=$(head -c "$n" "$WORK/full.json" | "$ENGINE" groups 2>&1 >/dev/null) || rc=$?
+    err=$(head -c "$n" "$WORK/full.json" | "$HELPER" 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
         "1:$PARSE "*" at byte "*) ;;
         *) bad="$bad $n" ;;
@@ -184,7 +184,7 @@ rc=0
 HOME="$WORK/home" fclones group --format json "$d/t" >"$d/report.json" 2>/dev/null || rc=$?
 assert_eq "fclones names: fclones wrote a report" "$rc" "0"
 rc=0
-"$ENGINE" groups <"$d/report.json" >"$d/groups.json" 2>&1 || rc=$?
+"$HELPER" <"$d/report.json" >"$d/groups.json" 2>&1 || rc=$?
 assert_eq "fclones names: the engine reads it" "$rc" "0"
 if python3 - "$d/t" "$d/groups.json" <<'PY'
 import json
@@ -259,7 +259,7 @@ with open(os.path.join(sys.argv[1], "expected.json"), "w", encoding="utf-8") as 
     json.dump(report, f)
 PY
 rc=0
-"$ENGINE" groups <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
+"$HELPER" <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && cmp -s "$d/written.json" "$d/expected.json"; then
     pass "writer: the output is byte for byte json.dump's"
 else
@@ -279,7 +279,7 @@ printf '%s' '{"groups": [{"file_len": 10, "files": ["A", "B"]}, {"file_len": 5, 
 # A shared path is the name's bytes as they are, with no fclones escaping.
 printf '%s' '{"withheld": 6, "groups": [{"file_len": 30, "files": ["E", "e1"]}, {"file_len": 10, "files": ["A", "a1", "a2"]}, {"file_len": 30, "files": ["D", "d1"]}, {"file_len": 5, "files": ["C", "c1"]}, {"file_len": 7, "files": ["Z"]}, {"file_len": 9, "files": ["F\\x41", "f1"]}]}' >"$d/shared.json"
 rc=0
-out=$("$ENGINE" groups --shared "$d/shared.json" <"$d/report.json" 2>&1) || rc=$?
+out=$("$HELPER" --shared "$d/shared.json" <"$d/report.json" 2>&1) || rc=$?
 assert_eq "merge: withheld files join the first group holding their offered file, in order" \
     "$rc:$out" \
     '0:{"withheld": 6, "groups": [{"file_len": 10, "files": ["A", "B", "a1", "a2"]}, {"file_len": 30, "files": ["D", "E", "A", "d1", "e1"]}, {"file_len": 5, "files": ["C", "c1"]}, {"file_len": 9, "files": ["F\\x41", "f1"]}]}'
@@ -288,12 +288,17 @@ assert_eq "merge: withheld files join the first group holding their offered file
 shared_error() {
     printf '%s' "$2" >"$d/bad.json"
     rc=0
-    err=$(printf '{}' | "$ENGINE" groups --shared "$d/bad.json" 2>&1 >/dev/null) || rc=$?
+    err=$(printf '{}' | "$HELPER" --shared "$d/bad.json" 2>&1 >/dev/null) || rc=$?
     assert_eq "shared: $1" "$rc:$err" "1:error: could not read prefilter report $d/bad.json: $3"
 }
 shared_error "a file offered by two sets is refused" \
     '{"withheld": 2, "groups": [{"files": ["A", "a1"]}, {"files": ["A", "a2"]}]}' \
     "a file is offered by two groups at byte 62"
+# Of several files offered twice, the one named is the second offer that
+# comes first in the file, whatever order the names sort in.
+shared_error "the first repeated offer in the file is the one named" \
+    '{"withheld": 4, "groups": [{"files": ["B", "b1"]}, {"files": ["A", "a1"]}, {"files": ["B", "b2"]}, {"files": ["A", "a2"]}]}' \
+    "a file is offered by two groups at byte 86"
 shared_error "a file without withheld is refused" '{"groups": []}' 'no "withheld" member at byte 0'
 shared_error "a file without groups is refused" '{"withheld": 0}' 'no "groups" member at byte 0'
 shared_error "a group without files is refused" '{"withheld": 0, "groups": [{"file_len": 1}]}' \
@@ -305,28 +310,19 @@ shared_error "malformed JSON is refused" '{"withheld": 0,' "unexpected end of in
 # The file's name is any account's to choose: it is shown as a warning shows
 # a path, and named in the error as Python's OSError named it.
 rc=0
-err=$(printf '{}' | "$ENGINE" groups --shared "$d/no
+err=$(printf '{}' | "$HELPER" --shared "$d/no
 such" 2>&1 >/dev/null) || rc=$?
 assert_eq "shared: a missing file is named on one line" "$rc:$err" \
     "1:error: could not read prefilter report $d/no\\nsuch: [Errno 2] No such file or directory: '$d/no\\nsuch'"
 rc=0
-err=$(printf '{}' | "$ENGINE" groups --shared "$d" 2>&1 >/dev/null) || rc=$?
+err=$(printf '{}' | "$HELPER" --shared "$d" 2>&1 >/dev/null) || rc=$?
 assert_eq "shared: a directory is refused as Python's open() refused it" "$rc:$err" \
     "1:error: could not read prefilter report $d: [Errno 21] Is a directory: '$d'"
 
 # Where the Python engine stopped with a traceback, one line.
 rc=0
-err=$("$ENGINE" groups <&- 2>&1 >/dev/null) || rc=$?
+err=$("$HELPER" <&- 2>&1 >/dev/null) || rc=$?
 assert_eq "report: a report that cannot be read is named on one line" "$rc:$err" \
     "1:error: could not read fclones JSON report: [Errno 9] Bad file descriptor"
-
-# The options are exact: no abbreviation, no --opt=value.
-for args in "--share $d/shared.json" "--shared=$d/shared.json" "--shared" "x"; do
-    rc=0
-    # shellcheck disable=SC2086  # each case is a list of words
-    err=$(printf '{}' | "$ENGINE" groups $args 2>&1 >/dev/null) || rc=$?
-    assert_eq "options: groups $args is a usage error" "$rc:$err" \
-        "2:usage: apfs-dedupe-engine groups [--shared FILE]"
-done
 
 [ "$FAILED" -eq 0 ]

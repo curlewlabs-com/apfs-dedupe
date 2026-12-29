@@ -21,17 +21,12 @@ libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
 that is not on APFS, for the wrapper and, at install time, the installer.
 `with-cache-lock` and `clear-cache` (`src/cache_lock.c`) hold and clear
 `fclones`' hash cache, for the wrapper and the uninstall, as described under
-[Re-runs](#re-runs-hashing-only-what-changed). `groups [--shared FILE]`
-(`src/groups.c`) writes, in the prefilter's shared-groups form, the groups an
-apply would work through: `fclones`' report on standard input with the
-prefilter's withheld files merged in, as `src/report.c` reads and merges them.
-The scripts do not call it; it shows how the engine reads a report, which is
-where a misread name would become a clone of the wrong file. The engine reads
-no file beside itself, and nothing it reads from its environment decides what
-it trusts, so a build behaves the same wherever it is installed and whoever
-starts it; the header of `src/main.c` names what it does read, and why. A path
-in one of its messages is quoted by `src/quote.c`, which says how; a name any
-account can create cannot add a line to a log or reach a terminal raw.
+[Re-runs](#re-runs-hashing-only-what-changed). The engine reads no file beside
+itself, and nothing it reads from its environment decides what it trusts, so a
+build behaves the same wherever it is installed and whoever starts it; the
+header of `src/main.c` names what it does read, and why. A path in one of its
+messages is quoted by `src/quote.c`, which says how; a name any account can
+create cannot add a line to a log or reach a terminal raw.
 
 `make` builds it into `lib/` with a warning set that includes `-Wconversion`,
 since the engine reads input any account can shape and a silent narrowing of a
@@ -55,7 +50,13 @@ scripts do not build the engine themselves, since under `sudo` that would run
 a compiler as root in a checkout another account may own.
 
 `make test-build` builds a second engine under `build/` with the address and
-undefined-behaviour sanitizers, set to stop at the first report.
+undefined-behaviour sanitizers, set to stop at the first report. It also
+builds the programs in `test/helpers/` from the engine's own sources, with the
+same sanitizers, for code no subcommand calls yet: `groups` reads `fclones`'
+report and the prefilter's shared file through `src/report.c`, which says how
+it reads and merges them, and writes the groups it read in the shared-groups
+form, so `test/test_report.sh` can check the reader before the apply uses it,
+on that build in both of the suite's runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
 from there. A sanitizer build is never installed: it is slower, and its runtime
