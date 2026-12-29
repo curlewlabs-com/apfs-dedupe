@@ -3,9 +3,10 @@
  * hold a newline that would forge a second line in a log, a terminal escape,
  * or bytes that are not UTF-8.
  *
- * The quoting is that of Python's repr() of the name decoded as UTF-8 with
- * invalid bytes kept, so logs read the same whichever version of the tool
- * wrote them:
+ * Both forms are those the Python engine wrote, so logs read the same
+ * whichever version of the tool wrote them. print_quoted is Python's repr()
+ * of the name decoded as UTF-8 with invalid bytes kept, the form an error
+ * message names a file in:
  *
  *   - in single quotes, or in double quotes if the name holds a single quote
  *     and no double quote;
@@ -16,6 +17,12 @@
  *   - a byte that does not start a well-formed UTF-8 sequence as \udcNN,
  *     where NN is the byte.
  *
+ * print_path is the form a plan line, a skip line or a warning names a file
+ * in: the name as it is when every character is printable and none is a
+ * backslash, so the common case reads plainly, and otherwise what repr()
+ * writes between its quotes, so a backslash in the output always starts an
+ * escape.
+ *
  * Printable means not a control, format, private-use, surrogate or separator
  * character, other than the space, and not a noncharacter. Python also counts
  * a code point unassigned in its Unicode version as not printable; that set
@@ -23,6 +30,7 @@
  * printed as it is.
  */
 #include "quote.h"
+#include "utf8.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -60,54 +68,6 @@ static bool printable(uint32_t c) {
     return true;
 }
 
-/*
- * The length of the well-formed UTF-8 sequence that starts at S, holding at
- * most LEN bytes, with its code point in *CODE; or 0 if there is none. The
- * ranges are those of Table 3-7 in the Unicode Standard, which exclude
- * overlong forms, surrogates and code points past U+10FFFF.
- */
-static size_t utf8_sequence(const unsigned char *s, size_t len, uint32_t *code) {
-    size_t n;
-    uint32_t c;
-    unsigned char low = 0x80, high = 0xbf;
-
-    if (s[0] >= 0xc2 && s[0] <= 0xdf) {
-        n = 2;
-        c = s[0] & 0x1fu;
-    } else if (s[0] >= 0xe0 && s[0] <= 0xef) {
-        n = 3;
-        c = s[0] & 0x0fu;
-        if (s[0] == 0xe0) {
-            low = 0xa0;
-        } else if (s[0] == 0xed) {
-            high = 0x9f;
-        }
-    } else if (s[0] >= 0xf0 && s[0] <= 0xf4) {
-        n = 4;
-        c = s[0] & 0x07u;
-        if (s[0] == 0xf0) {
-            low = 0x90;
-        } else if (s[0] == 0xf4) {
-            high = 0x8f;
-        }
-    } else {
-        return 0;
-    }
-    if (len < n) {
-        return 0;
-    }
-    for (size_t i = 1; i < n; i++) {
-        if (s[i] < low || s[i] > high) {
-            return 0;
-        }
-        low = 0x80;
-        high = 0xbf;
-        c = c << 6 | (s[i] & 0x3fu);
-    }
-    *code = c;
-    return n;
-}
-
 static void print_code_point(FILE *out, uint32_t c) {
     if (c < 0x100) {
         fprintf(out, "\\x%02x", c);
@@ -118,27 +78,26 @@ static void print_code_point(FILE *out, uint32_t c) {
     }
 }
 
-void print_quoted(FILE *out, const char *path, size_t len) {
-    const unsigned char *s = (const unsigned char *)path;
+/*
+ * The quote Python's repr() would put around the LEN bytes at S: a double
+ * quote if they hold a single quote and no double quote, else a single one.
+ */
+static int repr_quote(const unsigned char *s, size_t len) {
     bool single = memchr(s, '\'', len) != NULL;
     bool dbl = memchr(s, '"', len) != NULL;
-    int quote = single && !dbl ? '"' : '\'';
+    return single && !dbl ? '"' : '\'';
+}
 
-    putc(quote, out);
+/* What repr() writes between its quotes, with QUOTE the one it chose. */
+static void print_escaped(FILE *out, const unsigned char *s, size_t len, int quote) {
     size_t i = 0;
     while (i < len) {
         uint32_t c;
-        size_t n;
-        if (s[i] < 0x80) {
-            c = s[i];
-            n = 1;
-        } else {
-            n = utf8_sequence(s + i, len - i, &c);
-            if (n == 0) {
-                fprintf(out, "\\udc%02x", s[i]);
-                i++;
-                continue;
-            }
+        size_t n = utf8_sequence(s + i, len - i, &c);
+        if (n == 0) {
+            fprintf(out, "\\udc%02x", s[i]);
+            i++;
+            continue;
         }
         if (c == (uint32_t)quote || c == '\\') {
             putc('\\', out);
@@ -156,5 +115,35 @@ void print_quoted(FILE *out, const char *path, size_t len) {
         }
         i += n;
     }
+}
+
+/* Whether every character is printable and none is a backslash. */
+static bool shown_as_it_is(const unsigned char *s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        uint32_t c;
+        size_t n = utf8_sequence(s + i, len - i, &c);
+        if (n == 0 || c == '\\' || !printable(c)) {
+            return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+void print_quoted(FILE *out, const char *path, size_t len) {
+    const unsigned char *s = (const unsigned char *)path;
+    int quote = repr_quote(s, len);
     putc(quote, out);
+    print_escaped(out, s, len, quote);
+    putc(quote, out);
+}
+
+void print_path(FILE *out, const char *path, size_t len) {
+    const unsigned char *s = (const unsigned char *)path;
+    if (shown_as_it_is(s, len)) {
+        fwrite(s, 1, len, out);
+    } else {
+        print_escaped(out, s, len, repr_quote(s, len));
+    }
 }
