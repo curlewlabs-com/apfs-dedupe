@@ -691,6 +691,44 @@ def main() -> int:
             == [],
         )
 
+        # A displaced original waits in the work directory, its clone at the
+        # live path, until its batch settles, and a group can hold most of a
+        # report. A batch whose time is up has to be settled before the next
+        # duplicate, not after the next swap, which may never come: here the
+        # time runs out while a duplicate is passed over, and the next one is
+        # where the original must be gone.
+        f = Fixture(root, "settle-within-group")
+        passed_over, after = f.dir / "b" / "g", f.dir / "b" / "h"
+        passed_over.write_bytes(OLD)
+        os.link(passed_over, f.dir / "b" / "g-link")
+        after.write_bytes(OLD)
+        waiting: list[list[str]] = []
+        real_candidate = engine._clone_candidate
+
+        def candidate(dup: str, *rest: Any) -> bool:
+            if dup == str(passed_over):
+                engine.SETTLE_MAX_SECONDS = 0.0
+            elif dup == str(after) and not waiting:
+                waiting.append(f.work_files())
+            return real_candidate(engine.FullPath(dup), *rest)
+
+        engine._clone_candidate = candidate
+        engine.SETTLE_MAX_SECONDS, saved = 3600.0, engine.SETTLE_MAX_SECONDS
+        paths = [
+            engine.FullPath(str(p)) for p in [f.canonical, f.dup, passed_over, after]
+        ]
+        engine.dedupe_group(
+            paths, [engine._inspect(p) for p in paths], f.swaps, f.skips, lambda _: None
+        )
+        f.swaps.flush()
+        engine.SETTLE_MAX_SECONDS = saved
+        engine._clone_candidate = real_candidate
+        check(
+            "time up while a duplicate is passed over: settled before the next one",
+            waiting == [[]] and f.swaps.cloned == 2,
+            f"{waiting} cloned={f.swaps.cloned}",
+        )
+
         # The real scan, with no stubs, against what this process can really see.
         scan = writer_scan.scan_writers(maps=False)
         if os.geteuid() == 0:

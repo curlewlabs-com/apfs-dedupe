@@ -228,8 +228,14 @@ can miss.
 large tree can swap millions of files, so one scan per file could add a day. Swaps
 settle in batches instead, bounded in count (each holds a directory fd, and launchd's
 default limit is low) and in time. The time bound is what keeps the unverified window
-short, and it also sets the cost: a run that is steadily swapping settles several
-times a second, so on a large tree the scan is a noticeable share of the apply, about
+short. The run checks both bounds before each duplicate and before it takes each
+file's inspection, so a batch settles once its time is up whether or not another
+swap follows, but only between steps: the one in progress can add its length. That
+is a duplicate's own steps, its clone and byte compares above all, which for a large
+file can take longer than the bound, or a wait on one worker's inspection result.
+The look before a swap adds nothing, since the batch is settled before it. The time
+bound also sets the cost: a run that is steadily swapping settles several times a
+second, so on a large tree the scan is a noticeable share of the apply, about
 a tenth in one profile of a 4.7M-file run.
 
 **Writable mappings.** A process can map a file, close the descriptor, and keep
@@ -285,11 +291,11 @@ are other users' processes is not this case and exits 0.
   path stops matching the saved clone and settlement skips the comparison.
 - Any process a non-root run could not inspect.
 
-A reader of the path can also see the pre-write version for a fraction of a second
-before an undo. `--exclude` is the only complete protection, because it keeps a run
-away from cloning a tree entirely. It does not cover `fclones`' hash cache, which
-a run writes and clears past 4 GiB even inside a scope or an excluded tree;
-`--no-cache` does.
+A reader of the path can also see the pre-write version until a swap is settled
+and undone, which is as long as its batch waits. `--exclude` is the only complete
+protection, because it keeps a run away from cloning a tree entirely. It does not
+cover `fclones`' hash cache, which a run writes and clears past 4 GiB even inside a
+scope or an excluded tree; `--no-cache` does.
 
 ## Inspecting on threads
 

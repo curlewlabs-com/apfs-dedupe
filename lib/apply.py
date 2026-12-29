@@ -154,13 +154,13 @@ SF_DATALESS = 0x40000000
 # settles many swaps. A scan costs tens of milliseconds, and a first run over a
 # large tree can swap millions of files, so one scan per file could add a day.
 # The file bound stays well under launchd's default 256 open-file limit, since
-# every pending swap holds a dir fd. The time bound caps how long a slow file can
-# leave an unverified swap waiting.
+# every pending swap holds a dir fd. The time bound caps how long a swap waits
+# unverified, give or take one step in progress (see _Swaps.settle_due).
 SETTLE_MAX_PENDING = 128
 SETTLE_MAX_SECONDS = 0.25
 # How often to redo the full scan that also walks every process's memory map. It
-# takes seconds, so it cannot run per batch; it only needs to catch long-lived
-# holders, because the per-batch scan covers every holder with an open fd.
+# takes seconds, so it cannot run per batch, and a file mapped writable since
+# the last one, with its descriptor closed, goes unseen until the next.
 WRITER_MAP_REFRESH_SECONDS = 300.0
 # Enough to identify a pattern. A failure hitting every process would otherwise
 # print the whole process table into a nightly log.
@@ -371,14 +371,22 @@ def _inspect_stream(paths: Iterable[FullPath], workers: int) -> Iterator[_Inspec
 
 
 def _inspect_groups(
-    groups: Sequence[list[FullPath]], workers: int
+    groups: Sequence[list[FullPath]],
+    workers: int,
+    before_each: Callable[[], None],
 ) -> Iterator[tuple[list[FullPath], list[_Inspected]]]:
     """Each group with its files' inspections, in report order. The stream is by
     file rather than by group because one group can hold most of a report, and
-    per-group tasks would leave that group on a single thread."""
+    per-group tasks would leave that group on a single thread. before_each runs
+    before each inspection is taken, since gathering a large group can take
+    long and each take is at most one wait on a worker."""
     stream = _inspect_stream(itertools.chain.from_iterable(groups), workers)
     for files in groups:
-        yield files, list(itertools.islice(stream, len(files)))
+        inspected: list[_Inspected] = []
+        for _ in files:
+            before_each()
+            inspected.append(next(stream))
+        yield files, inspected
 
 
 class SkipKind(enum.Enum):
@@ -523,7 +531,8 @@ def _doubt(held: bool, reliable: bool, name: str) -> str:
 
 class _Swap(NamedTuple):
     """One swap waiting for the writer scan. The clone is at dup and the original
-    is displaced to tmp in the work directory. It owns dirfd."""
+    is displaced to tmp in the work directory. It owns dirfd. at is when it was
+    made, on the monotonic clock."""
 
     canonical: FullPath
     dup: FullPath
@@ -536,6 +545,7 @@ class _Swap(NamedTuple):
     logical: int
     allocated: int
     space: str
+    at: float
 
 
 class _Swaps:
@@ -560,7 +570,8 @@ class _Swaps:
        on it, and it is unchanged. Whatever is neither deleted nor put back
        stays in the work directory, with a warning that says why and names it.
     7. A batch is scanned once it holds SETTLE_MAX_PENDING swaps or its oldest
-       has waited SETTLE_MAX_SECONDS, which the run checks after each swap.
+       has waited SETTLE_MAX_SECONDS (settle_due), which the run checks before
+       each duplicate and before it takes each file's inspection.
     """
 
     def __init__(
@@ -579,7 +590,6 @@ class _Swaps:
         self._log = log
         self._emit = emit
         self._pending: list[_Swap] = []
-        self._oldest = 0.0
         self._writers: set[tuple[int, int]] = set()
         self._next_look = 0.0
         self.cloned = 0
@@ -723,8 +733,6 @@ class _Swaps:
                             f"{_display_path(self._work_dir)}/{tmp_name}: {e}"
                         )
                 os.close(dirfd)
-        if not self._pending:
-            self._oldest = time.monotonic()
         self._pending.append(
             _Swap(
                 canonical,
@@ -738,11 +746,21 @@ class _Swaps:
                 dst.st_size,
                 _allocated_bytes(dst),
                 space,
+                time.monotonic(),
             )
         )
-        if (
+
+    def settle_due(self) -> None:
+        """Scan and settle the batch if it is full or its oldest swap has waited
+        SETTLE_MAX_SECONDS. The run asks before each duplicate and before it
+        takes each file's inspection, so a swap waits at most that long plus
+        the one step in progress: a duplicate's own steps, of which its clone
+        and byte compares take longest for a large file, or a wait on one
+        worker's inspection result. A look adds nothing, since the batch is
+        settled before it."""
+        if self._pending and (
             len(self._pending) >= SETTLE_MAX_PENDING
-            or time.monotonic() - self._oldest >= SETTLE_MAX_SECONDS
+            or time.monotonic() - self._pending[0].at >= SETTLE_MAX_SECONDS
         ):
             self.flush()
 
@@ -1070,6 +1088,8 @@ def dedupe_group(
     already_shared_logical = 0
     already_shared_allocated = 0
     for dup, seen in zip(files[1:], inspected[1:], strict=True):
+        if swaps is not None:
+            swaps.settle_due()
         dst = seen.st
         if dst is None:
             e = cast("OSError", seen.error)
@@ -1407,7 +1427,8 @@ def _main(held: list[int]) -> int:
             f"on {workers} thread{'s' if workers != 1 else ''}..."
         )
     progress = _Progress(file_count, swaps, skips, log)
-    for files, inspected in _inspect_groups(file_groups, workers):
+    settle_due = swaps.settle_due if swaps is not None else lambda: None
+    for files, inspected in _inspect_groups(file_groups, workers, settle_due):
         gr = dedupe_group(files, inspected, swaps, skips, emit)
         total_cloned += gr.cloned
         total_reclaimed_logical += gr.reclaimed_logical

@@ -166,7 +166,7 @@ def test_same_answers(root: Path) -> None:
         paths[2 : engine.INSPECT_CHUNK * 3],
         paths[engine.INSPECT_CHUNK * 3 :],
     ]
-    got = list(engine._inspect_groups(groups, 3))
+    got = list(engine._inspect_groups(groups, 3, lambda: None))
     check(
         "groups: each group comes back whole, in order",
         [files for files, _ in got] == groups and all(len(f) == len(i) for f, i in got),
@@ -376,6 +376,72 @@ def test_stopped_runs(root: Path) -> None:
         and err.count("warning: a scan for open files could not be relied on") == 1,
         out + err,
     )
+
+
+def apply_timed(
+    tree: Path, expire_at: str, look_at: str
+) -> tuple[list[list[str]], int, str]:
+    """Apply two groups, a b x and c d, where x is hard-linked and passed over,
+    with the batch's time running out at expire_at: while the apply examines
+    x, or while c is inspected. Returns what the work directory held when
+    look_at was about to be inspected, and the run's status and output."""
+    tree.mkdir()
+    for name in "abxcd":
+        (tree / name).write_bytes(BODY + b"second pair" * (name in "cd"))
+    os.link(tree / "x", tree / "x-link")
+    report = {
+        "groups": [
+            {"files": [str(tree / "a"), str(tree / "b"), str(tree / "x")]},
+            {"files": [str(tree / "c"), str(tree / "d")]},
+        ]
+    }
+    waiting: list[list[str]] = []
+    real_candidate, real_inspect = engine._clone_candidate, engine._inspect
+
+    def candidate(dup: "engine.FullPath", *rest: Any) -> bool:
+        if dup == str(tree / expire_at) == str(tree / "x"):
+            engine.SETTLE_MAX_SECONDS = 0.0
+        return real_candidate(dup, *rest)
+
+    def inspect(path: "engine.FullPath") -> "engine._Inspected":
+        if path == str(tree / look_at):
+            waiting.append(os.listdir(tree / ".work"))
+        if path == str(tree / expire_at) == str(tree / "c"):
+            engine.SETTLE_MAX_SECONDS = 0.0
+        return real_inspect(path)
+
+    engine._clone_candidate, engine._inspect = candidate, inspect
+    engine.SETTLE_MAX_SECONDS, saved = 3600.0, engine.SETTLE_MAX_SECONDS
+    try:
+        rc, out, _ = run_main(["--apply", "--work-dir", str(tree / ".work")], report, 1)
+    finally:
+        engine.SETTLE_MAX_SECONDS = saved
+        engine._clone_candidate, engine._inspect = real_candidate, real_inspect
+    return waiting, rc, out
+
+
+def test_settled_while_groups_are_fetched(root: Path) -> None:
+    """A displaced original waits in the work directory, its clone at the live
+    path, until its batch settles. Gathering the next group's inspections can
+    take long on a large report, so a batch whose time has run out is settled
+    before each inspection is taken, not only between duplicates: here once
+    when the time ran out in the group before, and once when it runs out
+    partway through the fetch."""
+    for expire_at, look_at, when in [
+        ("x", "c", "at the end of a group"),
+        ("c", "d", "during the next group's fetch"),
+    ]:
+        waiting, rc, out = apply_timed(root / f"timed-{expire_at}", expire_at, look_at)
+        check(
+            f"time up {when}: settled before the next inspection",
+            waiting == [[]],
+            str(waiting),
+        )
+        check(
+            f"time up {when}: the run still clones and finishes clean",
+            rc == 0 and "across 2 files" in out,
+            f"{rc} {out}",
+        )
 
 
 class Stale:
@@ -664,6 +730,7 @@ def main() -> int:
         test_worker_failure_is_not_swallowed()
         test_threaded_run(root)
         test_stopped_runs(root)
+        test_settled_while_groups_are_fetched(root)
         test_stale_inspections(root)
         test_progress()
     finally:

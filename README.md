@@ -191,14 +191,17 @@ What can still go wrong:
   either after the swap is lost.
 - **A file mapped writable, with its descriptor closed, after the last full scan.**
   Open descriptors are checked for every batch, but walking memory maps takes seconds,
-  so that runs every few minutes. A write through such a mapping after the swap is
+  so that runs every few minutes. A write through such a mapping after the swap
   can be lost after a byte compare, or without a comparison if the live path
   no longer matches the saved clone and the scan and file checks miss the write.
 - **Running without root.** A run can miss writes from other users' processes
   or system processes it cannot inspect. Root can inspect more processes. The
   scan at settlement still checks only open descriptors.
-- **Reads during a swap.** For a fraction of a second a reader of the path can see the
-  version from before a concurrent write, until that swap is undone.
+- **Reads during a swap.** Until a swap is settled, a reader of the path can see the
+  version from before a concurrent write. That is normally a fraction of a
+  second, but the run checks only between steps, so a large file being cloned
+  and compared at the time, or a slow wait for a file's inspection, can add its
+  own length.
 
 Three outcomes need your attention, and the run reports each, with or without
 `--verbose`. The plan and engine diagnostics display literal backslashes as
