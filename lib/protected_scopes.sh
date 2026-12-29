@@ -2,8 +2,9 @@
 # Protected scan roots, shared by the wrapper and scheduled job preflight.
 
 protected_scope_ids() {
-    # A case-insensitive volume can retain the case used to spell its path.
-    # Match by identity and refuse to continue if a root cannot be identified.
+    # Match by identity because a case-insensitive volume can retain the case
+    # used to spell its path. All supported Macs have these roots, so fail if
+    # any cannot be identified.
     for _protected_root in / /System /System/Volumes/Data; do
         _protected_id=$(/usr/bin/stat -f '%d:%i' "$_protected_root") || {
             printf 'error: cannot stat %s to keep it out of the scan%s.\n' "$_protected_root" "$1" >&2
