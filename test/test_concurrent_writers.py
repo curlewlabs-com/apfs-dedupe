@@ -232,6 +232,18 @@ def map_walk_refused(pid: int) -> Generator[None]:
         yield
 
 
+@contextlib.contextmanager
+def times_refused(error: int) -> Generator[None]:
+    """Setting a clone's creation time fails with error, as libsystem reports it."""
+
+    def refuse(*_: Any) -> int:
+        ctypes.set_errno(error)
+        return -1
+
+    with mock.patch.object(apfs_syscalls.libsystem, "fsetattrlist", refuse):
+        yield
+
+
 def replace(path: Path) -> None:
     """What `git checkout` does to a tracked file."""
     path.unlink()
@@ -360,6 +372,27 @@ def main() -> int:
             and any(m.startswith("warning:") for m in f.logged),
             f"{f.skips.counts} {f.logged}",
         )
+
+        # A denied attribute change is the ACL case, counted as protected since
+        # Full Disk Access is no remedy for it. Any other failure to set the
+        # creation time, a disk error say, keeps its ordinary classification
+        # rather than pass for a protection.
+        for error, kind in [
+            (errno.EACCES, engine.SkipKind.PROTECTED),
+            (errno.EIO, engine.SkipKind.UNREADABLE),
+        ]:
+            name = errno.errorcode[error]
+            f = Fixture(root, f"times-{name}")
+            before = f.dup.stat().st_ino
+            with times_refused(error):
+                f.run()
+            check(
+                f"creation time refused with {name}: counted as {kind.value}, file untouched",
+                f.skips.counts == {kind: 1}
+                and f.dup.stat().st_ino == before
+                and f.work_files() == [],
+                f"{f.skips.counts} {f.work_files()}",
+            )
 
         f = Fixture(root, "write-in-gap")
         restore = with_hooks(before_swap=lambda: write_in_place(f.dup))

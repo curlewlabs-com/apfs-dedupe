@@ -188,15 +188,15 @@ def clonefileat(src_abs: FullPath, dst_dirfd: int, dst_name: Basename) -> None:
 
 
 class TimesNotSet(OSError):
-    """copy_metadata could not set the creation time on its destination, which
-    is how a caller learns that an ACL entry just copied there denies changing
-    its attributes and kept the other times from being set too."""
+    """copy_metadata was denied setting the creation time on its destination,
+    which is how a caller learns that an ACL entry just copied there denies
+    changing its attributes and kept the other times from being set too."""
 
 
 def copy_metadata(src_fd: int, dst_fd: int) -> None:
     """Replicate src_fd's mode/owner/times/xattrs/ACLs onto dst_fd -- not its
     data. Operating on open fds means no path is re-resolved mid-apply. Raises
-    TimesNotSet if the creation time cannot be set."""
+    TimesNotSet if setting the creation time is denied."""
     if libsystem.fcopyfile(src_fd, dst_fd, None, COPYFILE_METADATA) != 0:
         _raise_errno()
     # COPYFILE_STAT carries the access and modification times but not the
@@ -213,7 +213,9 @@ def copy_metadata(src_fd: int, dst_fd: int) -> None:
     created = ctypes.byref(buf, 4)
     if libsystem.fsetattrlist(dst_fd, ctypes.byref(attrs), created, 16, 0) != 0:
         e = ctypes.get_errno()
-        raise TimesNotSet(e, f"cannot set the creation time: {os.strerror(e)}")
+        if e in (errno.EACCES, errno.EPERM):
+            raise TimesNotSet(e, f"cannot set the creation time: {os.strerror(e)}")
+        _raise_errno()
 
 
 def denies_delete(path: FullPath) -> bool:
