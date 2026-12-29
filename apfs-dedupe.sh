@@ -429,7 +429,6 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
 require_engine "$HERE" || exit 1
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
-CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
 
 # The engine needs Python 3.12 or newer. A scheduled job names the interpreter
 # install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
@@ -454,11 +453,12 @@ FCERR=$(mktemp)
 PFERR=$(mktemp)
 SHARED=$(mktemp)
 ROOTS=$(mktemp)
-# Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
+# Why the hash cache could not be locked, when it could not (the engine's
+# with-cache-lock, src/cache_lock.c).
 LOCKWHY=$(mktemp)
-# What lib/cache_lock.py has to say about the cache's size, when it has anything.
+# What with-cache-lock has to say about the cache's size, when it has anything.
 # Best effort: without it the note comes on fclones' stderr instead (an empty
-# --note to lib/cache_lock.py), out of its usual place but still said.
+# --note to with-cache-lock), out of its usual place but still said.
 LOCKNOTE=$(mktemp 2>/dev/null) || LOCKNOTE=""
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
@@ -562,11 +562,11 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # /var/root), so a file unchanged since the last run is not read again. A stale
 # entry can only put a file in the wrong group, and the apply compares the bytes
 # before it changes anything. fclones never prunes the cache; past 4 GiB
-# lib/cache_lock.py clears it under the lock below, before fclones starts.
+# with-cache-lock clears it under the lock below, before fclones starts.
 #
-# The cached fclones is started through lib/cache_lock.py, which locks the cache
-# and becomes fclones, so of two runs at once the second no longer fails on
-# fclones' own database lock. Its two codes are ones fclones never exits with;
+# The cached fclones is started through the engine's with-cache-lock, which
+# locks the cache and becomes fclones, so of two runs at once the second no
+# longer fails on fclones' own database lock. Its two codes are ones fclones never exits with;
 # anything else is fclones' status, passed on as it is. LOCK_RC carries the
 # outcome out of the stderr capture around this call, for what follows the scan.
 #
@@ -579,7 +579,7 @@ LOCK_RC=0
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
-        run_python -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
+        "$ENGINE" with-cache-lock --why "$LOCKWHY" \
             --note "$LOCKNOTE" -- \
             "$FCLONES" group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?

@@ -867,11 +867,12 @@ case "$rc:$err" in
 esac
 assert_eq "system Python: a failed startup leaves both files alone" \
     "$(ino "$d/scope/a"):$(ino "$d/scope/b")" "$original_pair"
-if PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
+# A scratch HOME, so the cache this run fills is one the test can look at.
+if HOME="$d/home" PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
     APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$system_python_root" APFS_DEDUPE_FCLONES="$scanner" \
     "$SCRIPT" --apply --min 1 --scope "$d/scope" >"$d/out" 2>"$d/err" \
     && [ "$(ino "$d/scope/a"):$(ino "$d/scope/b")" != "$original_pair" ] \
-    && cmp -s "$d/scope/a" "$d/scope/b"; then
+    && cmp -s "$d/scope/a" "$d/scope/b" && [ -f "$d/home/Library/Caches/fclones/db" ]; then
     pass "system Python: the recorded prefix supports cached apply despite an inherited PYTHONHOME"
 else
     fail "system Python: the recorded prefix did not complete a cached apply (got: $(cat "$d/err"))"
@@ -1106,7 +1107,7 @@ else
     fail "wrapper: real fclones escaped paths were lost or conflated"
 fi
 
-# The size check counts fclones' own cache files by name (lib/cache_lock.py), so
+# The size check counts fclones' own cache files by name (src/cache_lock.c), so
 # pin those names against the real fclones: a later version that keeps its cache
 # under other names would otherwise go unmeasured without a word.
 names_home="$WORK/fclones-names-home"
@@ -1159,7 +1160,7 @@ if [ "$names_rc" -eq 0 ] && [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] \
 else
     fail "wrapper: real fclones' cache files changed (rc=$names_rc, snapshots=$snapshots, unexpected:$unexpected; have:$have)"
 fi
-# Clearing removes the snapshots, then db, then conf (lib/cache_lock.py), which
+# Clearing removes the snapshots, then db, then conf (src/cache_lock.c), which
 # rests on this fclones still opening its cache with the snapshots gone, and then
 # with db gone too. Pinned on copies against the real fclones, so a later version
 # that cannot is noticed.
@@ -1764,16 +1765,29 @@ for odd in link-snapshot link-db link-conf other-snapshot db-in-capitals conf-in
     assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
 done
 # With no note file, or one that cannot be written, what became of the cache
-# still reaches stderr, which the wrapper replays.
+# still reaches stderr, which the wrapper replays: the whole note, as one line,
+# and the cache it describes is gone.
 for note in "" "$d/no-such-dir/note"; do
     fill_cache
     rc=0
-    err=$(HOME="$d/home" python3 -I "$TREE/lib/cache_lock.py" --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
+    err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
         0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr without a note file (${note:-empty})" ;;
         *) fail "cache size: the note was lost without a note file (${note:-empty}; rc=$rc, got: $err)" ;;
     esac
+    assert_eq "cache size: the note on stderr is the whole note (${note:-empty})" "$err" \
+        "note: the hash cache ($fc) held 4.1 GiB, past 4 GiB, so it was cleared; this run hashes from scratch."
+    assert_eq "cache size: the cache the note on stderr describes is cleared (${note:-empty})" "$(cache_files)" "0"
 done
+# with-cache-lock becomes the command it runs, so the caller gets that
+# command's own status, whether it exits or is killed: the wrapper reads any
+# status but the lock's two as fclones'.
+rc=0
+HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- sh -c 'exit 3' || rc=$?
+assert_eq "cache lock: the command's exit status is the caller's" "$rc" "3"
+rc=0
+HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- sh -c 'kill -TERM $$' || rc=$?
+assert_eq "cache lock: the signal that ends the command is the caller's" "$rc" "143"
 # Under the bound, and with only other files large, nothing is said.
 rm -f "$fc"/snap.*
 big="$d/other-big"

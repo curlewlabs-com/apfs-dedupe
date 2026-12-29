@@ -339,7 +339,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   with or without `.generating`), then `db`, then `conf`, never following a
   link and never anything else in the directory. The same cache
   serves anyone who runs `fclones --cache` by hand, so their next run is cold
-  too. Uninstall with a usable toolchain removes the same files and leaves the
+  too. Uninstall, with the engine built, removes the same files and leaves the
   emptied directory. A run or an uninstall that finds the cache in use, or
   finds something there it would not remove where `fclones` expects its own
   files, leaves the cache as it is. One case is not ruled out: an

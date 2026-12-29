@@ -301,7 +301,7 @@ system_preflight() {
     [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
         && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
         || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
-    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh engine.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
+    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_scope.sh engine.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
         [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
     done
     SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
@@ -557,6 +557,18 @@ if [ "$MODE" = "system" ] && [ "$INSTALLER_UID" -ne 0 ]; then
     exit 1
 fi
 
+# For --uninstall: remove fclones' hash cache files, found with HOME set to $1,
+# or say why they were left.
+clear_fclones_cache() {
+    # shellcheck source=lib/engine.sh
+    . "$HERE/lib/engine.sh"
+    if require_engine "$HERE"; then
+        HOME=$1 "$ENGINE" clear-cache || true
+    else
+        echo "fclones' hash cache, if there is one, was left in place."
+    fi
+}
+
 if [ "$ACTION" = "uninstall" ]; then
     service="$DOMAIN/$LABEL"
     if ! unload_error=$(launchctl bootout "$service" 2>&1); then
@@ -587,20 +599,17 @@ if [ "$ACTION" = "uninstall" ]; then
     else
         echo "Removed the daily apfs-dedupe agent ($LABEL)."
     fi
-    # fclones' hash cache goes too: lib/cache_lock.py --clear removes the files a
+    # fclones' hash cache goes too: the engine's clear-cache removes the files a
     # run clears past 4 GiB, under the same lock, and says what became of it. It
     # finds the cache as a run does, from $HOME; for the daemon, from root's
-    # account with HOME unset, since sudo can pass on the caller's HOME.
-    if [ "$MODE" = system ]; then
-        if [ -n "${APFS_DEDUPE_PYTHON_ROOT:-}" ] && [ -n "${APFS_DEDUPE_PYTHON:-}" ] && system_preflight; then
-            HOME='' run_python -I "$HERE/lib/cache_lock.py" --clear || true
-        else
-            echo "Left the root fclones cache in place. Cache cleanup needs a trusted deployment and Python."
-        fi
-    elif find_python 2>/dev/null; then
-        run_python -I "$HERE/lib/cache_lock.py" --clear || true
+    # account with HOME empty, since sudo can pass on the caller's HOME. As root
+    # it runs only from a tree system_preflight has checked.
+    if [ "$MODE" = user ]; then
+        clear_fclones_cache "$HOME"
+    elif [ -n "${APFS_DEDUPE_PYTHON_ROOT:-}" ] && [ -n "${APFS_DEDUPE_PYTHON:-}" ] && system_preflight; then
+        clear_fclones_cache ''
     else
-        echo "fclones' hash cache, if there is one, was left in place (no Python 3.12 or newer to remove it with)."
+        echo "Left the root fclones cache in place. Cache cleanup needs a trusted deployment and Python."
     fi
     echo "The log, $LOG, was left in place."
     exit 0

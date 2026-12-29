@@ -13,22 +13,25 @@ and consumes its JSON report. The value this project adds is entirely in the
 `apfs-dedupe.sh` and `install-daily.sh` are shell. Each step they hand to the
 engine is its own process: a subcommand of the compiled engine,
 `lib/apfs-dedupe-engine`, or one of the Python modules in `lib/`
-(`cache_lock.py`, `prefilter.py`, and `apply.py` with the modules it loads).
+(`prefilter.py`, and `apply.py` with the modules it loads).
 
 The compiled engine's source is in `src/`, one file per subcommand plus the
 helpers they share, in C17 with Apple's clang and nothing but the system
 libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
 that is not on APFS, for the wrapper and, at install time, the installer.
-`groups [--shared FILE]` (`src/groups.c`) writes, in the prefilter's
-shared-groups form, the groups an apply would work through: `fclones`' report
-on standard input with the prefilter's withheld files merged in, as
-`src/report.c` reads and merges them. The scripts do not call it; it shows how
-the engine reads a report, which is where a misread name would become a clone
-of the wrong file. The engine reads no file beside itself and no environment
-variable, so a build behaves the same wherever it is installed and whoever
-starts it. A path in one of its messages is quoted by `src/quote.c`, which
-says how; a name any account can create cannot add a line to a log or reach a
-terminal raw.
+`with-cache-lock` and `clear-cache` (`src/cache_lock.c`) hold and clear
+`fclones`' hash cache, for the wrapper and the uninstall, as described under
+[Re-runs](#re-runs-hashing-only-what-changed). `groups [--shared FILE]`
+(`src/groups.c`) writes, in the prefilter's shared-groups form, the groups an
+apply would work through: `fclones`' report on standard input with the
+prefilter's withheld files merged in, as `src/report.c` reads and merges them.
+The scripts do not call it; it shows how the engine reads a report, which is
+where a misread name would become a clone of the wrong file. The engine reads
+no file beside itself, and nothing it reads from its environment decides what
+it trusts, so a build behaves the same wherever it is installed and whoever
+starts it; the header of `src/main.c` names what it does read, and why. A path
+in one of its messages is quoted by `src/quote.c`, which says how; a name any
+account can create cannot add a line to a log or reach a terminal raw.
 
 `make` builds it into `lib/` with a warning set that includes `-Wconversion`,
 since the engine reads input any account can shape and a silent narrowing of a
@@ -477,8 +480,8 @@ file in the wrong group; the apply compares the bytes before it changes anything
 so the cost is a skipped file, and a dry-run could list it. `fclones` never
 prunes the cache, so it grows with every file it has seen, and each file the
 apply clones leaves a dead entry behind. Under the lock described next, before
-`fclones` starts, `lib/cache_lock.py` adds up the allocated size of `fclones`'
-own cache files (`conf`, `db` and `snap.` plus 16 hex digits, the layout of the
+`fclones` starts, the engine's `with-cache-lock` adds up the allocated size of
+`fclones`' own cache files (`conf`, `db` and `snap.` plus 16 hex digits, the layout of the
 pinned 0.35.0, which a test checks) and, past 4 GiB, removes them and the run
 says so. The order is what keeps the cache usable: with 0.35.0 it still opens
 with the snapshots gone, then `db`, then `conf`, while a snapshot left without
@@ -506,8 +509,8 @@ whole run, and its worst outcome is a cache the next run cannot open, which
 under `--no-cache`, which apply the same checks and order as the clear. No user file is involved, and the cache is rebuilt from nothing by
 design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
-same files under the same lock (`cache_lock.py --clear`) and leaves the emptied
-directory: the user's `~/Library/Caches/fclones` or, with trusted tools, root's
+same files under the same lock (the engine's `clear-cache`) and leaves the
+emptied directory: the user's `~/Library/Caches/fclones` or, with trusted tools, root's
 `/var/root/Library/Caches/fclones`. The wrapper and the
 installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
@@ -517,8 +520,8 @@ this account cannot see (under a home it cannot enter), is not recognised; a
 cache is throwaway by nature, which is why the first scope is kept out of it.
 `fclones` also locks the cache's database when it opens it, so of two runs at
 once the second used to fail outright. The wrapper starts the cached `fclones`
-through `lib/cache_lock.py`, which takes an exclusive `flock` on the cache
-directory and then becomes `fclones` by `exec`, so the lock is on a descriptor
+through the engine's `with-cache-lock`, which takes an exclusive `flock` on the
+cache directory and then becomes `fclones` by `exec`, so the lock is on a descriptor
 `fclones` itself holds and lasts exactly as long as the database is open. A run
 that finds it held when it reaches its hashing step, after the prefilter's
 listing, stops there with a note on stderr, no plan or summary and exit status
