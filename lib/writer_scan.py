@@ -177,11 +177,12 @@ def scan_writers(maps: bool) -> WriterScan:
         if pid == 0:
             continue
         used = _fds.read(libsystem.proc_pidinfo, pid, PROC_PIDLISTFDS, 0)
-        if used <= 0:
-            # ESRCH, or no error at all, is a process that has since exited, so it
-            # holds nothing.
-            error = ctypes.get_errno()
-            if error not in (0, errno.ESRCH):
+        error = ctypes.get_errno()
+        # An empty list with no error is a live process with every descriptor
+        # closed, which can still write through a mapping.
+        if used <= 0 and error:
+            # ESRCH is a process that has since exited, so it holds nothing.
+            if error != errno.ESRCH:
                 blind.append(BlindSpot(pid, _process_name(pid), os.strerror(error)))
             continue
         for fd, kind in _FDINFO.iter_unpack(memoryview(_fds.buf)[:used]):

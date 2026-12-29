@@ -38,8 +38,8 @@ os.close(fd)
 # libc's mmap rather than Python's, which keeps a dup of the fd for the life of the
 # mapping. That fd would be found by the per-batch scan, leaving this writer unable
 # to show the one thing it is here for: a mapping with no fd at all.
-MAP_WRITABLE = """
-import ctypes, mmap, os, sys
+MAP = """
+import ctypes, mmap, os, signal, sys
 libc = ctypes.CDLL(None, use_errno=True)
 libc.mmap.restype = ctypes.c_void_p
 libc.mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
@@ -48,10 +48,23 @@ fd = os.open(sys.argv[1], os.O_RDWR)
 addr = libc.mmap(None, os.fstat(fd).st_size, mmap.PROT_READ | mmap.PROT_WRITE,
                  mmap.MAP_SHARED, fd, 0)
 os.close(fd)
+"""
+MAP_WRITABLE = (
+    MAP
+    + """
 print("ready", flush=True)
 sys.stdin.readline()
 ctypes.memmove(addr, sys.argv[2].encode(), len(sys.argv[2]))
 """
+)
+# With every descriptor closed it cannot say it is ready, so it stops itself.
+MAP_WITH_NO_FDS = (
+    MAP
+    + """
+os.closerange(0, os.sysconf("SC_OPEN_MAX"))
+os.kill(os.getpid(), signal.SIGSTOP)
+"""
+)
 failed = 0
 
 
@@ -452,6 +465,28 @@ def main() -> int:
         writer_scan._fds = real_fds
         w.write_and_exit()
         newer.write_and_exit()
+
+        # A process with no descriptor open can still write through a mapping,
+        # and its descriptor list is empty without an error. Taking that for a
+        # process that has exited skips the map walk that would find it.
+        f = Fixture(root, "no-fds")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", MAP_WITH_NO_FDS, str(f.dup)],
+            stdin=subprocess.DEVNULL,
+        )
+        os.waitpid(proc.pid, os.WUNTRACED)
+        listed = writer_scan._fds.read(
+            writer_scan.libsystem.proc_pidinfo, proc.pid, writer_scan.PROC_PIDLISTFDS, 0
+        )
+        mapped = (f.dup.stat().st_dev, f.dup.stat().st_ino)
+        found = mapped in writer_scan.scan_writers(maps=True).files
+        proc.kill()
+        proc.wait()
+        check(
+            "a mapping in a process with no descriptors open is found",
+            listed == 0 and found,
+            f"listed {listed} bytes, found {found}",
+        )
 
         # The scan parses kernel structs. If they change, it must stop the run
         # rather than quietly report that nothing is open.
