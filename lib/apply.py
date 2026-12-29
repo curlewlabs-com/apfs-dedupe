@@ -409,7 +409,7 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
     SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
-    SkipKind.KEPT: "changed by two writers at once (kept, see the warnings above)",
+    SkipKind.KEPT: "could not be settled or cleaned up (kept in the work directory, see the warnings above)",
 }
 
 
