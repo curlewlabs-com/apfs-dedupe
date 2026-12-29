@@ -14,9 +14,10 @@
 #
 # Each target compiles everything, every time it runs: the engine is small
 # enough that this takes about a second. A build is then never older than its
-# source, which matters because the scripts refuse an engine older than any
-# file under src/, comparing to the nanosecond, while this make compares whole
-# seconds and could take a file saved in the same second as a build for built.
+# source, which matters because the scripts refuse an engine older than this
+# Makefile or any .c or .h file under src/, comparing to the nanosecond, while
+# this make compares whole seconds and could take a file saved in the same
+# second as a build for built.
 
 # Apple's tools by their system paths, not whichever clang a package manager
 # puts first on PATH: the warning set and the formatting are checked against
