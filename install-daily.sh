@@ -71,6 +71,8 @@ xml_escape() {
 # wrapper every glob or path as a single argument that no shell expands.
 EXCLUDE_XML=""
 add_exclude() {
+    # The plist passes a separate argument, which the wrapper requires to be nonempty.
+    : "${1:?--exclude needs a GLOB}"
     EXCLUDE_XML="$EXCLUDE_XML$(printf '\n        <string>--exclude</string>\n        <string>%s</string>' "$(xml_escape "$1")")"
 }
 
@@ -94,10 +96,12 @@ add_scope() {
             echo "error: scope not found: $_raw" >&2
             exit 1
         }
-    _dev=$(/usr/bin/stat -f %d "$_resolved") || {
+    _scope_id=$(/usr/bin/stat -f '%d:%i' "$_resolved") || {
         echo "error: cannot stat scope: $_resolved" >&2
         exit 1
     }
+    require_unprotected_scope "$_scope_id" "$_resolved" "Give another directory as --scope." || exit 1
+    _dev=${_scope_id%%:*}
     if [ -z "$FIRST_SCOPE" ]; then
         # apfs-dedupe.sh refuses this scope too; refused here, the job does not
         # fail every night instead.
@@ -176,7 +180,7 @@ while [ "$argc" -gt 0 ]; do
             ;;
         --exclude)
             need_value "--exclude needs a GLOB"
-            add_exclude "${2:?--exclude needs a GLOB}"
+            add_exclude "$2"
             shift 2
             argc=$((argc - 2))
             ;;
@@ -296,7 +300,7 @@ system_preflight() {
     [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
         && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
         || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
-    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py python.sh writer_scan.py; do
+    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
         [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
     done
     SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
@@ -383,6 +387,9 @@ else
 fi
 
 if [ "$ACTION" != "uninstall" ]; then
+    # shellcheck source=lib/protected_scopes.sh
+    . "$HERE/lib/protected_scopes.sh"
+    PROTECTED_IDS=$(protected_scope_ids "") || exit 1
     # shellcheck source=lib/cache_scope.sh
     . "$HERE/lib/cache_scope.sh"
     for scope in "$@"; do

@@ -339,17 +339,11 @@ fi
 # not by path text: on a case-insensitive volume `pwd -P` keeps the case that was
 # typed, so /system/volumes/data is the data-volume root under another name, and
 # a firmlink gives /Users a second path under /System/Volumes/Data.
+# shellcheck source=lib/protected_scopes.sh
+. "$HERE/lib/protected_scopes.sh"
 PROTECTED_IDS=""
 if [ -z "$ALLOW_ROOT" ]; then
-    # Every supported Mac (Apple silicon, so macOS 11 or later) has all three; a
-    # root that cannot be identified stops the run, so the guard never opens.
-    for root in / /System /System/Volumes/Data; do
-        root_id=$(/usr/bin/stat -f '%d:%i' "$root") || {
-            echo "error: cannot stat $root to keep it out of the scan; pass --allow-root to skip this check." >&2
-            exit 1
-        }
-        PROTECTED_IDS="$PROTECTED_IDS $root_id"
-    done
+    PROTECTED_IDS=$(protected_scope_ids "; pass --allow-root to skip this check") || exit 1
 fi
 USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
 # A first scope that lib/cache_scope.sh recognises as fclones' hash cache, or
@@ -385,15 +379,8 @@ while [ "$argc" -gt 0 ]; do
                 exit 1
             }
             SCOPE_DEV=${SCOPE_ID%%:*}
-            if [ -z "$ALLOW_ROOT" ]; then
-                case " $PROTECTED_IDS " in
-                    *" $SCOPE_ID "*)
-                        echo "error: refusing to dedupe '$SCOPE' -- that sweeps system/Apple areas." >&2
-                        echo "       Use /Users (the default) or a subdirectory; pass --allow-root to override." >&2
-                        exit 1
-                        ;;
-                esac
-            fi
+            require_unprotected_scope "$SCOPE_ID" "$SCOPE" \
+                "Use /Users (the default) or a subdirectory; pass --allow-root to override." || exit 1
             if [ -z "$FIRST_SCOPE" ]; then
                 if in_fclones_cache "$SCOPE"; then
                     echo "error: refusing '$SCOPE' as the first scope -- it is fclones' hash cache or inside it." >&2

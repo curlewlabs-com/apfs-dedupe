@@ -2717,36 +2717,47 @@ esac
 # An option with nothing after it says so, uninstalling or not, and after a
 # scope too, whose path is queued at the end of the arguments and must not be
 # taken for the missing value. An uninstall that fails this way unloads nothing.
-expect_missing() { # expect_missing WANT ARG...  ->  installer fails saying WANT, no launchctl
+expect_install_refusal() { # Rejected arguments must neither render nor change a job.
     want=$1
     shift
     rm -f "$d/launchctl.log"
     rc=0
-    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >/dev/null) || rc=$?
+    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >"$d/refused.plist") || rc=$?
     case "$rc:$err" in
         0:*) fail "install: '$*' was accepted" ;;
         *"$want"*)
-            if [ -e "$d/launchctl.log" ]; then
-                fail "install: '$*' called launchctl"
+            if [ -e "$d/launchctl.log" ] || [ -e "$agent_plist" ] || [ -s "$d/refused.plist" ]; then
+                fail "install: '$*' left job output or state"
             else
-                pass "install: '$*' says what is missing"
+                pass "install: '$*' was refused ($want)"
             fi
             ;;
         *) fail "install: '$*' gave another error (rc=$rc, got: $err)" ;;
     esac
 }
-expect_missing "--scope needs a PATH" --print --scope
-expect_missing "--scope needs a PATH" --uninstall --scope
-expect_missing "--scope needs a PATH" --print --scope "$d/other" --scope
-expect_missing "--scope needs a PATH" --uninstall --scope "$d/other" --scope
-expect_missing "--exclude needs a GLOB" --print --scope "$d/other" --exclude
-expect_missing "--min needs a SIZE" --print --scope "$d/other" --min
+expect_install_refusal "--scope needs a PATH" --print --scope
+expect_install_refusal "--scope needs a PATH" --uninstall --scope
+expect_install_refusal "--scope needs a PATH" --print --scope "$d/other" --scope
+expect_install_refusal "--scope needs a PATH" --uninstall --scope "$d/other" --scope
+expect_install_refusal "--exclude needs a GLOB" --print --scope "$d/other" --exclude
+expect_install_refusal "--min needs a SIZE" --print --scope "$d/other" --min
 # An empty value is no value either.
-expect_missing "--scope needs a PATH" --print --scope ""
-expect_missing "--scope needs a PATH" --uninstall --scope ""
-expect_missing "--scope needs a PATH" --uninstall --scope=
-expect_missing "--min needs a SIZE" --print --min ""
-expect_missing "--exclude needs a GLOB" --print --exclude ""
+expect_install_refusal "--scope needs a PATH" --print --scope ""
+expect_install_refusal "--scope needs a PATH" --uninstall --scope ""
+expect_install_refusal "--scope needs a PATH" --uninstall --scope=
+expect_install_refusal "--min needs a SIZE" --print --min ""
+expect_install_refusal "--exclude needs a GLOB" --print --exclude ""
+expect_install_refusal "--exclude needs a GLOB" --print --exclude=
+# A successful install here would schedule a job that refuses to scan.
+root_alias=/system/volumes/data
+if [ ! -d "$root_alias" ]; then
+    root_alias="$d/data-root"
+    ln -s /System/Volumes/Data "$root_alias"
+fi
+for scope in / "$root_alias"; do
+    expect_install_refusal "sweeps system/Apple areas" --print --scope "$scope"
+    expect_install_refusal "sweeps system/Apple areas" --scope "$d/other" --scope "$scope"
+done
 mkdir -p "$d/home/Library/Caches/fclones-old"
 rc=0
 "$SCRIPT" --scope "$d/home/Library/Caches/fclones-old" >/dev/null 2>&1 || rc=$?
