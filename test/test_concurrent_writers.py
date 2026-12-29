@@ -10,6 +10,7 @@ processes wherever being seen by the process scan is the point.
 Run by test/test.sh, as the invoking user.
 """
 
+import contextlib
 import ctypes
 import errno
 import os
@@ -17,7 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -147,6 +148,9 @@ class Fixture:
         finally:
             engine.SETTLE_MAX_SECONDS, engine.WRITER_MAP_REFRESH_SECONDS = saved
 
+    def kept(self) -> list[bytes]:
+        return [(self.dir / ".work" / n).read_bytes() for n in self.work_files()]
+
     def path_has_write(self) -> bool:
         return NEW in self.dup.read_bytes()
 
@@ -188,6 +192,44 @@ def with_hooks(
         apfs_syscalls.swap, writer_scan.scan_writers = real_swap, real_scan
 
     return restore
+
+
+@contextlib.contextmanager
+def euid(uid: int) -> Generator[None]:
+    """Run as uid, as far as the engine can tell."""
+    real = os.geteuid
+    os.geteuid = lambda: uid
+    try:
+        yield
+    finally:
+        os.geteuid = real
+
+
+def scan_unlisted(maps: bool) -> writer_scan.WriterScan:
+    """The engine's own scan, on a system that will not list its processes:
+    libproc returns 0 with errno set."""
+
+    def refuse(*_: Any) -> int:
+        ctypes.set_errno(errno.ENOMEM)
+        return 0
+
+    with mock.patch.object(writer_scan.libsystem, "proc_listpids", refuse):
+        return real_scan_writers(maps)
+
+
+@contextlib.contextmanager
+def map_walk_refused(pid: int) -> Generator[None]:
+    """The native call that walks pid's memory map fails, as a refusal would."""
+    real = writer_scan.libsystem.proc_pidinfo
+
+    def pidinfo(target: int, flavor: int, *rest: Any) -> int:
+        if target == pid and flavor == writer_scan.PROC_PIDREGIONPATHINFO:
+            ctypes.set_errno(errno.EPERM)
+            return 0
+        return real(target, flavor, *rest)
+
+    with mock.patch.object(writer_scan.libsystem, "proc_pidinfo", pidinfo):
+        yield
 
 
 def replace(path: Path) -> None:
@@ -418,44 +460,58 @@ def main() -> int:
             f"{f.swaps.cloned} {f.skips.counts} {f.work_files()}",
         )
 
-        # A root run that cannot see a process cannot say a file is safe to delete.
+        # A root run that cannot read a process cannot say a file is safe to
+        # delete. Nor can it say the clone is free to remove: the writer here
+        # opens the path after the swap, from the process the scan could not
+        # read, and writes once the original is back. An unlinked clone would
+        # take that write with it.
         f = Fixture(root, "blind-root")
         before = f.dup.stat().st_ino
-        real_euid = os.geteuid
         spot = writer_scan.BlindSpot(4242, "stubborn-daemon", "Operation not permitted")
-        restore = with_hooks(scan=lambda maps: writer_scan.WriterScan(set(), [spot]))
-        os.geteuid = lambda: 0
-        f.run()
-        os.geteuid = real_euid
+        ws = []
+        restore = with_hooks(
+            before_scan=lambda: ws.append(Writer(HOLD_OPEN, f.dup)),
+            scan=lambda maps: writer_scan.WriterScan(set(), [] if maps else [spot]),
+        )
+        with euid(0):
+            f.run()
         restore()
-        check("blind scan as root: undone, not trusted", f.dup.stat().st_ino == before)
+        ws[0].write_and_exit()
         check(
-            "blind scan as root: not reported as a writer",
-            f.skipped(engine.SkipKind.UNVERIFIED),
+            "blind scan as root: undone, not trusted",
+            f.dup.stat().st_ino == before and f.dup.read_bytes() == OLD,
         )
-        check("blind scan as root: nothing left over", f.work_files() == [])
-        # The report is the only thing an operator sees, so it must name the
-        # process, give the reason, and say that nothing was lost.
-        report = "\n".join(f.swaps.blind_report(True, 1))
         check(
-            "blind scan as root: the report names the process",
-            "pid 4242 (stubborn-daemon)" in report,
+            "blind scan as root: the clone is kept, and a later write to it with it",
+            f.kept() == [OLD + NEW],
+            str([k[-len(NEW) :] for k in f.kept()]),
+        )
+        check(
+            "blind scan as root: a warning names the kept file and says why",
+            any(
+                m.startswith("warning:") and n in m and "could not be checked" in m
+                for m in f.logged
+                for n in f.work_files()
+            ),
+            str(f.logged),
+        )
+        # The summary is where an operator starts, so it must name the process,
+        # give the reason, and send them to the warnings that name what was kept.
+        report = "\n".join(f.swaps.blind_report(0))
+        check(
+            "blind scan as root: the report names the process and the reason",
+            "pid 4242 (stubborn-daemon): Operation not permitted" in report,
             report,
         )
         check(
-            "blind scan as root: the report gives the reason",
-            "Operation not permitted" in report,
+            "blind scan as root: the report points to the per-file warnings",
+            "warning above" in report,
             report,
         )
-        check(
-            "blind scan as root: the report says nothing was lost",
-            "Nothing was lost" in report,
-            report,
-        )
-        f.swaps.blind = {
-            pid: writer_scan.BlindSpot(pid, "p", "x") for pid in range(1, 501)
-        }
-        report = "\n".join(f.swaps.blind_report(True, 1))
+        f.swaps.stopped = [
+            writer_scan.BlindSpot(pid, "p", "x") for pid in range(1, 501)
+        ]
+        report = "\n".join(f.swaps.blind_report(0))
         check(
             "blind scan as root: a mass failure stays readable",
             "...and 480 more" in report
@@ -463,17 +519,159 @@ def main() -> int:
             report,
         )
 
+        # A scan that could not list processes looked at none of them, this
+        # user's own included, so its empty answer clears neither file even
+        # without root. One writer holds the original from before the swap and
+        # one opens the path, the clone, after it; deleting either file sends
+        # its writer's next write to a file with no name.
+        f = Fixture(root, "unlisted-settle")
+        before = f.dup.stat().st_ino
+        ws = []
+        restore = with_hooks(
+            before_swap=lambda: ws.append(Writer(HOLD_OPEN, f.dup)),
+            before_scan=lambda: ws.append(Writer(HOLD_OPEN, f.dup)),
+            scan=lambda maps: (real_scan_writers if maps else scan_unlisted)(maps),
+        )
+        with euid(501):
+            f.run()
+        restore()
+        for w in ws:
+            w.write_and_exit()
+        check(
+            "process list unreadable at settlement: the original is put back, and its writer's write lands",
+            f.dup.stat().st_ino == before and f.dup.read_bytes() == OLD + NEW,
+        )
+        check(
+            "process list unreadable at settlement: the clone is kept, with its writer's write",
+            f.kept() == [OLD + NEW],
+            str([k[-len(NEW) :] for k in f.kept()]),
+        )
+        # Without root the usual note calls blind spots normal. This one is not.
+        report = "\n".join(f.swaps.blind_report(0))
+        check(
+            "process list unreadable at settlement: reported as a fault, with the reason",
+            report.startswith("warning:") and os.strerror(errno.ENOMEM) in report,
+            report,
+        )
+
+        # A look that cannot be relied on stops the run with nothing pending:
+        # the batch before it was settled against its own scan, which could be
+        # relied on, so the first swap stands, and the second is not tried.
+        f = Fixture(root, "unlisted-look")
+        looks: list[int] = []
+
+        def second_look_unlisted(maps: bool) -> Any:
+            looks.extend([1] * maps)
+            return (scan_unlisted if len(looks) == 2 else real_scan_writers)(maps)
+
+        restore = with_hooks(scan=second_look_unlisted)
+        f.run_two()
+        restore()
+        check(
+            "look unlisted after a swap: the swap settled first stands",
+            f.swaps.cloned == 1 and f.work_files() == [],
+            f"{f.swaps.cloned} {f.work_files()}",
+        )
+        check(
+            "look unlisted after a swap: the second file not tried, the stop said once",
+            f.skipped(engine.SkipKind.UNVERIFIED)
+            and not f.skips.counts.get(engine.SkipKind.KEPT)
+            and len([m for m in f.logged if m.startswith("warning:")]) == 1,
+            f"{f.skips.counts} {f.logged}",
+        )
+
+        # The look is the only scan that walks memory maps, so a process whose
+        # map walk fails may hold a mapping no later scan finds. The scan that
+        # settles reads every process here and sees no writer: trusting it
+        # deletes the original this writer maps, and its write with it. The
+        # walk fails at the native call, where a refusal would.
+        f = Fixture(root, "blind-root-look")
+        before = f.dup.stat().st_ino
+        w = Writer(MAP_WRITABLE, f.dup)
+        swapped: list[int] = []
+
+        def as_root_but_one(maps: bool) -> Any:
+            # What root would see: every process read but this one.
+            with map_walk_refused(w.proc.pid):
+                scan = real_scan_writers(maps)
+            only = [b for b in scan.blind if b.pid == w.proc.pid]
+            return writer_scan.WriterScan(scan.files, only)
+
+        restore = with_hooks(
+            before_swap=lambda: swapped.append(1), scan=as_root_but_one
+        )
+        with euid(0):
+            f.run()
+        restore()
+        w.write_and_exit()
+        check(
+            "map walk refused before the swap as root: not swapped, and the mapped write lands",
+            f.dup.stat().st_ino == before and not swapped and f.path_has_write(),
+        )
+        check(
+            "map walk refused before the swap as root: not tried, the run stops, and says so once",
+            f.skipped(engine.SkipKind.UNVERIFIED)
+            and [b.pid for b in f.swaps.stopped] == [w.proc.pid]
+            and len([m for m in f.logged if m.startswith("warning:")]) == 1,
+            f"{f.skips.counts} {f.swaps.stopped} {f.logged}",
+        )
+
+        # After a scan that could not be relied on, a later swap could only be
+        # put back too, and each swap and undo is a window in which a write to
+        # the file can be lost. Nothing is swapped after it, and the run says
+        # so when it happens: it can go on inspecting for hours.
+        f = Fixture(root, "stop-after-unreliable")
+        extra = [f.dir / "b" / f"f{i}" for i in range(3)]
+        for path in extra:
+            path.write_bytes(OLD)
+        inodes = [path.stat().st_ino for path in extra]
+        swap_calls: list[int] = []
+        restore = with_hooks(
+            scan=lambda maps: (real_scan_writers if maps else scan_unlisted)(maps)
+        )
+        apfs_swap = apfs_syscalls.swap
+
+        def counting_swap(*a: Any) -> None:
+            swap_calls.append(1)
+            apfs_swap(*a)
+
+        apfs_syscalls.swap = counting_swap
+        engine.SETTLE_MAX_SECONDS, saved = 0.0, engine.SETTLE_MAX_SECONDS
+        paths = [engine.FullPath(str(p)) for p in [f.canonical, *extra]]
+        engine.dedupe_group(
+            paths, [engine._inspect(p) for p in paths], f.swaps, f.skips, lambda _: None
+        )
+        f.swaps.flush()
+        engine.SETTLE_MAX_SECONDS = saved
+        apfs_syscalls.swap = apfs_swap
+        restore()
+        check(
+            "after an unreliable scan: one swap and its undo, nothing after",
+            len(swap_calls) == 2 and [p.stat().st_ino for p in extra] == inodes,
+            str(len(swap_calls)),
+        )
+        check(
+            "after an unreliable scan: the clone kept, the files not tried counted",
+            f.skips.counts
+            == {engine.SkipKind.KEPT: 1, engine.SkipKind.UNVERIFIED: len(extra) - 1},
+            str(f.skips.counts),
+        )
+        check(
+            "after an unreliable scan: one warning for the kept clone, one for the stop",
+            len([m for m in f.logged if m.startswith("warning:")]) == 2,
+            str(f.logged),
+        )
+
         # Without root the same blindness is the normal case. Refusing would make a
         # per-user run reclaim nothing, so it proceeds and the summary says so.
         f = Fixture(root, "blind-user")
         before = f.dup.stat().st_ino
         restore = with_hooks(scan=lambda maps: writer_scan.WriterScan(set(), [spot]))
-        os.geteuid = lambda: 501
-        f.run()
-        os.geteuid = real_euid
+        with euid(501):
+            f.run()
         restore()
         check("blind scan without root: proceeds", f.dup.stat().st_ino != before)
-        report = "\n".join(f.swaps.blind_report(False, 0))
+        report = "\n".join(f.swaps.blind_report(0))
         check(
             "blind scan without root: the cost is stated",
             "could lose data" in report,
@@ -489,7 +687,7 @@ def main() -> int:
             "no blind spots: no report",
             engine._Swaps(
                 f.work_fd, f.work_dir, False, f.skips, f.logged.append, lambda _: None
-            ).blind_report(True, 0)
+            ).blind_report(0)
             == [],
         )
 
@@ -558,15 +756,7 @@ def main() -> int:
         # process is one the scan could not read, not one with nothing mapped.
         f = Fixture(root, "map-walk-fails")
         w = Writer(MAP_WRITABLE, f.dup)
-        real_pidinfo = writer_scan.libsystem.proc_pidinfo
-
-        def refuse_map(pid: int, flavor: int, *rest: Any) -> int:
-            if pid == w.proc.pid and flavor == writer_scan.PROC_PIDREGIONPATHINFO:
-                ctypes.set_errno(errno.EPERM)
-                return 0
-            return real_pidinfo(pid, flavor, *rest)
-
-        with mock.patch.object(writer_scan.libsystem, "proc_pidinfo", refuse_map):
+        with map_walk_refused(w.proc.pid):
             scan = writer_scan.scan_writers(maps=True)
         w.write_and_exit()
         check(

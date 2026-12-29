@@ -211,13 +211,16 @@ mapping reaches `mtime` late. A byte mismatch can come from either inode, and
 settlement attempts to swap back in either case. When rolling back, the engine
 keeps the clone in the work directory and warns if the batch's scan found a
 process holding it open for writing: the recorded state shows only writes
-already made, and that descriptor can write after the rollback. Otherwise, if
-the clone's recorded inode, mtime and size still match, the engine removes its
-name. That can discard changes already made to the clone, and it makes later
-writes unreachable for a writer that scan did not find: a descriptor opened
-after the scan or held by a process the scan could not read, or a writable
-mapping whose descriptor is closed. A blind spot alone does not keep a clone: a
-root run's unverified batch is rolled back the same way. See
+already made, and that descriptor can write after the rollback. It keeps the
+clone too whenever the scan could not be relied on (below): a scan that could
+not list processes read none of them, and the process a root scan could not
+read may be the one holding the clone. Otherwise, if the clone's recorded
+inode, mtime and size still match, the engine removes its name. That can
+discard changes already made to the clone, and it makes later writes
+unreachable for a writer that scan did not find: a descriptor opened after the
+scan, one held by another user's process in a run without root, or a writable
+mapping whose descriptor is closed. A kept file's warning says why it was
+kept: a writer seen on it, a scan that could not be relied on, or a change. See
 [Safety](../README.md#safety) for the metadata and hard-link races these checks
 can miss.
 
@@ -243,11 +246,35 @@ little and the only cost is leaving an in-use file for another night.
 and a layout change in a future macOS could make the scan report nothing. Apply
 refuses to run if its startup writer-scan probe fails. The mapping probe closes its
 file descriptor so descriptor detection cannot mask a broken map walk.
-As root every process should be readable. The summary lists reported blind
-spots and reasons up to its reporting limit. Apply restores or keeps the originals from that
-batch for recovery. Without root other users' processes cannot be read at all,
-and refusing would make per-user runs useless, so the run proceeds and the
-summary states the cost.
+Without root other users' processes cannot be read at all, and refusing would
+make per-user runs useless, so the run proceeds and the summary states the
+cost. Otherwise a scan cannot be relied on: one that could not list the
+processes read none of them, the run's own user's included, so its empty
+answer is no evidence that nothing is open, whoever runs it; and as root every
+process should be readable, so one that is not may hold any file. The map walk
+of a process counts as unread unless it ends where the kernel says the map
+ends or the process has gone.
+
+The first scan that cannot be relied on, whether the look before a swap or the
+scan made for a batch, ends swapping for the run. A look has nothing pending; the
+swaps pending at a batch's scan are settled against it as unverified, which puts
+each original back, or keeps it where the path has changed, and keeps each clone,
+each with a warning. Whatever made the scan unusable is likely to last, so a later
+swap could only be put back, and each swap and undo is a window in which a write to
+the file can be lost. The run logs the stop on stderr when it happens, goes on to count the
+duplicates it does not try, and leaves them for a later run. It does not scan
+again to see whether the fault has gone: that would be a retry policy for a
+fault that should not happen at all. The summary repeats the warning with the
+reason, or the processes up to its reporting limit, and points to the per-file
+warnings rather than saying what was or was not lost.
+
+A run that stopped swapping still prints its summary, then exits with status
+71 (`EX_OSERR` in `sysexits.h`) where a run that checked everything exits 0, so
+a caller that reads only the status can tell the two apart. `apfs-dedupe.sh`
+passes it on as it does any engine failure, without the snapshot advice. The
+scheduled job has no restart rule, so launchd records the status and the next
+attempt is the next scheduled run. A run without root whose only blind spots
+are other users' processes is not this case and exits 0.
 
 **What remains.** Each of these can still lose a write:
 
@@ -281,7 +308,7 @@ notice is worth more than a shorter one.
 the apply reaches it. That is harmless for the skip decisions: a file wrongly skipped
 is picked up on the next run. It is not harmless for anything else, so a duplicate on
 its way to a swap gets a fresh `lstat` on the main thread and its checks run again.
-`in_use` goes by inode and is the only check that sees a writer whose fd is closed, so
+`refuses` goes by inode and is the only check that sees a writer whose fd is closed, so
 a stale inode there would miss it. Most duplicates never reach that line, so this
 gives back little of the speedup.
 

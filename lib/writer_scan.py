@@ -105,6 +105,17 @@ class WriterScan(NamedTuple):
     files: set[tuple[int, int]]
     blind: list[BlindSpot]
 
+    @property
+    def reliable(self) -> bool:
+        """Whether a file missing from `files` can be taken as written by no
+        process. Not when the process list failed, which read no process, or
+        when root could not read one, which should never happen. Without root,
+        other users' processes are unreadable on every scan, which a run
+        without root accepts and its summary states."""
+        if os.geteuid() == 0:
+            return not self.blind
+        return all(spot.pid for spot in self.blind)
+
 
 class _ListBuffer:
     """Scratch space for a libproc list. The kernel stops a list at the end of

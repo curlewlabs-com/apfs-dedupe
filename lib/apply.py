@@ -28,8 +28,9 @@ when running broadly, as root, against live data:
      forced.
 
   4. Settle after swapping. Checking the displaced inode reduces the race
-     after the pre-swap comparison. docs/architecture.md#concurrent-writers
-     describes when settlement compares bytes or retains a work file.
+     after the pre-swap comparison. _Swaps states the rules for when an
+     original is deleted, put back or kept, and
+     docs/architecture.md#concurrent-writers explains them.
 
 clonefile(2) is not content-verified by the kernel (unlike Linux
 FIDEDUPERANGE), so after cloning we re-compare the clone against the
@@ -406,7 +407,7 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.HARD_LINKED: "hard-linked elsewhere (a clone would break the link)",
     SkipKind.CHANGED: "changed between the scan and the clone",
     SkipKind.IN_USE: "open for writing by another process",
-    SkipKind.UNVERIFIED: "restored: a process could not be checked (see the warning below)",
+    SkipKind.UNVERIFIED: "not tried: the run stopped replacing files (see the warning below)",
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
     SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
@@ -511,6 +512,15 @@ def _file_id_at(name: Basename, dirfd: int) -> _FileId | None:
         return None
 
 
+def _doubt(held: bool, reliable: bool, name: str) -> str:
+    """Why name, which failed its settlement checks, may hold a write."""
+    if held:
+        return f"a process had {name} open for writing"
+    if not reliable:
+        return f"processes could not be checked for writers to {name}"
+    return f"{name} changed"
+
+
 class _Swap(NamedTuple):
     """One swap waiting for the writer scan. The clone is at dup and the original
     is displaced to tmp in the work directory. It owns dirfd."""
@@ -529,10 +539,29 @@ class _Swap(NamedTuple):
 
 
 class _Swaps:
-    """The apply: swaps duplicates in, then settles them in batches against one
-    writer scan. See docs/architecture.md#concurrent-writers for the
-    settlement policy. Totals live here because a batch outlives the group
-    that started it."""
+    """The apply: swaps duplicates in and settles them against scans for
+    writers. Totals live here because a batch outlives the group that started
+    it. The rules, which docs/architecture.md#concurrent-writers explains:
+
+    1. A swap puts a clone at the duplicate's path and moves the original into
+       the work directory, where it is pending until its batch is scanned.
+    2. A scan is reliable unless it could not list processes or, as root,
+       could not read one (writer_scan.WriterScan.reliable).
+    3. The first unreliable scan ends swapping for the run, which exits 71.
+    4. A batch is settled against one scan of descriptors made after its
+       swaps. The look before a swap, which also walks memory maps and is
+       redone every WRITER_MAP_REFRESH_SECONDS, is made with nothing pending
+       and only decides what may be swapped.
+    5. An original is deleted only if the scan was reliable, saw no writer on
+       it, and it is unchanged, its bytes compared while the path holds the
+       clone.
+    6. Otherwise, while the path holds the clone, the original is put back,
+       and the clone is deleted only if the scan was reliable, saw no writer
+       on it, and it is unchanged. Whatever is neither deleted nor put back
+       stays in the work directory, with a warning that says why and names it.
+    7. A batch is scanned once it holds SETTLE_MAX_PENDING swaps or its oldest
+       has waited SETTLE_MAX_SECONDS, which the run checks after each swap.
+    """
 
     def __init__(
         self,
@@ -551,27 +580,40 @@ class _Swaps:
         self._emit = emit
         self._pending: list[_Swap] = []
         self._oldest = 0.0
-        self._known_writers: set[tuple[int, int]] = set()
-        self._next_map_scan = 0.0
+        self._writers: set[tuple[int, int]] = set()
+        self._next_look = 0.0
         self.cloned = 0
         self.reclaimed_logical = 0
         self.reclaimed_allocated = 0
-        self.blind: dict[int, writer_scan.BlindSpot] = {}
+        # Other users' processes, which a run without root cannot read.
+        self.unread: dict[int, writer_scan.BlindSpot] = {}
+        # What the scan that ended swapping could not read; empty until then.
+        self.stopped: list[writer_scan.BlindSpot] = []
 
-    def in_use(self, st: os.stat_result) -> bool:
-        """True if a process already holds st for writing. Checking before the
-        swap cannot be the guarantee, since a writer can arrive just after it,
-        but it spares a held file the swap and catches the mapping whose fd is
-        closed, which the settle scan does not walk maps to find."""
+    def refuses(self, dup: FullPath, st: os.stat_result) -> bool:
+        """True, with the skip recorded, if dup must not be swapped: the run
+        has stopped swapping, or the last look saw a process holding st's
+        inode for writing. Checking before the swap cannot be the guarantee,
+        since a writer can arrive just after it, but it spares a held file the
+        swap and catches a mapping whose descriptor is closed, which only the
+        look walks memory maps to find."""
         now = time.monotonic()
-        if now >= self._next_map_scan:
+        if now >= self._next_look:
             # The look takes seconds, and pending swaps would wait it out, so
-            # the batch is settled first, against a descriptor scan made after
-            # its swaps, and the look only decides what may be swapped.
+            # it is made with nothing pending (rule 4).
             self.flush()
-            self._known_writers = writer_scan.scan_writers(maps=True).files
-            self._next_map_scan = now + WRITER_MAP_REFRESH_SECONDS
-        return (st.st_dev, st.st_ino) in self._known_writers
+            if not self.stopped:
+                self._writers = self._scan(maps=True)
+            self._next_look = now + WRITER_MAP_REFRESH_SECONDS
+        if self.stopped:
+            self._skips.add(
+                SkipKind.UNVERIFIED, dup, "not swapped: the run stopped replacing files"
+            )
+            return True
+        if (st.st_dev, st.st_ino) in self._writers:
+            self._skips.add(SkipKind.IN_USE, dup, "open for writing by another process")
+            return True
+        return False
 
     def swap_in(
         self,
@@ -708,40 +750,60 @@ class _Swaps:
         """Settle every pending swap against one writer scan after all swaps.
 
         A new open at the swapped path reaches the clone. A late hard link
-        can still reach the displaced inode. Blind spots are reported, and a
-        root run treats them as an unverified batch.
+        can still reach the displaced inode.
         """
-        if not self._pending:
-            return
-        scan = writer_scan.scan_writers(maps=False)
-        self.blind.update((spot.pid, spot) for spot in scan.blind)
-        unsure = bool(scan.blind) and os.geteuid() == 0
+        if self._pending:
+            self._scan(maps=False)
+
+    def _scan(self, maps: bool) -> set[tuple[int, int]]:
+        """Scan for writers, settle every pending swap against the result, and
+        return the files it found held. Only a batch's scan has swaps to
+        settle, since the look is made after the batch is settled."""
+        scan = writer_scan.scan_writers(maps=maps)
+        reliable = scan.reliable
+        if reliable:
+            self.unread.update((spot.pid, spot) for spot in scan.blind)
+        else:
+            # Whatever made the scan unusable is likely to last, so a later
+            # swap could only be put back, and each swap and undo is a window
+            # in which a write to the file can be lost. The next run tries
+            # again; a retry within this one would be a policy for a fault
+            # that should not happen at all.
+            self.stopped = sorted(scan.blind)
+            self._log(
+                "warning: a scan for open files could not be relied on, so this run "
+                "replaces no more files. Each file it swapped and cannot verify is "
+                "put back or kept, with a warning naming what to check, and the "
+                "summary says what could not be checked."
+            )
         for s in self._pending:
             try:
-                self._settle(s, scan.files, unsure)
+                self._settle(s, scan.files, reliable)
             except OSError as e:
                 self._keep(s, f"could not settle it: {e}")
             finally:
                 os.close(s.dirfd)
         self._pending.clear()
+        return scan.files
 
-    def _settle(self, s: _Swap, writers: set[tuple[int, int]], unsure: bool) -> None:
-        held = (s.dev, s.displaced.ino) in writers
-        original_unchanged = (
-            not unsure
-            and not held
+    def _settle(self, s: _Swap, writers: set[tuple[int, int]], reliable: bool) -> None:
+        original_held = (s.dev, s.displaced.ino) in writers
+        clone_held = (s.dev, s.clone.ino) in writers
+        original_clean = (
+            reliable
+            and not original_held
             and _file_id_at(s.tmp_name, self._work_fd) == s.displaced
         )
         path_is_clone = _file_id_at(s.dup_name, s.dirfd) == s.clone
-        if original_unchanged and path_is_clone:
+        if original_clean and path_is_clone:
             # The ids cannot see a write through a mapping, which reaches mtime
             # late, so the bytes get the last word.
             with (
                 apfs_syscalls.open_fd(s.tmp_name, os.O_RDONLY, self._work_fd) as tmp_fd,
                 apfs_syscalls.open_fd(s.dup_name, os.O_RDONLY, s.dirfd) as dup_fd,
             ):
-                original_unchanged = _same_content_fd(tmp_fd, dup_fd)
-        if original_unchanged:
+                original_clean = _same_content_fd(tmp_fd, dup_fd)
+        if original_clean:
             os.unlink(s.tmp_name, dir_fd=self._work_fd)
             if path_is_clone:
                 if self._verbose:
@@ -756,35 +818,28 @@ class _Swaps:
                 self._skips.add(
                     SkipKind.CHANGED, s.dup, "written after the swap; left as written"
                 )
-        elif path_is_clone:
-            kind = (
-                SkipKind.IN_USE
-                if held
-                else SkipKind.UNVERIFIED
-                if unsure
-                else SkipKind.CHANGED
-            )
-            self._undo(s, kind, (s.dev, s.clone.ino) in writers)
+        elif not path_is_clone:
+            why = _doubt(original_held, reliable, "the original")
+            self._keep(s, f"the path changed during the swap, and {why}")
         else:
-            self._keep(s, "the path and the original both changed during the swap")
-
-    def _undo(self, s: _Swap, kind: SkipKind, clone_held: bool) -> None:
-        apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
-        if clone_held:
+            apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
             # The id shows only writes already made. A descriptor opened on the
             # clone while it was at the path can write after this, and an
             # unlinked clone would take those writes with it.
-            self._keep(
-                s,
-                "the original was restored while a process had its clone open for writing",
-            )
-        elif _file_id_at(s.tmp_name, self._work_fd) == s.clone:
-            os.unlink(s.tmp_name, dir_fd=self._work_fd)
-            self._skips.add(
-                kind, s.dup, "changed or held open during the swap; restored"
-            )
-        else:
-            self._keep(s, "the path changed while the original was being restored")
+            if (
+                reliable
+                and not clone_held
+                and _file_id_at(s.tmp_name, self._work_fd) == s.clone
+            ):
+                os.unlink(s.tmp_name, dir_fd=self._work_fd)
+                self._skips.add(
+                    SkipKind.IN_USE if original_held else SkipKind.CHANGED,
+                    s.dup,
+                    "changed or held open during the swap; restored",
+                )
+            else:
+                why = _doubt(clone_held, reliable, "the clone")
+                self._keep(s, f"the original was put back, and {why}")
 
     def _keep(self, s: _Swap, why: str) -> None:
         """Point the operator to the work path when settlement cannot finish."""
@@ -795,45 +850,43 @@ class _Swaps:
         )
         self._skips.add(SkipKind.KEPT, s.dup, why)
 
-    def blind_report(self, is_root: bool, skipped: int) -> list[str]:
+    def blind_report(self, skipped: int) -> list[str]:
         """What the run could not check, for the summary, in terms of what it
-        means. Root is expected to see everything, so there this is a fault worth
-        reading: it names each process. Without root it is normal, so one note
-        says what it costs."""
-        if not self.blind:
-            return []
-        if not is_root:
-            return [
-                (
-                    f"note: not running as root, so {len(self.blind)} processes owned by other "
-                    "users or the system could not be checked for open files."
-                ),
-                (
-                    "      A file one of them is writing could lose data. Run with sudo for "
-                    "the full check."
-                ),
-            ]
-        lines = [
-            (
-                f"warning: running as root, but {len(self.blind)} process(es) could not be "
-                "checked for open files:"
+        means: why it stopped replacing files, if it did, which is a fault
+        worth reading for anyone, and the cost of the other users' processes a
+        run without root cannot read, which is normal."""
+        lines: list[str] = []
+        if self.stopped:
+            lines.append(
+                "warning: a scan for open files could not be relied on, so this run "
+                "stopped replacing files:"
             )
-        ]
-        spots = sorted(self.blind.values())
-        lines += [
-            f"  pid {spot.pid} ({spot.name}): {spot.reason}"
-            for spot in spots[:BLIND_REPORT_MAX]
-        ]
-        if len(spots) > BLIND_REPORT_MAX:
-            lines.append(f"  ...and {len(spots) - BLIND_REPORT_MAX} more")
-        lines.append(
-            "  Nothing was lost: any file swapped while that was true was put back as "
-            f"it was ({skipped} files), so this run may have reclaimed less."
-        )
-        lines.append(
-            "  This is unexpected as root. A process that keeps failing here is worth "
-            "investigating: please report it with the lines above."
-        )
+            lines += [
+                f"  pid {spot.pid} ({spot.name}): {spot.reason}"
+                if spot.pid
+                else f"  {spot.reason}"
+                for spot in self.stopped[:BLIND_REPORT_MAX]
+            ]
+            if len(self.stopped) > BLIND_REPORT_MAX:
+                lines.append(f"  ...and {len(self.stopped) - BLIND_REPORT_MAX} more")
+            lines.append(
+                "  Each swap it could not verify has a warning above naming a file in "
+                f"the work directory to check, and {skipped} more files were left as "
+                "they were, so this run may have reclaimed less."
+            )
+            lines.append(
+                "  This should not happen. A failure that keeps happening is worth "
+                "investigating: please report it with the lines above."
+            )
+        if self.unread:
+            lines.append(
+                f"note: not running as root, so {len(self.unread)} processes owned by "
+                "other users or the system could not be checked for open files."
+            )
+            lines.append(
+                "      A file one of them is writing could lose data. Run with sudo for "
+                "the full check."
+            )
         return lines
 
 
@@ -1048,7 +1101,7 @@ def dedupe_group(
             reclaimed_allocated += _allocated_bytes(dst)
             continue
         # This file is about to be changed, and the inspection could be seconds
-        # old. in_use goes by inode, and only it catches a writer that mapped a
+        # old. refuses goes by inode, and only it catches a writer that mapped a
         # file and closed the fd, so the look has to be current; the cost is small
         # because most duplicates never reach this line.
         try:
@@ -1061,8 +1114,7 @@ def dedupe_group(
         # Protection is checked again inside swap_in, on the opened duplicate
         # and the canonical, just before the clone; a path check here would
         # close no window that one leaves open.
-        if swaps.in_use(dst):
-            skips.add(SkipKind.IN_USE, dup, "open for writing by another process")
+        if swaps.refuses(dup, dst):
             continue
 
         # Anchor the apply on a fd for the duplicate's parent directory.
@@ -1173,6 +1225,11 @@ def merge_shared(
 
 # EX_TEMPFAIL, from <sysexits.h>: the exit status --report-busy asks for.
 BUSY_STATUS = 75
+# EX_OSERR, from <sysexits.h>: an apply that stopped replacing files because a
+# scan for open files could not be relied on. Nothing is wrong with what it
+# did, but it is not the run a status of 0 promises, and a caller that sees
+# only the status has no warning to read.
+UNVERIFIED_STATUS = 71
 
 
 def main() -> int:
@@ -1421,10 +1478,10 @@ def _main(held: list[int]) -> int:
         if not args.verbose:
             print("  re-run with --verbose to list every skipped file")
     if swaps is not None:
-        for line in swaps.blind_report(
-            os.geteuid() == 0, skips.counts.get(SkipKind.UNVERIFIED, 0)
-        ):
+        for line in swaps.blind_report(skips.counts.get(SkipKind.UNVERIFIED, 0)):
             print(line)
+        if swaps.stopped:
+            return UNVERIFIED_STATUS
     return 0
 
 

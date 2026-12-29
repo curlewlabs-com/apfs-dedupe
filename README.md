@@ -174,10 +174,11 @@ What the apply does:
   A byte mismatch can come from either file. A failed check can restore the
   original or leave it in the work directory for recovery. Restoring it keeps
   the clone in the work directory, with a warning, when that scan found a
-  process holding the clone open for writing. Otherwise it can discard changes
-  to the clone if its recorded file state still matches, or unlink it while a
-  writer that scan did not find still uses it: one that opened it after the
-  scan, one in a process the scan could not inspect, or one writing through a
+  process holding the clone open for writing or could not be relied on (see
+  below). Otherwise it can discard changes to the clone if its recorded file
+  state still matches, or unlink it while a writer that scan did not find
+  still uses it: one that opened it after the scan, one in another user's
+  process a run without root cannot inspect, or one writing through a
   mapping after closing its descriptor. If the live path changed, was
   replaced or is missing, settlement deletes a displaced original that passes
   the sampled checks without comparing its data fork.
@@ -224,12 +225,19 @@ when recording any apply, even if the command exits successfully.
   never replaced your file, but may hold metadata copied from the duplicate.
   With no run using the work directory, confirm that any data and metadata you
   need are available elsewhere before clearing protections or removing it.
-- **`warning: running as root, but N process(es) could not be checked`**: this should
-  not happen. The run lists affected processes and reasons up to a reporting
-  limit. It restores displaced originals it could not verify or keeps them for
-  recovery. Check any reported work paths. The `Nothing was lost` message can
-  accompany a rollback that discards changes to the clone. Please report the
-  warning.
+- **`warning: a scan for open files could not be relied on`**: this should not
+  happen. The scan could not list processes, which leaves every file unchecked
+  whoever runs it, or a run as root could not read a process. The run replaces
+  no more files from then on and says so on stderr at that point. Each swap it
+  could not verify is put back or kept, with its own `warning: ... Check <path>`
+  line, and the files it did not try are left as they were for a later run.
+  The summary repeats the warning with the reason, or the affected processes
+  up to a reporting limit. Check every reported work path, and please report
+  the warning. Such a run exits with status 71 instead of 0, from
+  `apfs-dedupe.sh` as from the engine, so a script that reads only the status
+  can tell it from a run that checked everything. A scheduled job ends with
+  that status too, and launchd runs it again at its next scheduled time, as
+  after any run.
 
 `--exclude` is the only complete protection for a tree: a file a run does not touch
 cannot be affected. For most trees that should not be necessary. It decides what a
