@@ -565,6 +565,10 @@ class _Swaps:
         closed, which the settle scan does not walk maps to find."""
         now = time.monotonic()
         if now >= self._next_map_scan:
+            # The look takes seconds, and pending swaps would wait it out, so
+            # the batch is settled first, against a descriptor scan made after
+            # its swaps, and the look only decides what may be swapped.
+            self.flush()
             self._known_writers = writer_scan.scan_writers(maps=True).files
             self._next_map_scan = now + WRITER_MAP_REFRESH_SECONDS
         return (st.st_dev, st.st_ino) in self._known_writers

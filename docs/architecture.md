@@ -231,9 +231,13 @@ a tenth in one profile of a 4.7M-file run.
 
 **Writable mappings.** A process can map a file, close the descriptor, and keep
 writing, which a descriptor scan cannot see. Walking every process's memory map takes
-seconds, so it runs at the start and every few minutes, and a duplicate found mapped
-writable is skipped. Private mappings count too: separating them gains little and the
-only cost is leaving an in-use file for another night.
+seconds, so it runs at the start and every few minutes, as the look before a swap,
+and a duplicate found mapped writable is skipped. The batch waiting to settle is
+settled first, so the look has nothing pending: every swap settles against a
+descriptor scan made after it, and the look only decides what may be swapped. A
+file mapped writable after one look, with its descriptor closed, goes unseen until
+the next (see What remains). Private mappings count too: separating them gains
+little and the only cost is leaving an in-use file for another night.
 
 **Reported blind spots.** The structs `libproc` returns are parsed by offset,
 and a layout change in a future macOS could make the scan report nothing. Apply

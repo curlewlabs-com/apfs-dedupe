@@ -127,6 +127,26 @@ class Fixture:
         )
         self.swaps.flush()
 
+    def run_two(self) -> None:
+        """run, then a second duplicate, with a look before each swap and no
+        batch due by count or time in between."""
+        later = self.dir / "b" / "g"
+        later.write_bytes(OLD)
+        saved = engine.SETTLE_MAX_SECONDS, engine.WRITER_MAP_REFRESH_SECONDS
+        engine.SETTLE_MAX_SECONDS, engine.WRITER_MAP_REFRESH_SECONDS = 3600.0, 0.0
+        try:
+            paths = [engine.FullPath(str(p)) for p in [self.canonical, self.dup, later]]
+            engine.dedupe_group(
+                paths,
+                [engine._inspect(p) for p in paths],
+                self.swaps,
+                self.skips,
+                lambda _: None,
+            )
+            self.swaps.flush()
+        finally:
+            engine.SETTLE_MAX_SECONDS, engine.WRITER_MAP_REFRESH_SECONDS = saved
+
     def path_has_write(self) -> bool:
         return NEW in self.dup.read_bytes()
 
@@ -135,6 +155,9 @@ class Fixture:
 
     def skipped(self, kind: "engine.SkipKind") -> bool:
         return self.skips.counts.get(kind, 0) == 1
+
+
+real_scan_writers = writer_scan.scan_writers
 
 
 def with_hooks(
@@ -354,6 +377,45 @@ def main() -> int:
         check(
             "clone held open at the undo: counted as kept",
             f.skipped(engine.SkipKind.KEPT),
+        )
+
+        # A look takes seconds, so the swaps pending when one is due are settled
+        # first, against a descriptor scan made after them: every swap settles
+        # against a scan made after it, and the look only decides what may be
+        # swapped. A writer that opens a file during the look then finds either
+        # a settled file, at the first duplicate's path, where its write simply
+        # lands, or one not yet swapped, at the second, whose settlement scan
+        # sees it and puts the original back.
+        f = Fixture(root, "settled-before-the-look")
+        pending_at_look: list[list[str]] = []
+        ws = []
+
+        def open_during_look(maps: bool) -> Any:
+            if maps:
+                pending_at_look.append(f.work_files())
+            scan = real_scan_writers(maps)
+            if maps and len(pending_at_look) == 2:
+                ws.extend(Writer(HOLD_OPEN, p) for p in [f.dup, f.dir / "b" / "g"])
+            return scan
+
+        restore = with_hooks(scan=open_during_look)
+        f.run_two()
+        restore()
+        for w in ws:
+            w.write_and_exit()
+        check(
+            "a look between two swaps: the first is settled before it",
+            pending_at_look == [[], []],
+            str(pending_at_look),
+        )
+        check(
+            "a writer opening files during a look: both writes land, the swap after it put back",
+            f.path_has_write()
+            and NEW in (f.dir / "b" / "g").read_bytes()
+            and f.swaps.cloned == 1
+            and f.skipped(engine.SkipKind.IN_USE)
+            and f.work_files() == [],
+            f"{f.swaps.cloned} {f.skips.counts} {f.work_files()}",
         )
 
         # A root run that cannot see a process cannot say a file is safe to delete.
