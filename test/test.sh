@@ -48,6 +48,7 @@ cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$TREE/lib/"
 cp "$HERE/../build/sanitize/apfs-dedupe-engine" "$TREE/lib/"
 ENGINE="$TREE/lib/apply.py"
 SCRIPT="$TREE/apfs-dedupe.sh"
+INJECT="$HERE/../build/test"
 
 FAILED=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -2445,6 +2446,15 @@ err=$("$TREE/lib/apfs-dedupe-engine" require-apfs "$d/gone
 error: forged" 2>&1) || rc=$?
 assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "$rc:$err" \
     "1:error: cannot determine filesystem for scope '$d/gone\\nerror: forged': [Errno 2] No such file or directory"
+
+# A scope whose filesystem cannot be read is refused, never taken for APFS.
+# The failure comes from a library dyld loads into the engine, run directly
+# because /bin/sh would drop the variable; WORK is on APFS, so the scope
+# passes unless the library took effect.
+rc=0
+err=$(DYLD_INSERT_LIBRARIES="$INJECT/statfs_eio.dylib" "$TREE/lib/apfs-dedupe-engine" require-apfs "$WORK" 2>&1) || rc=$?
+assert_eq "non-APFS: a scope whose filesystem cannot be read is refused" "$rc:$err" \
+    "1:error: cannot determine filesystem for scope '$WORK': [Errno 5] Input/output error"
 
 # ---- a checkout whose engine has not been built says so, in one line ----
 d="$WORK/unbuilt"

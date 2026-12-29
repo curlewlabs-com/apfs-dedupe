@@ -28,7 +28,9 @@ pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 the `clang-format` Apple's developer tools ship. `test/test.sh` builds its own
 engine with the address and undefined-behaviour sanitizers and runs that one;
 [the architecture guide](docs/architecture.md#the-engine-and-how-it-is-built)
-says how.
+says how. A test that needs a system call to fail adds a library under
+`test/inject/` rather than anything in the engine; see
+[How the tests make a system call fail](docs/architecture.md#how-the-tests-make-a-system-call-fail).
 
 CI also runs the checks every Curlew Labs repository shares
 ([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)), among them

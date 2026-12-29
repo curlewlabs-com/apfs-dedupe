@@ -40,6 +40,30 @@ that engine in place of the one in `lib/`, and runs everything from there. A
 sanitizer build is never installed: it is slower, and its runtime takes options
 from the environment.
 
+### How the tests make a system call fail
+
+The engine has no test mode: no hidden option, no environment switch, no hook
+compiled in. A test that needs a system call to fail, or to act at an exact
+moment, loads a library from `test/inject/` into the engine with
+`DYLD_INSERT_LIBRARIES`. The library's `__interpose` section tells dyld to send
+the engine's calls to one libSystem function to the library's own, which can
+fail, count calls, or change the filesystem before calling the real one. The
+engine under test is the same sanitizer build as everywhere else in the suite.
+
+dyld honours the variable for the engine because `make` signs it ad hoc without
+the hardened runtime, as the linker does by default. It does not reach the
+engine through `/bin/sh` or `/usr/bin/env`: System Integrity Protection removes
+`DYLD_` variables when it starts a protected system binary, and so from
+everything that binary starts. A test therefore runs the engine directly. A
+test that has to go through a script can set the variable on the far side of
+the protected binary, as `/usr/bin/env DYLD_INSERT_LIBRARIES=...` named as the
+command does.
+
+A library reaches only calls the engine makes into a system library, not
+functions inside the engine, so a test names its moment by the call underneath
+it. `test/inject/statfs_eio.c` makes the `statfs` that `require-apfs` relies on
+fail, for the case no volume in the test can produce on demand.
+
 ## The apply, and why it differs from `fclones dedupe`
 
 For each duplicate `dup` that should become a clone of the group's first file

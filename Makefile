@@ -3,7 +3,8 @@
 #
 #   make               the engine, with every warning an error
 #   make test-build    what test/test.sh runs: the engine built with the address
-#                      and undefined-behaviour sanitizers
+#                      and undefined-behaviour sanitizers, and the libraries in
+#                      test/inject that make its system calls fail
 #   make format        reformat the C sources; make format-check only reports
 #   make clean         remove everything make built
 #
@@ -27,6 +28,7 @@ SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 
 SOURCES = src/main.c src/quote.c src/require_apfs.c
 HEADERS = src/commands.h src/quote.h
+INJECT = build/test/statfs_eio.dylib
 
 all: lib/apfs-dedupe-engine
 
@@ -39,13 +41,17 @@ build/sanitize/apfs-dedupe-engine: $(SOURCES) $(HEADERS)
 	mkdir -p build/sanitize
 	$(CC) $(CFLAGS) $(SANITIZE) -o $@ $(SOURCES)
 
-test-build: build/sanitize/apfs-dedupe-engine
+build/test/%.dylib: test/inject/%.c
+	mkdir -p build/test
+	$(CC) $(CFLAGS) -dynamiclib -o $@ $<
+
+test-build: build/sanitize/apfs-dedupe-engine $(INJECT)
 
 format:
-	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS)
+	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.c
 
 format-check:
-	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS)
+	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.c
 
 clean:
 	rm -rf build lib/apfs-dedupe-engine
