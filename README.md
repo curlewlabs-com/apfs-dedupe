@@ -239,11 +239,9 @@ when recording any apply, even if the command exits successfully.
   line, and the files it did not try are left as they were for a later run.
   The summary repeats the warning with the reason, or the affected processes
   up to a reporting limit. Check every reported work path, and please report
-  the warning. Such a run exits with status 71 instead of 0, from
-  `apfs-dedupe.sh` as from the engine, so a script that reads only the status
-  can tell it from a run that did not stop. A scheduled job ends with
-  that status too, and launchd runs it again at its next scheduled time, as
-  after any run.
+  the warning. The engine exits with status 71 and `apfs-dedupe.sh` passes it
+  through, so a script can tell that swapping stopped. A scheduled job ends
+  with that status too, and launchd runs it again at its next scheduled time.
 
 `--exclude` is the only complete protection for a tree: a file a run does not touch
 cannot be affected. For most trees that should not be necessary. It decides what a
@@ -479,7 +477,8 @@ that log size-capped and gzipped - macOS's own rotator, with archives kept
 `root:wheel 0600` like the log itself. `--uninstall` leaves the log and its
 archives in place. The default system floor is `--min 1M` for
 whole-machine recurring runs; pass `--min 1` if you want the daemon to scan every
-non-empty file daily.
+non-empty file daily. If a [writer scan cannot be relied on](#concurrent-writers),
+launchd records 71 as the daemon's exit status for that run.
 
 Use absolute paths to CPython 3.12+ and native fclones. Keep the checkout and
 tools root-owned on the startup disk, without group/other writes or ACLs.
