@@ -482,6 +482,8 @@ launchd records 71 as the daemon's exit status for that run.
 
 Use absolute paths to CPython 3.12+ and native fclones. Keep the checkout and
 tools root-owned on the startup disk, without group/other writes or ACLs.
+The system job starts Python with the checked installation as its prefix. The
+Python installation directory cannot contain a colon.
 Before updating Python in place, successfully uninstall the job with
 `sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant
 group writes. Restore the protections and preview before reinstalling.

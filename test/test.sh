@@ -811,6 +811,35 @@ else
     fail "interpreter: a job with no recorded interpreter did not run (rc=$rc)"
 fi
 
+# Run the scheduled wrapper with a recorded prefix so a job cannot fall back
+# to a different Python installation or use an inherited PYTHONHOME.
+d="$WORK/system-python"
+mkdir -p "$d/scope" "$d/empty-prefix"
+system_python=$(python3 -I -c 'import sys; print(sys.executable)')
+system_python_root=$(python3 -I -c 'import sys; print(sys.base_prefix)')
+scanner=$(command -v fclones)
+printf 'a duplicate for the scheduled apply\n' >"$d/scope/a"
+cp "$d/scope/a" "$d/scope/b"
+original_pair="$(ino "$d/scope/a"):$(ino "$d/scope/b")"
+rc=0
+err=$(APFS_DEDUPE_PYTHON="$system_python" APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$d/empty-prefix" \
+    APFS_DEDUPE_FCLONES="$scanner" "$SCRIPT" --apply --min 1 --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"which does not run"*) pass "system Python: a missing standard library refuses to run" ;;
+    *) fail "system Python: a missing standard library did not stop startup (rc=$rc, $err)" ;;
+esac
+assert_eq "system Python: a failed startup leaves both files alone" \
+    "$(ino "$d/scope/a"):$(ino "$d/scope/b")" "$original_pair"
+if PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
+    APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$system_python_root" APFS_DEDUPE_FCLONES="$scanner" \
+    "$SCRIPT" --apply --min 1 --scope "$d/scope" >"$d/out" 2>"$d/err" \
+    && [ "$(ino "$d/scope/a"):$(ino "$d/scope/b")" != "$original_pair" ] \
+    && cmp -s "$d/scope/a" "$d/scope/b"; then
+    pass "system Python: the recorded prefix supports cached apply despite an inherited PYTHONHOME"
+else
+    fail "system Python: the recorded prefix did not complete a cached apply (got: $(cat "$d/err"))"
+fi
+
 # A preview is the same preflight a scheduled apply must pass before launchd
 # receives it, and lets the tests exercise rejection without installing a job.
 # Check the OS floor directly because the installer must use Apple's

@@ -443,12 +443,13 @@ CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
 # The engine needs Python 3.12 or newer. A scheduled job names the interpreter
 # install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
 # find_python looks otherwise.
+SYSTEM_PYTHON_ROOT=${APFS_DEDUPE_SYSTEM_PYTHON_ROOT:-}
 # shellcheck source=lib/python.sh
 . "$HERE/lib/python.sh"
 find_python || exit 1
 
 # The device check above ties every scope to the first scope's volume.
-"$PYTHON" -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
 
 # Reading other users' files under /Users requires root; without it fclones
 # silently skips what it cannot read, undercounting savings.
@@ -587,7 +588,7 @@ LOCK_RC=0
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
-        "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
+        run_python -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
             --note "$LOCKNOTE" -- \
             "$FCLONES" group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
@@ -616,7 +617,7 @@ prc=0
 USE_SHARED=""
 scan_start=$(date +%s)
 if [ -n "$PREFILTER" ]; then
-    "$PYTHON" "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
+    run_python "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
         >"$ROOTS" 2>"$PFERR" || prc=$?
     if [ "$prc" -eq 0 ] && [ -s "$ROOTS" ]; then
         USE_SHARED=1
@@ -738,7 +739,7 @@ set -- "$@" --scan-seconds "$scan_secs"
 [ -n "$files_scanned" ] && set -- "$@" --files-scanned "$files_scanned"
 [ -n "$USE_SHARED" ] && set -- "$@" --shared "$SHARED"
 engine_rc=0
-"$PYTHON" "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
+run_python "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
 if [ "$engine_rc" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0

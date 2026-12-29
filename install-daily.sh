@@ -122,7 +122,8 @@ add_scope() {
 }
 
 MODE="user"
-FCLONES_ENV_XML=
+SYSTEM_PYTHON_ROOT=
+SYSTEM_ENV_XML=
 MIN=""
 ACTION="install"
 # Each option is taken off the front of the arguments as it is read; a scope's
@@ -298,21 +299,27 @@ system_preflight() {
     for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py python.sh writer_scan.py; do
         [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
     done
-    PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") \
-        && trusted_tree "$PYTHON_ROOT" || return 1
-    bad=$(/usr/bin/find -P "$PYTHON_ROOT" -iname 'python[0-9]*.zip' ! -exec /bin/test -f {} \; -print -quit) \
-        && [ -z "$bad" ] || unsafe_path "${bad:-$PYTHON_ROOT}" "expected a regular startup ZIP" || return 1
+    SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
+    # CPython uses a colon in PYTHONHOME to separate two prefixes.
+    case "$SYSTEM_PYTHON_ROOT" in
+        *:*) unsafe_path "$SYSTEM_PYTHON_ROOT" "Python root must not contain a colon" || return 1 ;;
+    esac
+    trusted_tree "$SYSTEM_PYTHON_ROOT" || return 1
+    bad=$(/usr/bin/find -P "$SYSTEM_PYTHON_ROOT" -iname 'python[0-9]*.zip' ! -exec /bin/test -f {} \; -print -quit) \
+        && [ -z "$bad" ] || unsafe_path "${bad:-$SYSTEM_PYTHON_ROOT}" "expected a regular startup ZIP" || return 1
     PYTHON=$(trusted_path "$APFS_DEDUPE_PYTHON") || return 1
-    [ "${PYTHON#"$PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $PYTHON_ROOT" || return 1
+    [ "${PYTHON#"$SYSTEM_PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $SYSTEM_PYTHON_ROOT" || return 1
     if [ "$ACTION" != uninstall ]; then
         FCLONES=$(trusted_path "$APFS_DEDUPE_FCLONES") || return 1
         [ -f "$FCLONES" ] && [ -x "$FCLONES" ] || unsafe_path "$FCLONES" "expected an executable file" || return 1
     fi
     [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || unsafe_path "$PYTHON" "expected an executable file" || return 1
-    /usr/bin/env -i PATH="$SYSTEM_PATH" "$PYTHON" -IS -c '
+    # shellcheck source=lib/python.sh
+    . "$HERE/lib/python.sh"
+    HOME='' run_python -S -c '
 import sys
 sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_prefix == sys.argv[1]))
-' "$PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $PYTHON_ROOT"
+' "$SYSTEM_PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $SYSTEM_PYTHON_ROOT"
 }
 
 if [ "$MODE" = user ]; then
@@ -327,7 +334,8 @@ elif [ "$ACTION" != uninstall ]; then
         exit 1
     fi
     system_preflight || exit 1
-    FCLONES_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>PYTHONNOUSERSITE</key>\n        <string>1</string>' "$(xml_escape "$FCLONES")")
+    SYSTEM_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>APFS_DEDUPE_SYSTEM_PYTHON_ROOT</key>\n        <string>%s</string>' \
+        "$(xml_escape "$FCLONES")" "$(xml_escape "$SYSTEM_PYTHON_ROOT")")
 fi
 TOOL="$HERE/apfs-dedupe.sh"
 
@@ -384,7 +392,7 @@ if [ "$MODE" = user ] && [ "$ACTION" != "uninstall" ]; then
     # The interpreter itself, as it names itself: what PATH found can be a
     # relative path, or a launcher such as a pyenv shim that picks its Python
     # from an environment and working directory launchd does not reproduce.
-    PYTHON=$("$PYTHON" -c 'import sys; print(sys.executable)')
+    PYTHON=$(run_python -c 'import sys; print(sys.executable)')
     case "$PYTHON" in
         /*) ;;
         *)
@@ -422,7 +430,7 @@ if [ "$ACTION" != uninstall ]; then
     . "$HERE/lib/apply_requirements.sh"
     require_apply_macos || exit 1
 
-    "$PYTHON" -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+    run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
 
     JOB_PATH=$SYSTEM_PATH
     [ "$MODE" = system ] || JOB_PATH=$(job_path)
@@ -455,7 +463,7 @@ $WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
         <key>PATH</key>
         <string>$(xml_escape "$JOB_PATH")</string>
         <key>APFS_DEDUPE_PYTHON</key>
-        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML$FCLONES_ENV_XML
+        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML$SYSTEM_ENV_XML
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -572,12 +580,12 @@ if [ "$ACTION" = "uninstall" ]; then
     # account with HOME unset, since sudo can pass on the caller's HOME.
     if [ "$MODE" = system ]; then
         if [ -n "${APFS_DEDUPE_PYTHON_ROOT:-}" ] && [ -n "${APFS_DEDUPE_PYTHON:-}" ] && system_preflight; then
-            /usr/bin/env -i PATH="$SYSTEM_PATH" "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+            HOME='' run_python -I "$HERE/lib/cache_lock.py" --clear || true
         else
             echo "Left the root fclones cache in place. Cache cleanup needs a trusted deployment and Python."
         fi
     elif find_python 2>/dev/null; then
-        "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+        run_python -I "$HERE/lib/cache_lock.py" --clear || true
     else
         echo "fclones' hash cache, if there is one, was left in place (no Python 3.12 or newer to remove it with)."
     fi
