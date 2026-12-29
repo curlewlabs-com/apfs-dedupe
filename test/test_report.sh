@@ -80,6 +80,57 @@ report_error "an unterminated string is refused" '{"x": "abc' "unexpected end of
 report_error "data after the report is refused" '{}{}' "unexpected data after the end at byte 2"
 report_error "a member the engine reads, given twice, is refused" '{"groups": [], "groups": []}' \
     "duplicate member at byte 15"
+# Every member it reads is refused when given twice, at whatever depth: the
+# first or the last would each be a guess at which one fclones meant.
+report_error "a group's files given twice are refused" '{"groups": [{"files": [], "files": []}]}' \
+    "duplicate member at byte 26"
+report_error "a group's size given twice is refused" '{"groups": [{"file_len": 1, "file_len": 1}]}' \
+    "duplicate member at byte 28"
+report_error "a header given twice is refused" '{"header": {}, "header": {}}' "duplicate member at byte 15"
+report_error "stats given twice are refused" '{"header": {"stats": {}, "stats": {}}}' \
+    "duplicate member at byte 25"
+report_error "a redundant size given twice is refused" \
+    '{"header": {"stats": {"redundant_file_size": 1, "redundant_file_size": 1}}}' \
+    "duplicate member at byte 48"
+report_error "a redundant count given twice is refused" \
+    '{"header": {"stats": {"redundant_file_count": 1, "redundant_file_count": 1}}}' \
+    "duplicate member at byte 49"
+report_error "a malformed member a group does not use is refused" '{"groups": [{"x": tru}]}' \
+    "expected a value at byte 18"
+report_error "a malformed name inside a skipped object is refused" '{"x": {1: 2}}' \
+    "expected a string at byte 7"
+report_error "a skipped value that starts like no value is refused" '{"x": +1}' \
+    "expected a value at byte 6"
+report_error "a size given as a literal is refused" '{"header": {"stats": {"redundant_file_size": true}}}' \
+    "expected a number at byte 45"
+report_error "a size that is a malformed number is refused" '{"header": {"stats": {"redundant_file_size": -}}}' \
+    "invalid number at byte 46"
+report_error "a size with a capital exponent is refused" '{"header": {"stats": {"redundant_file_size": 1E3}}}' \
+    "expected a whole number at byte 45"
+# A high surrogate followed by an escape that is not a low one stands alone,
+# and the escape after it is read on its own.
+report_error "a high surrogate before an escape that is not a low surrogate is refused" \
+    '{"x": "\ud800\u0041"}' "unpaired surrogate at byte 7"
+report_error "a high surrogate before another escape is refused" '{"x": "\ud800\n"}' \
+    "unpaired surrogate at byte 7"
+report_error "a high surrogate before an escape past the low surrogates is refused" \
+    '{"x": "\ud800\ue000"}' "unpaired surrogate at byte 7"
+report_error "a \\u escape with a digit below 0 is refused" '{"x": "\u00/0"}' "invalid \\u escape at byte 7"
+report_error "a \\u escape with a letter past f is refused" '{"x": "\u00g0"}' "invalid \\u escape at byte 7"
+report_error "a \\u escape with a byte between 9 and A is refused" '{"x": "\u00@0"}' \
+    "invalid \\u escape at byte 7"
+# The escape table is searched with strchr, which would match the NUL that
+# ends it, so a backslash before a raw NUL must still be refused.
+rc=0
+err=$(printf '{"x": "\\\000"}' | "$HELPER" 2>&1 >/dev/null) || rc=$?
+assert_eq "report: a backslash before a raw NUL is refused" "$rc:$err" "1:$PARSE invalid escape at byte 7"
+# The edges of UTF-8's three- and four-byte forms: U+0800 is the first
+# three-byte one, so E0 below A0 is overlong; F1 to F3 take any continuation,
+# and F4 above 8F is past U+10FFFF.
+report_error "an overlong three-byte form is refused" "$(printf '{"x": "\340\237\277"}')" \
+    "invalid UTF-8 at byte 7"
+report_error "a four-byte form past U+10FFFF is refused" "$(printf '{"x": "\364\220\200\200"}')" \
+    "invalid UTF-8 at byte 7"
 report_error "a negative count is refused" '{"header": {"stats": {"redundant_file_count": -1}}}' \
     "expected a whole number at byte 46"
 report_error "a fractional size is refused" '{"header": {"stats": {"redundant_file_size": 1.5}}}' \
@@ -104,6 +155,8 @@ report_error "a short fclones hex escape is refused" '{"groups": [{"files": ["a\
     "invalid fclones path escape at byte 23"
 report_error "a fclones hex escape without hex digits is refused" \
     '{"groups": [{"files": ["a\\xZZ"]}]}' "invalid fclones path escape at byte 23"
+report_error "a fclones hex escape with one hex digit is refused" \
+    '{"groups": [{"files": ["a\\x4Z"]}]}' "invalid fclones path escape at byte 23"
 # A NUL would end the name a system call reads, so it would act on another file.
 report_error "a NUL from fclones' escaping is refused" '{"groups": [{"files": ["a\\x00b"]}]}' \
     "NUL in fclones path at byte 23"
@@ -131,6 +184,12 @@ report_reads "a group without files, or with one, is dropped" \
     '{"groups": [{}, {"files": ["/only"]}, {"files": ["/a", "/b"]}]}' \
     '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/a", "/b"]}]}'
 report_reads "a report without groups has none" '{"header": {}}' '{"withheld": 0, "groups": []}'
+report_reads "whitespace of every kind between tokens is read" \
+    "$(printf '{\t"groups"\r\n:\t[{ "files" :\r["/a" ,\n"/b"]}\r]\n}')" \
+    '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/a", "/b"]}]}'
+report_reads "the first three-byte form and a four-byte form led by F1 are read" \
+    "$(printf '{"groups": [{"files": ["/\340\240\200", "/\361\200\200\200"]}]}')" \
+    '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/\u0800", "/\ud8c0\udc00"]}]}'
 # Python's json.dump writes a byte of a name that is not UTF-8 this way.
 report_reads "a lone surrogate from U+DC80 to U+DCFF is that byte" \
     '{"groups": [{"files": ["/\udcff", "/\udc80\u00e9"]}]}' \
@@ -266,6 +325,34 @@ else
     fail "writer: the output differs from json.dump's (rc=$rc): $(cat "$d/written.json")"
 fi
 
+# ---- a report larger than the reader's first buffer and lists ----
+# The reader grows its input buffer and its file and group lists as it goes;
+# a report past every first size checks that nothing is lost or misplaced
+# when they move.
+d="$WORK/large"
+mkdir -p "$d"
+python3 - "$d" <<'PY'
+import json
+import os
+import sys
+
+groups = [
+    {"file_len": i, "files": [f"/dir{i:04d}/" + "n" * 150 + f"/{k}" for k in range(2 + i % 3)]}
+    for i in range(400)
+]
+with open(os.path.join(sys.argv[1], "report.json"), "w", encoding="utf-8") as f:
+    json.dump({"header": {"stats": {"redundant_file_count": 600}}, "groups": groups}, f, indent=4)
+with open(os.path.join(sys.argv[1], "expected.json"), "w", encoding="utf-8") as f:
+    json.dump({"withheld": 0, "groups": groups}, f)
+PY
+rc=0
+"$HELPER" <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
+if [ "$rc" = 0 ] && [ "$(wc -c <"$d/report.json")" -gt 131072 ] && cmp -s "$d/written.json" "$d/expected.json"; then
+    pass "large: a report past the first buffer and list sizes is read whole"
+else
+    fail "large: the groups read differ from the report's (rc=$rc)"
+fi
+
 # ---- the prefilter's withheld files join their groups ----
 # fclones hashed only the file each set offered, so its other files belong
 # with whichever group holds that file: the first such group, after the
@@ -284,6 +371,13 @@ assert_eq "merge: withheld files join the first group holding their offered file
     "$rc:$out" \
     '0:{"withheld": 6, "groups": [{"file_len": 10, "files": ["A", "B", "a1", "a2"]}, {"file_len": 30, "files": ["D", "E", "A", "d1", "e1"]}, {"file_len": 5, "files": ["C", "c1"]}, {"file_len": 9, "files": ["F\\x41", "f1"]}]}'
 
+# Members the prefilter does not write are skipped, as in the report.
+printf '%s' '{"version": [1, {"x": null}], "withheld": 1, "groups": [{"files": ["/x", "/y"], "z": 1}]}' >"$d/extra.json"
+rc=0
+out=$(printf '{}' | "$HELPER" --shared "$d/extra.json" 2>&1) || rc=$?
+assert_eq "merge: members the shared file adds are skipped" "$rc:$out" \
+    '0:{"withheld": 1, "groups": [{"file_len": 0, "files": ["/x", "/y"]}]}'
+
 # shared_error LABEL JSON REASON: the shared file JSON is refused with REASON.
 shared_error() {
     printf '%s' "$2" >"$d/bad.json"
@@ -299,6 +393,19 @@ shared_error "a file offered by two sets is refused" \
 shared_error "the first repeated offer in the file is the one named" \
     '{"withheld": 4, "groups": [{"files": ["B", "b1"]}, {"files": ["A", "a1"]}, {"files": ["B", "b2"]}, {"files": ["A", "a2"]}]}' \
     "a file is offered by two groups at byte 86"
+shared_error "the repeated offer named is the first in the file when it also sorts first" \
+    '{"withheld": 4, "groups": [{"files": ["A", "a1"]}, {"files": ["B", "b1"]}, {"files": ["A", "a2"]}, {"files": ["B", "b2"]}]}' \
+    "a file is offered by two groups at byte 86"
+shared_error "a missing comma is refused" '{"withheld": 0 "groups": []}' "expected ',' or '}' at byte 15"
+shared_error "a negative withheld is refused" '{"withheld": -1, "groups": []}' \
+    "expected a whole number at byte 13"
+shared_error "a file that is not an object is refused" '[]' "expected an object at byte 0"
+shared_error "withheld given twice is refused" '{"withheld": 0, "withheld": 0, "groups": []}' \
+    "duplicate member at byte 16"
+shared_error "groups given twice are refused" '{"withheld": 0, "groups": [], "groups": []}' \
+    "duplicate member at byte 30"
+shared_error "data after the file is refused" '{"withheld": 0, "groups": []} x' \
+    "unexpected data after the end at byte 30"
 shared_error "a file without withheld is refused" '{"groups": []}' 'no "withheld" member at byte 0'
 shared_error "a file without groups is refused" '{"withheld": 0}' 'no "groups" member at byte 0'
 shared_error "a group without files is refused" '{"withheld": 0, "groups": [{"file_len": 1}]}' \
