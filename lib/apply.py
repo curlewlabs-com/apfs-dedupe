@@ -766,7 +766,8 @@ class _Swaps:
         takes each file's inspection, so a batch's settlement starts at most
         that long after its oldest swap plus the one step in progress: a
         duplicate's own steps, of which its clone and byte compares take
-        longest for a large file, or a wait on one worker's inspection result.
+        longest for a large file, or a wait for an inspection result. With
+        threaded inspection, the first result waits for the whole worker chunk.
         The settlement itself then compares each swap's bytes in turn, so a
         swap also waits for the compares before it. A look adds nothing, since
         the batch is settled before it."""
