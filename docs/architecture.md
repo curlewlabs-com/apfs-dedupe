@@ -42,9 +42,11 @@ Each `make` target compiles everything every time it runs, which takes about a
 second at this size and leaves no object files or header dependencies to track.
 It also means a build is never older than its source, which the scripts rely
 on. Before they run the engine (`lib/engine.sh`), they check that it is there
-and, in a checkout with `src/` beside them, that neither the `Makefile` nor any
-file under `src/` is newer than it: after a `git pull` without `make`, the
-engine would be a build of other source than the scripts expect. Either way
+and, in a checkout with `src/` beside them, that none of its build's inputs, the
+`Makefile` and the `.c` and `.h` files under `src/`, is newer than it (a
+`.DS_Store` or an editor's backup file there does not count): after a
+`git pull` without `make`, the engine would be a build of other source than the
+scripts expect. Either way
 they say in one line to run `make`. `find -newer` compares to the nanosecond,
 and the `make` macOS ships compares whole seconds, so a `make` that skipped an
 up-to-date target could leave the scripts refusing an engine it calls current.

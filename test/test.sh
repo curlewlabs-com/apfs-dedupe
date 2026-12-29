@@ -2582,6 +2582,21 @@ touch "$d/lib/apfs-dedupe-engine"
 rc=0
 "$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache >/dev/null 2>&1 || rc=$?
 assert_eq "stale: an engine newer than its source runs" "$rc" "0"
+# Only the build's inputs count: a file Finder or an editor leaves under src/
+# after the build, or a new directory there, would otherwise stop every run,
+# the scheduled one included, until someone ran make for no change.
+# Dated after the build, whatever the clock's resolution.
+: >"$d/src/.DS_Store"
+: >"$d/src/quote.c~"
+mkdir "$d/src/notes"
+touch -t 203001010000 "$d/src/.DS_Store" "$d/src/quote.c~" "$d/src/notes" "$d/src"
+rc=0
+"$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache >/dev/null 2>&1 || rc=$?
+assert_eq "stale: a file under src/ that is not a build input does not stop a run" "$rc" "0"
+touch -t 203001010000 "$d/src/quote.h"
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a header changed after the build stops a run" "$rc:$err" "$stale"
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
