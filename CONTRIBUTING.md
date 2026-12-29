@@ -18,7 +18,7 @@ These are the checks CI runs on every push and PR that are this repository's
 own (see the README "Development" section):
 
 ```sh
-make                                         # the engine, with every compiler warning an error
+make WERROR=-Werror                          # the engine, with every compiler warning an error
 make format-check                            # the C sources against .clang-format
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
 pip install -r requirements-dev.txt && mypy  # strict type check of lib/

@@ -537,7 +537,7 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 ## Development
 
 ```sh
-make                                         # the engine, with every compiler warning an error
+make WERROR=-Werror                          # the engine, with every compiler warning an error, as CI builds it
 make format-check                            # the C sources against .clang-format (make format fixes)
 sh test/test.sh                              # integration tests (macOS 15+, real clonefile, fclones)
 pip install -r requirements-dev.txt && mypy  # strict type check of lib/

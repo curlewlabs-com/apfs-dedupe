@@ -43,14 +43,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Apple's clang and clang-format from the runner's default Xcode. The
-      # Makefile builds with -Werror, so a compiler warning fails this step.
+      # Apple's clang and clang-format from the runner's default Xcode.
+      # WERROR makes a compiler warning fail this step; a user's plain make
+      # only shows it.
       # The versions are printed because another Xcode can warn or format
       # differently from the one a contributor used.
       - name: build the engine
         run: |
           /usr/bin/clang --version
-          make
+          make WERROR=-Werror
       - name: check the engine's formatting
         run: |
           /usr/bin/xcrun clang-format --version

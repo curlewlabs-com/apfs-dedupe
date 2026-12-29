@@ -24,9 +24,12 @@ behaves the same wherever it is installed and whoever starts it. A path in one
 of its messages is quoted by `src/quote.c`, which says how; a name any account
 can create cannot add a line to a log or reach a terminal raw.
 
-`make` builds it into `lib/` with `-Werror` and a warning set that includes
-`-Wconversion`, since the engine reads input any account can shape and a silent
-narrowing of a length is how a bounds check goes wrong. It compiles every
+`make` builds it into `lib/` with a warning set that includes `-Wconversion`,
+since the engine reads input any account can shape and a silent narrowing of a
+length is how a bounds check goes wrong. A plain `make` shows warnings without
+stopping, so a newer compiler with a new warning cannot stop an install; CI
+builds with `make WERROR=-Werror`, and the test build always makes every
+warning an error. It compiles every
 source in one command: at this size that takes about a second and leaves no
 object files or header dependencies to track. The scripts check that the
 engine is there and, if it is not, say in one line to run `make`; they do not
