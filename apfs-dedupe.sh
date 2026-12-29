@@ -566,9 +566,10 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 #
 # The cached fclones is started through the engine's with-cache-lock, which
 # locks the cache and becomes fclones, so of two runs at once the second no
-# longer fails on fclones' own database lock. Its two codes are ones fclones never exits with;
-# anything else is fclones' status, passed on as it is. LOCK_RC carries the
-# outcome out of the stderr capture around this call, for what follows the scan.
+# longer fails on fclones' own database lock. Its two codes are ones fclones
+# never exits with; anything else is fclones' status, passed on as it is.
+# LOCK_RC carries the outcome out of the stderr capture around this call, for
+# what follows the scan.
 #
 # 75, another run holds the cache: this run does nothing and says so (after the
 # scan, where its stderr is the terminal's). Two runs over one scope would share

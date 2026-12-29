@@ -11,7 +11,7 @@
 /* Room for COUNT items of SIZE bytes, uninitialized; never NULL. */
 void *alloc_array(size_t count, size_t size);
 
-/* P, which alloc_array or grow_array returned, resized to COUNT items of SIZE bytes. */
+/* P, NULL or what alloc_array or grow_array returned, resized to COUNT items of SIZE bytes. */
 void *grow_array(void *p, size_t count, size_t size);
 
 #endif

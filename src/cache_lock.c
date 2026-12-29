@@ -57,6 +57,7 @@
 
 #include "commands.h"
 #include "errno_name.h"
+#include "memory.h"
 #include "quote.h"
 
 /*
@@ -102,11 +103,10 @@ static char *cache_dir(void) {
     }
     size_t len = strlen(home);
     const char *sep = len > 0 && home[len - 1] != '/' ? "/" : "";
-    char *path;
-    if (asprintf(&path, "%s%sLibrary/Caches/fclones", home, sep) < 0) {
-        perror("apfs-dedupe-engine");
-        exit(EX_OSERR);
-    }
+    static const char tail[] = "Library/Caches/fclones";
+    size_t size = len + strlen(sep) + sizeof tail;
+    char *path = alloc_array(size, 1);
+    snprintf(path, size, "%s%s%s", home, sep, tail);
     return path;
 }
 
@@ -191,13 +191,10 @@ static bool list_dir(int dir, struct names *names) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
             continue;
         }
-        char **v = realloc(names->v, (names->n + 1) * sizeof *v);
-        char *copy = strdup(e->d_name);
-        if (v == NULL || copy == NULL) {
-            perror("apfs-dedupe-engine");
-            exit(EX_OSERR);
-        }
-        names->v = v;
+        size_t len = strlen(e->d_name);
+        char *copy = alloc_array(len + 1, 1);
+        memcpy(copy, e->d_name, len + 1);
+        names->v = grow_array(names->v, names->n + 1, sizeof *names->v);
         names->v[names->n++] = copy;
     }
     int error = errno;
@@ -325,11 +322,7 @@ static bool remove_cache_files(int dir, int db, bool *db_removed, struct why *wh
     }
 
     /* Snapshots in name order, then db, then conf. */
-    char **order = malloc((names.n + 2) * sizeof *order);
-    if (order == NULL) {
-        perror("apfs-dedupe-engine");
-        exit(EX_OSERR);
-    }
+    char **order = alloc_array(names.n + 2, sizeof *order);
     size_t count = 0;
     for (size_t i = 0; i < names.n; i++) {
         if (strncmp(names.v[i], "snap.", 5) == 0) {
@@ -593,8 +586,7 @@ int with_cache_lock(int argc, char **argv) {
     fcntl(dir, F_SETFD, 0);
     execvp(command[0], command);
     int error = errno;
-    /* The prefix is the one this message has always had. */
-    fputs("cache_lock: cannot run ", stderr);
+    fputs("apfs-dedupe-engine: cannot run ", stderr);
     print_name(stderr, command[0], strlen(command[0]));
     fprintf(stderr, ": %s\n", strerror(error));
     return 127;

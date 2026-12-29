@@ -1788,6 +1788,24 @@ assert_eq "cache lock: the command's exit status is the caller's" "$rc" "3"
 rc=0
 HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- sh -c 'kill -TERM $$' || rc=$?
 assert_eq "cache lock: the signal that ends the command is the caller's" "$rc" "143"
+# A scanner that cannot be started is a failure the wrapper replays in full
+# and passes on, the same as fclones failing: the engine says so in one line
+# naming itself, with the status a shell gives a command it cannot run.
+printf '#!%s/no-such-interpreter\n' "$d" >"$d/unrunnable"
+chmod +x "$d/unrunnable"
+rc=0
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- "$d/unrunnable" 2>&1) || rc=$?
+assert_eq "cache lock: a command that cannot be run is named on one line" "$rc:$err" \
+    "127:apfs-dedupe-engine: cannot run $d/unrunnable: No such file or directory"
+mkdir -p "$d/unrunnable-scope"
+rc=0
+err=$(HOME="$d/home" APFS_DEDUPE_FCLONES="$d/unrunnable" "$SCRIPT" --scope "$d/unrunnable-scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    "127:"*"apfs-dedupe-engine: cannot run $d/unrunnable: No such file or directory"*"error: fclones exited with status 127")
+        pass "cache lock: the wrapper replays the engine's line and passes the status on"
+        ;;
+    *) fail "cache lock: the wrapper did not replay the engine's line (rc=$rc, got: $err)" ;;
+esac
 # Under the bound, and with only other files large, nothing is said.
 rm -f "$fc"/snap.*
 big="$d/other-big"
