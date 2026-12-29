@@ -12,6 +12,11 @@
  * macOS version: kern.osproductversion, such as "15.4.1" or "26.0". The
  * apply refuses a release before 15, where clonefile ignores
  * CLONE_NOFOLLOW_ANY, so a version that cannot be read counts as too old.
+ *
+ * The clock: CLOCK_UPTIME_RAW is mach_absolute_time, the clock Python's
+ * time.monotonic reads on macOS, so an interval the engine measures means what
+ * it meant in lib/apply.py. Reading it in one place leaves a test one call,
+ * clock_gettime_nsec_np, to replace to move time.
  */
 #include "machine.h"
 
@@ -20,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <time.h>
 
 static bool sysctl_int32(const char *name, int32_t *value) {
     size_t size = sizeof *value;
@@ -61,3 +67,5 @@ int macos_major(void) {
     }
     return major;
 }
+
+uint64_t monotonic_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
