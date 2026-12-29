@@ -1270,7 +1270,9 @@ def _main(held: list[int]) -> int:
                 f"note: {len(leftovers)} file(s) in {work_display} were left by an interrupted "
                 "run or a warning, or belong to a run still in progress. They are not "
                 "deleted automatically: once no apfs-dedupe run is using this directory, "
-                "check them, then remove them.",
+                "check them, then remove them. A process that was writing one may still "
+                "hold it open and write more, so leave such a file until that process has "
+                "released it (lsof on the file is one way to look for holders).",
                 file=sys.stderr,
             )
 

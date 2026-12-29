@@ -210,10 +210,12 @@ when recording any apply, even if the command exits successfully.
   the directory while it applies, so a second `--apply` over the same scope whose
   engine finds it held, when it comes to apply, stops with a note and changes
   nothing; leave the directory in place while runs are going, since a replaced
-  one is not the one they hold. If the warning says a process had the clone
-  open for writing, that process can still write to the named file: wait until
-  nothing holds it open (`lsof <path>`, run as the user the apply ran as)
-  before relying on its contents or removing it.
+  one is not the one they hold. A kept file can still be open in the process
+  that was writing it, whether you learn of the file from its warning or from
+  the startup report, and that process can go on writing to it: wait until it
+  has released the file before relying on its contents or removing it.
+  `lsof <path>`, run as the user the apply ran as, is one way to look for
+  holders.
 - **`warning: ... could not remove the unused clone <path>`**: a copy made for a
   swap that did not happen, which something prevented the run from deleting. It
   never replaced your file, but may hold metadata copied from the duplicate.
