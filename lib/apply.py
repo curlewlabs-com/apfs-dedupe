@@ -754,13 +754,21 @@ class _Swaps:
                 if unsure
                 else SkipKind.CHANGED
             )
-            self._undo(s, kind)
+            self._undo(s, kind, (s.dev, s.clone.ino) in writers)
         else:
             self._keep(s, "the path and the original both changed during the swap")
 
-    def _undo(self, s: _Swap, kind: SkipKind) -> None:
+    def _undo(self, s: _Swap, kind: SkipKind, clone_held: bool) -> None:
         apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
-        if _file_id_at(s.tmp_name, self._work_fd) == s.clone:
+        if clone_held:
+            # The id shows only writes already made. A descriptor opened on the
+            # clone while it was at the path can write after this, and an
+            # unlinked clone would take those writes with it.
+            self._keep(
+                s,
+                "the original was restored while a process had its clone open for writing",
+            )
+        elif _file_id_at(s.tmp_name, self._work_fd) == s.clone:
             os.unlink(s.tmp_name, dir_fd=self._work_fd)
             self._skips.add(
                 kind, s.dup, "changed or held open during the swap; restored"

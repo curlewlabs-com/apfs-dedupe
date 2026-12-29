@@ -305,6 +305,41 @@ def main() -> int:
         )
         check("two writers: a warning names it", any("warning:" in m for m in f.logged))
 
+        # A writer that opens the path after the swap holds the clone, and may not
+        # write until the swap has been undone. Unlinking the clone then sends that
+        # write to a file with no name, and the unchanged clone gives no sign of it;
+        # only the scan knows the writer is there.
+        f = Fixture(root, "clone-held")
+        before = f.dup.stat().st_ino
+        ws = []
+        restore = with_hooks(
+            before_swap=lambda: write_in_place(f.dup),
+            before_scan=lambda: ws.append(Writer(HOLD_OPEN, f.dup)),
+        )
+        f.run()
+        restore()
+        ws[0].write_and_exit()
+        kept = [(f.dir / ".work" / n).read_bytes() for n in f.work_files()]
+        check(
+            "clone held open at the undo: the original is restored",
+            f.dup.stat().st_ino == before
+            and f.dup.read_bytes() == NEW + OLD[len(NEW) :],
+        )
+        check(
+            "clone held open at the undo: its later write is kept",
+            kept == [OLD + NEW],
+            str([k[-len(NEW) :] for k in kept]),
+        )
+        check(
+            "clone held open at the undo: a warning names the kept file",
+            any("warning:" in m and n in m for m in f.logged for n in f.work_files()),
+            str(f.logged),
+        )
+        check(
+            "clone held open at the undo: counted as kept",
+            f.skipped(engine.SkipKind.KEPT),
+        )
+
         # A root run that cannot see a process cannot say a file is safe to delete.
         f = Fixture(root, "blind-root")
         before = f.dup.stat().st_ino

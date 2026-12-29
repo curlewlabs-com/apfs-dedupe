@@ -169,9 +169,12 @@ What the apply does:
 - Scans for writers after the swap. If the writer and file checks pass and the
   path still appears to hold the unchanged clone, it compares the data forks.
   A byte mismatch can come from either file. A failed check can restore the
-  original or leave it in the work directory for recovery. Restoring it can
-  discard changes to the clone if its recorded file state still matches, or
-  unlink it while a writer still holds it open. If the live path changed, was
+  original or leave it in the work directory for recovery. Restoring it keeps
+  the clone in the work directory, with a warning, when that scan found a
+  process holding the clone open for writing. Otherwise it can discard changes
+  to the clone if its recorded file state still matches, or unlink it while a
+  writer that opened it after the scan, or that the scan could not inspect,
+  still holds it open. If the live path changed, was
   replaced or is missing, settlement deletes a displaced original that passes
   the sampled checks without comparing its data fork.
 - Refuses to apply if the startup writer-scan probe fails.
@@ -206,7 +209,10 @@ when recording any apply, even if the command exits successfully.
   the directory while it applies, so a second `--apply` over the same scope whose
   engine finds it held, when it comes to apply, stops with a note and changes
   nothing; leave the directory in place while runs are going, since a replaced
-  one is not the one they hold.
+  one is not the one they hold. If the warning says a process had the clone
+  open for writing, that process can still write to the named file: wait until
+  nothing holds it open (`lsof <path>`, run as the user the apply ran as)
+  before relying on its contents or removing it.
 - **`warning: ... could not remove the unused clone <path>`**: a copy made for a
   swap that did not happen, which something prevented the run from deleting. It
   never replaced your file, but may hold metadata copied from the duplicate.
