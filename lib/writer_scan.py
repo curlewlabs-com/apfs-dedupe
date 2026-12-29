@@ -160,6 +160,8 @@ def _add_writable_maps(pid: int, files: set[tuple[int, int]]) -> str | None:
             return f"cannot read its memory map: {os.strerror(error)}"
         if _REGION_PROT.unpack_from(_region_buf, 0)[0] & VM_PROT_WRITE:
             dev, ino = _REGION_ID.unpack_from(_region_buf, _REGION_ID_OFFSET)
+            # No inode: anonymous memory, or a file this process may not stat,
+            # which scan_writers explains is never one the run swaps.
             if ino:
                 files.add((dev, ino))
         start, size = _REGION_SPAN.unpack_from(_region_buf, _REGION_SPAN_OFFSET)
@@ -194,6 +196,10 @@ def scan_writers(maps: bool) -> WriterScan:
             if error != errno.ESRCH:
                 blind.append(BlindSpot(pid, _process_name(pid), os.strerror(error)))
             continue
+        # A lookup fails for a descriptor closed or reused since the list, or
+        # for a file this process may not stat: the kernel stats it with this
+        # process's credentials, the same check as the run's own lstat of each
+        # duplicate before its swap, so the run never swaps such a file.
         for fd, kind in _FDINFO.iter_unpack(memoryview(_fds.buf)[:used]):
             if (
                 kind == PROX_FDTYPE_VNODE
