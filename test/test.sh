@@ -2673,6 +2673,60 @@ for state in absent no-domain missing-gui; do
         fail "uninstall: could not remove the inactive job ($state, rc=$rc, $out)"
     fi
 done
+# A privileged per-user action must stop before reaching the caller's tools
+# or touching the job and cache from the preserved home.
+root_case="$d/root-refusal"
+mkdir -p "$root_case/bin" "$root_case/lib"
+cp "$HERE/../apfs-dedupe.sh" "$root_case/"
+cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$root_case/lib/"
+# Substitute only the system UID query in the scratch copy. Do not put a
+# test override in the shipped commands or run the fixture under sudo.
+sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$HERE/../install-daily.sh" >"$root_case/install-daily.sh"
+cat >"$root_case/bin/id" <<EOF
+#!/bin/sh
+printf '%s\n' id >>"$root_case/calls"
+printf '%s\n' 0
+EOF
+cat >"$root_case/bin/python3" <<EOF
+#!/bin/sh
+printf '%s\n' python3 >>"$root_case/calls"
+exit 1
+EOF
+chmod +x "$root_case/bin/id" "$root_case/bin/python3"
+
+expect_root_refusal() {
+    action=$1 want=$2
+    shift 2
+    : >"$root_case/calls"
+    rm -f "$d/launchctl.log"
+    rc=0
+    err=$(HOME="$d/uhome" PATH="$root_case/bin:$d/bin:$PATH" APFS_DEDUPE_PYTHON=python3 \
+        /bin/sh "$root_case/install-daily.sh" "$@" 2>&1 >"$root_case/stdout") || rc=$?
+    case "$rc:$err" in
+        1:*"$want"*) pass "installer root refusal: $action reports the refusal" ;;
+        *) fail "installer root refusal: $action gave rc=$rc, stderr: $err" ;;
+    esac
+    assert_eq "installer root refusal: $action skips caller tools" "$(cat "$root_case/calls")" ""
+    if [ -s "$root_case/stdout" ] || [ -e "$d/launchctl.log" ]; then
+        fail "installer root refusal: $action emitted output or reached launchctl"
+    fi
+}
+expect_root_refusal install "error: run this as your normal user, not root."
+[ ! -e "$agent_plist" ] || fail "installer root refusal: install wrote a plist"
+expect_root_refusal preview "error: run this as your normal user, not root." --print
+[ ! -e "$agent_plist" ] || fail "installer root refusal: preview wrote a plist"
+
+printf '%s\n' 'staged agent' >"$agent_plist"
+fill_uninstall_cache
+cp -R "$uc" "$root_case/cache"
+cp "$agent_plist" "$root_case/agent.plist"
+expect_root_refusal uninstall "error: uninstall the per-user agent as the account that installed it." --uninstall
+if cmp -s "$root_case/agent.plist" "$agent_plist" && diff -qr "$root_case/cache" "$uc" >/dev/null; then
+    pass "installer root refusal: uninstall keeps the caller's agent and cache"
+else
+    fail "installer root refusal: uninstall changed the caller's agent or cache"
+fi
+
 fill_uninstall_cache
 uninstall
 case "$rc:$out" in
