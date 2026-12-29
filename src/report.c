@@ -391,7 +391,8 @@ static void merge(struct report *r, const struct list *fc, const struct list *sh
         struct group out = {.first = n, .file_len = g->file_len};
         memcpy(r->files + n, fc->files + g->first, g->count * sizeof *r->files);
         n += g->count;
-        for (size_t f = g->first; f < g->first + g->count; f++) {
+        /* bsearch needs a valid array even to search none, which offers is not then. */
+        for (size_t f = g->first; offer_count != 0 && f < g->first + g->count; f++) {
             struct offer key = {.path = fc->files[f]};
             const struct offer *o = bsearch(&key, offers, offer_count, sizeof key, compare_offers);
             if (o == NULL || used[o->group]) {
@@ -467,5 +468,11 @@ bool read_report(struct report *r, const char *shared) {
         }
     }
     merge(r, &fc, &sh, offers, offer_count);
+    /* The merged lists are all the apply keeps, and a report's lists can be large. */
+    free(fc.files);
+    free(fc.groups);
+    free(sh.files);
+    free(sh.groups);
+    free(offers);
     return true;
 }
