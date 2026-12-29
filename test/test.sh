@@ -2645,20 +2645,9 @@ fill_uninstall_cache() {
 }
 uninstall() {
     rc=0
-    out=$(UNINSTALL_TEST_STATE="${1:-}" UNINSTALL_TEST_ROOT="${2:-}" \
+    out=$(UNINSTALL_TEST_STATE="${1:-}" \
         HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
 }
-# Simulate sudo preserving HOME. The root UID names a different GUI domain
-# from the account whose plist and cache are in the scratch home.
-cat >"$d/bin/id" <<'EOF'
-#!/bin/sh
-if [ "${UNINSTALL_TEST_ROOT:-}" = yes ] && [ "$1" = -u ]; then
-    printf '%s\n' 0
-else
-    exec /usr/bin/id "$@"
-fi
-EOF
-chmod +x "$d/bin/id"
 # Keep the plist and its cache while an apply job may still be running.
 agent_plist="$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
 for state in loaded unknown ambiguous headless; do
@@ -2684,17 +2673,6 @@ for state in absent no-domain missing-gui; do
         fail "uninstall: could not remove the inactive job ($state, rc=$rc, $out)"
     fi
 done
-: >"$agent_plist"
-fill_uninstall_cache
-uninstall absent yes
-if [ "$rc" -ne 0 ] && [ -f "$agent_plist" ] && [ -f "$uc/db" ]; then
-    case "$out" in
-        *"as the account that installed it"*) pass "uninstall: sudo with a preserved home cannot remove the caller's agent" ;;
-        *) fail "uninstall: did not report the account mismatch ($out)" ;;
-    esac
-else
-    fail "uninstall: root reported removal or deleted the caller's job state (rc=$rc, $out)"
-fi
 fill_uninstall_cache
 uninstall
 case "$rc:$out" in

@@ -320,6 +320,18 @@ sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_p
 ' "$SYSTEM_PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $SYSTEM_PYTHON_ROOT"
 }
 
+# Refuse before restoring caller PATH so root never runs per-user preflight tools.
+if [ "$MODE" = user ] && [ "$(/usr/bin/id -u)" -eq 0 ]; then
+    if [ "$ACTION" = uninstall ]; then
+        echo "error: uninstall the per-user agent as the account that installed it." >&2
+    else
+        echo "error: run this as your normal user, not root." >&2
+        echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
+        echo "       privileges. For an all-users sweep, see the README's system setup." >&2
+    fi
+    exit 1
+fi
+
 if [ "$MODE" = user ]; then
     export PATH="$CALLER_PATH"
     HERE=$(cd -- "$HERE" && pwd)
@@ -526,19 +538,6 @@ fi
 if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
     echo "error: --system $ACTION needs root (writes /Library/LaunchDaemons and the" >&2
     echo "       system launchd domain). Re-run with sudo." >&2
-    exit 1
-fi
-
-# A sudo invocation can keep the caller's HOME while switching to gui/0.
-# Per-user operations must target the same account on disk and in launchd.
-if [ "$MODE" = user ] && [ "$(id -u)" -eq 0 ]; then
-    if [ "$ACTION" = uninstall ]; then
-        echo "error: uninstall the per-user agent as the account that installed it." >&2
-    else
-        echo "error: run this as your normal user, not root." >&2
-        echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
-        echo "       privileges. For an all-users sweep, see the README's system setup." >&2
-    fi
     exit 1
 fi
 
