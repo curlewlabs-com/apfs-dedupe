@@ -480,18 +480,23 @@ whole-machine recurring runs; pass `--min 1` if you want the daemon to scan ever
 non-empty file daily. If a [writer scan cannot be relied on](#concurrent-writers),
 launchd records 71 as the daemon's exit status for that run.
 
-Use absolute paths to CPython 3.12+ and native fclones. Keep the checkout and
-tools root-owned on the startup disk, without group/other writes or ACLs.
-The system job starts Python with the checked installation as its prefix. The
-Python installation directory cannot contain a colon.
+Use absolute paths to CPython 3.12+ and native fclones. The Python installation
+directory cannot contain a colon.
+
+The installer checks that the wrapper, its `lib/` tree, the Python installation,
+fclones, and their parent paths are root-owned on the startup disk, without
+group or other writes or ACLs. The system job sets Python's home to the checked
+installation before startup. Trust the installer you invoke with `sudo` and the
+supplied binaries, including their build and path configuration and any
+dependencies they load outside the checked trees.
+
 Before updating Python in place, successfully uninstall the job with
 `sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant
 group writes. Restore the protections and preview before reinstalling.
 
-Trust the installer you invoke with `sudo`, the binaries you supply, and any
-dependencies they load outside the checked trees. A preflight refusal leaves the
-existing job in place. System removal works without the old tools. It clears
-the root cache only when supplied with a trusted deployment and Python.
+A preflight refusal leaves the existing job in place. System removal works
+without the old tools. It clears the root cache only when supplied with a trusted
+deployment and Python.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
 into the job and passed to the CLI's own `--exclude`, on top of the defaults
