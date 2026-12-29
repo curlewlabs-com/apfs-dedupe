@@ -460,6 +460,39 @@ def main() -> int:
             f"{f.swaps.cloned} {f.skips.counts} {f.work_files()}",
         )
 
+        # The look judges a duplicate by the inode its path held when the apply
+        # sampled it. Here an application saves the second duplicate again,
+        # same bytes, new inode, while the batch is settled before the look, and
+        # maps the new file writable with its descriptor closed, which the look
+        # finds. Swapping the new file anyway leaves it to a settlement scan of
+        # descriptors, which cannot see the mapping, and the original is
+        # deleted under the writer.
+        f = Fixture(root, "replaced-before-the-look")
+        second, saving = f.dir / "b" / "g", f.dir / "b" / "g.saving"
+        ws = []
+        new_inode: list[int] = []
+
+        def save_and_map() -> None:
+            saving.write_bytes(OLD)
+            os.replace(saving, second)
+            new_inode.append(second.stat().st_ino)
+            ws.append(Writer(MAP_WRITABLE, second))
+
+        restore = with_hooks(before_scan=save_and_map)
+        f.run_two()
+        restore()
+        ws[0].write_and_exit()
+        check(
+            "replaced and mapped before the look: the mapped file stays, with its write",
+            second.stat().st_ino == new_inode[0] and NEW in second.read_bytes(),
+            f"{second.stat().st_ino} {new_inode}",
+        )
+        check(
+            "replaced and mapped before the look: skipped as changed, the first swap stands",
+            f.skipped(engine.SkipKind.CHANGED) and f.swaps.cloned == 1,
+            f"{f.skips.counts} {f.swaps.cloned}",
+        )
+
         # A root run that cannot read a process cannot say a file is safe to
         # delete. Nor can it say the clone is free to remove: the writer here
         # opens the path after the swap, from the process the scan could not

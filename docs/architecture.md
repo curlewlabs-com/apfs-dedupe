@@ -315,8 +315,10 @@ the apply reaches it. That is harmless for the skip decisions: a file wrongly sk
 is picked up on the next run. It is not harmless for anything else, so a duplicate on
 its way to a swap gets a fresh `lstat` on the main thread and its checks run again.
 `refuses` goes by inode and is the only check that sees a writer whose fd is closed, so
-a stale inode there would miss it. Most duplicates never reach that line, so this
-gives back little of the speedup.
+a stale inode there would miss it. For the same reason the swap goes ahead only if
+the duplicate it opens is still the inode those checks judged: a file saved over the
+path since then is left for the next run. Most duplicates never reach that line, so
+this gives back little of the speedup.
 
 **Inspection stays close behind the apply.** Work is handed out in small tasks with a
 bounded queue, in file order rather than by group, since one group can hold most of a

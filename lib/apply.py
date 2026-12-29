@@ -682,6 +682,15 @@ class _Swaps:
                     apfs_syscalls.open_fd(dup_name, os.O_RDONLY, dirfd) as src_fd,
                     apfs_syscalls.open_fd(tmp_name, os.O_RDWR, self._work_fd) as dst_fd,
                 ):
+                    # dst is what the checks before this judged, refuses among
+                    # them, and the path may hold another file by now.
+                    if not os.path.samestat(os.fstat(src_fd), dst):
+                        self._skips.add(
+                            SkipKind.CHANGED,
+                            dup,
+                            "replaced since it was checked; left as it is",
+                        )
+                        return
                     # Re-compare the exact bytes we are about to install (tmp)
                     # against the duplicate's *current* bytes, right before the
                     # swap -- the check that closes the scan-to-apply window.
