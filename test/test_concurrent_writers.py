@@ -365,11 +365,16 @@ def main() -> int:
             save_inode == [f.dup.stat().st_ino] and f.dup.read_bytes() == NEW,
             f"{save_inode} {f.dup.stat().st_ino}",
         )
+        # The compare read the save, so the warning cannot blame the original.
         check(
-            "saved over the path before the compare: the original is kept, with a warning",
+            "saved over the path before the compare: the original is kept, with a warning that says so",
             f.kept() == [OLD]
             and f.skipped(engine.SkipKind.KEPT)
-            and any(m.startswith("warning:") for m in f.logged),
+            and any(
+                m.startswith("warning:")
+                and "the path changed during settlement, and the original was kept" in m
+                for m in f.logged
+            ),
             f"{f.skips.counts} {f.logged}",
         )
 
@@ -384,14 +389,15 @@ def main() -> int:
             name = errno.errorcode[error]
             f = Fixture(root, f"times-{name}")
             before = f.dup.stat().st_ino
-            with times_refused(error):
+            with times_refused(error), mock.patch.object(f.skips, "_verbose", True):
                 f.run()
             check(
-                f"creation time refused with {name}: counted as {kind.value}, file untouched",
+                f"creation time refused with {name}: counted as {kind.value}, file untouched, the operation named",
                 f.skips.counts == {kind: 1}
                 and f.dup.stat().st_ino == before
-                and f.work_files() == [],
-                f"{f.skips.counts} {f.work_files()}",
+                and f.work_files() == []
+                and any("cannot set the creation time" in m for m in f.logged),
+                f"{f.skips.counts} {f.work_files()} {f.logged}",
             )
 
         f = Fixture(root, "write-in-gap")

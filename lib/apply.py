@@ -825,7 +825,8 @@ class _Swaps:
             and _file_id_at(s.tmp_name, self._work_fd) == s.displaced
         )
         path_is_clone = _file_id_at(s.dup_name, s.dirfd) == s.clone
-        if original_clean and path_is_clone:
+        compared = original_clean and path_is_clone
+        if compared:
             # The ids cannot see a write through a mapping, which reaches mtime
             # late, so the bytes get the last word.
             with (
@@ -848,12 +849,20 @@ class _Swaps:
                 self._skips.add(
                     SkipKind.CHANGED, s.dup, "written after the swap; left as written"
                 )
-        # Sampled again before a rollback: a file saved over the path since the
-        # first sample is what the compare read, and rolling back would move
-        # that save off its path.
-        elif not path_is_clone or _file_id_at(s.dup_name, s.dirfd) != s.clone:
+        elif not path_is_clone:
             why = _doubt(original_held, reliable, "the original")
             self._keep(s, f"the path changed during the swap, and {why}")
+        # Sampled again before a rollback: a file saved over the path since the
+        # first sample is what the compare read, and rolling back would move
+        # that save off its path. A compare that read it shows nothing about
+        # the original.
+        elif _file_id_at(s.dup_name, s.dirfd) != s.clone:
+            why = (
+                "the original was kept"
+                if compared
+                else _doubt(original_held, reliable, "the original")
+            )
+            self._keep(s, f"the path changed during settlement, and {why}")
         else:
             apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
             # The id shows only writes already made. A descriptor opened on the
@@ -917,8 +926,8 @@ class _Swaps:
                 "be read to check for open files."
             )
             lines.append(
-                "      A file one of them is writing could lose data. Run with sudo to "
-                "read every process."
+                "      A file one of them is writing could lose data. A run with sudo is "
+                "expected to read every process, and stops and says so if it cannot."
             )
         return lines
 

@@ -196,7 +196,8 @@ What can still go wrong:
   no longer matches the saved clone and the scan and file checks miss the write.
 - **Running without root.** A run can miss writes from any process it cannot
   read, whoever owns it, which includes other users' and system processes.
-  Root can read every process. The scan at settlement still checks only open
+  Root is expected to read every process, and a root run that cannot read one
+  stops and says so. The scan at settlement still checks only open
   descriptors.
 - **Reads during a swap.** Until a swap is settled, a reader of the path can see the
   version from before a concurrent write. That is normally a fraction of a

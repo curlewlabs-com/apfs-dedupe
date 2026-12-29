@@ -213,9 +213,10 @@ def copy_metadata(src_fd: int, dst_fd: int) -> None:
     created = ctypes.byref(buf, 4)
     if libsystem.fsetattrlist(dst_fd, ctypes.byref(attrs), created, 16, 0) != 0:
         e = ctypes.get_errno()
+        message = f"cannot set the creation time: {os.strerror(e)}"
         if e in (errno.EACCES, errno.EPERM):
-            raise TimesNotSet(e, f"cannot set the creation time: {os.strerror(e)}")
-        _raise_errno()
+            raise TimesNotSet(e, message)
+        raise OSError(e, message)
 
 
 def denies_delete(path: FullPath) -> bool:
