@@ -202,8 +202,9 @@ process holding it open for writing: the recorded state shows only writes
 already made, and that descriptor can write after the rollback. Otherwise, if
 the clone's recorded inode, mtime and size still match, the engine removes its
 name. That can discard changes already made to the clone, and it makes later
-writes unreachable through a descriptor opened after the scan or held by a
-process the scan could not read. A blind spot alone does not keep a clone: a
+writes unreachable for a writer that scan did not find: a descriptor opened
+after the scan or held by a process the scan could not read, or a writable
+mapping whose descriptor is closed. A blind spot alone does not keep a clone: a
 root run's unverified batch is rolled back the same way. See
 [Safety](../README.md#safety) for the metadata and hard-link races these checks
 can miss.

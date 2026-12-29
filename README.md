@@ -173,8 +173,9 @@ What the apply does:
   the clone in the work directory, with a warning, when that scan found a
   process holding the clone open for writing. Otherwise it can discard changes
   to the clone if its recorded file state still matches, or unlink it while a
-  writer that opened it after the scan, or that the scan could not inspect,
-  still holds it open. If the live path changed, was
+  writer that scan did not find still uses it: one that opened it after the
+  scan, one in a process the scan could not inspect, or one writing through a
+  mapping after closing its descriptor. If the live path changed, was
   replaced or is missing, settlement deletes a displaced original that passes
   the sampled checks without comparing its data fork.
 - Refuses to apply if the startup writer-scan probe fails.
