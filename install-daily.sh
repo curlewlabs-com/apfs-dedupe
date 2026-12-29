@@ -324,8 +324,13 @@ sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_p
 ' "$SYSTEM_PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $SYSTEM_PYTHON_ROOT"
 }
 
+INSTALLER_UID=$(/usr/bin/id -u) || {
+    echo "error: cannot determine the installer user ID." >&2
+    exit 1
+}
+
 # Refuse before restoring caller PATH so root never runs per-user preflight tools.
-if [ "$MODE" = user ] && [ "$(/usr/bin/id -u)" -eq 0 ]; then
+if [ "$MODE" = user ] && [ "$INSTALLER_UID" -eq 0 ]; then
     if [ "$ACTION" = uninstall ]; then
         echo "error: uninstall the per-user agent as the account that installed it." >&2
     else
@@ -377,7 +382,7 @@ else
     LOG="$HOME/Library/Logs/apfs-dedupe.log"
     NEWSYSLOG_CONF=""
     LOG_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
-    DOMAIN="gui/$(id -u)"
+    DOMAIN="gui/$INSTALLER_UID"
     DEFAULT_SCOPE="$HOME"
     if [ -n "$MIN" ]; then
         WORK_FLAGS_XML=$(printf '        <string>--min</string>\n        <string>%s</string>' "$(xml_escape "$MIN")")
@@ -542,7 +547,7 @@ fi
 # Installing or removing the system daemon writes /Library/LaunchDaemons and the
 # system launchd domain, both root-only. --print never does (handled above), so
 # it stays usable without sudo as the preview/test seam.
-if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
+if [ "$MODE" = "system" ] && [ "$INSTALLER_UID" -ne 0 ]; then
     echo "error: --system $ACTION needs root (writes /Library/LaunchDaemons and the" >&2
     echo "       system launchd domain). Re-run with sudo." >&2
     exit 1
