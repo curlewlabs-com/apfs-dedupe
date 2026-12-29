@@ -486,9 +486,9 @@ directory cannot contain a colon.
 The installer checks that the wrapper, its `lib/` tree, the Python installation,
 fclones, and their parent paths are root-owned on the startup disk, without
 group or other writes or ACLs. The system job sets Python's home to the checked
-installation before startup. Trust the installer you invoke with `sudo` and the
-supplied binaries, including their build and path configuration and any
-dependencies they load outside the checked trees.
+installation and passes `-S` to skip automatic site processing. Trust the
+installer you invoke with `sudo` and the supplied binaries, including their build
+and path configuration and any dependencies they load outside the checked trees.
 
 Before updating Python in place, successfully uninstall the job with
 `sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant

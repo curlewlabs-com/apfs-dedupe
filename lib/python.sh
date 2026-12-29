@@ -12,11 +12,11 @@ run_python() {
         "$PYTHON" "$@"
         return
     fi
-    # Python can search ancestors for a standard library before a prefix probe
-    # runs. Use -P and -s with a clean environment so it reads our PYTHONHOME.
+    # A clean environment admits the checked PYTHONHOME before the prefix
+    # probe. These tools need only the standard library, so skip site startup.
     [ "$1" != -I ] || shift
     /usr/bin/env -i PATH="$PATH" HOME="${HOME:-}" PYTHONHOME="$SYSTEM_PYTHON_ROOT" \
-        "$PYTHON" -Ps "$@"
+        "$PYTHON" -PsS "$@"
 }
 
 python_is_new_enough() {

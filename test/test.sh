@@ -816,7 +816,23 @@ fi
 d="$WORK/system-python"
 mkdir -p "$d/scope" "$d/empty-prefix"
 system_python=$(python3 -I -c 'import sys; print(sys.executable)')
-system_python_root=$(python3 -I -c 'import sys; print(sys.base_prefix)')
+system_stdlib=$("$system_python" -I -c 'import sys; print(sys._stdlib_dir)')
+system_lib=$("$system_python" -I -c 'import sys; print(sys.platlibdir)')
+system_python_root="$d/python"
+fixture_stdlib="$system_python_root/$system_lib/${system_stdlib##*/}"
+site_packages="$fixture_stdlib/site-packages"
+mkdir -p "$site_packages"
+for module in "$system_stdlib"/*; do
+    case "${module##*/}" in
+        __pycache__ | site-packages | sitecustomize.py) continue ;;
+    esac
+    ln -s "$module" "$fixture_stdlib/"
+done
+# The inert hook leaves bytecode if startup loads it. Prove the fixture works
+# with site enabled before running the wrapper against the same installation.
+printf '%s\n' '# Scratch global site hook.' >"$site_packages/sitecustomize.py"
+/usr/bin/env -i PYTHONHOME="$system_python_root" "$system_python" -Ps -c 'pass'
+mv "$site_packages/__pycache__" "$d/site-hook-control"
 scanner=$(command -v fclones)
 printf 'a duplicate for the scheduled apply\n' >"$d/scope/a"
 cp "$d/scope/a" "$d/scope/b"
@@ -838,6 +854,11 @@ if PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
     pass "system Python: the recorded prefix supports cached apply despite an inherited PYTHONHOME"
 else
     fail "system Python: the recorded prefix did not complete a cached apply (got: $(cat "$d/err"))"
+fi
+if [ -e "$site_packages/__pycache__" ]; then
+    fail "system Python: the scheduled wrapper loaded a global site hook"
+else
+    pass "system Python: the scheduled wrapper skips global site hooks"
 fi
 
 # A preview is the same preflight a scheduled apply must pass before launchd

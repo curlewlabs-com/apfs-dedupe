@@ -316,7 +316,7 @@ system_preflight() {
     [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || unsafe_path "$PYTHON" "expected an executable file" || return 1
     # shellcheck source=lib/python.sh
     . "$HERE/lib/python.sh"
-    HOME='' run_python -S -c '
+    HOME='' run_python -c '
 import sys
 sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_prefix == sys.argv[1]))
 ' "$SYSTEM_PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $SYSTEM_PYTHON_ROOT"
