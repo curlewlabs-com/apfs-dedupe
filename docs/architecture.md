@@ -236,7 +236,8 @@ short. The run checks both bounds before each duplicate and before it takes each
 file's inspection, so a batch settles once its time is up whether or not another
 swap follows, but only between steps: the one in progress can add its length. That
 is a duplicate's own steps, its clone and byte compares above all, which for a large
-file can take longer than the bound, or a wait on one worker's inspection result.
+file can take longer than the bound, or a wait for inspection. With threaded
+inspection, the first result from a worker's chunk waits for that whole chunk.
 The look before a swap adds nothing, since the batch is settled before it. All of
 that bounds when settlement starts; the settlement itself then compares each swap's
 bytes in turn, so in a batch of large files the last swap also waits for the

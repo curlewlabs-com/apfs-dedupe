@@ -201,10 +201,10 @@ What can still go wrong:
   descriptors.
 - **Reads during a swap.** Until a swap is settled, a reader of the path can see the
   version from before a concurrent write. That is normally a fraction of a
-  second, but the run checks only between steps, so a large file being cloned
-  and compared at the time, or a slow wait for a file's inspection, can add its
-  own length, and settling a batch compares each swap's bytes in turn, so large
-  files settled first add theirs.
+  second, but the run checks only between steps. Cloning and comparing a large
+  file or waiting for a worker's chunk of inspections can add its own length.
+  Settling a batch compares each swap's bytes in turn, so large files settled
+  first add theirs.
 
 Three outcomes need your attention, and the run reports each, with or without
 `--verbose`. The plan and engine diagnostics display literal backslashes as
