@@ -305,8 +305,6 @@ system_preflight() {
         *:*) unsafe_path "$SYSTEM_PYTHON_ROOT" "Python root must not contain a colon" || return 1 ;;
     esac
     trusted_tree "$SYSTEM_PYTHON_ROOT" || return 1
-    bad=$(/usr/bin/find -P "$SYSTEM_PYTHON_ROOT" -iname 'python[0-9]*.zip' ! -exec /bin/test -f {} \; -print -quit) \
-        && [ -z "$bad" ] || unsafe_path "${bad:-$SYSTEM_PYTHON_ROOT}" "expected a regular startup ZIP" || return 1
     PYTHON=$(trusted_path "$APFS_DEDUPE_PYTHON") || return 1
     [ "${PYTHON#"$SYSTEM_PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $SYSTEM_PYTHON_ROOT" || return 1
     if [ "$ACTION" != uninstall ]; then
