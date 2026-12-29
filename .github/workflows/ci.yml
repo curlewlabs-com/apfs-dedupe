@@ -37,8 +37,14 @@ jobs:
   test:
     # The apply uses CLONE_NOFOLLOW_ANY, which Apple's headers do not define
     # before macOS 15, so the symlink-source test cases need a runner at 15 or
-    # later.
-    runs-on: macos-26
+    # later. macOS 15 is the oldest release the tool supports, and its SDK
+    # lacks identifiers newer ones define (ENOTCAPABLE arrived in macOS 26), so
+    # the engine is built and tested there as well as on the newest runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +58,9 @@ jobs:
         run: |
           /usr/bin/clang --version
           make WERROR=-Werror
+      # One formatter is the reference: the newest runner's.
       - name: check the engine's formatting
+        if: matrix.os == 'macos-26'
         run: |
           /usr/bin/xcrun clang-format --version
           make format-check

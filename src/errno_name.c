@@ -40,7 +40,11 @@ static const char *const names[] = {
     NAME(ENOATTR),       NAME(EBADMSG),      NAME(EMULTIHOP),       NAME(ENODATA),
     NAME(ENOLINK),       NAME(ENOSR),        NAME(ENOSTR),          NAME(EPROTO),
     NAME(ETIME),         NAME(EOPNOTSUPP),   NAME(ENOPOLICY),       NAME(ENOTRECOVERABLE),
-    NAME(EOWNERDEAD),    NAME(EQFULL),       NAME(ENOTCAPABLE),
+    NAME(EOWNERDEAD),    NAME(EQFULL),
+/* Added in macOS 26's headers; the engine also builds with macOS 15's. */
+#ifdef ENOTCAPABLE
+    NAME(ENOTCAPABLE),
+#endif
 };
 
 const char *errno_name(int error) {
