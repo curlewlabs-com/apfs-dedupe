@@ -430,6 +430,29 @@ def main() -> int:
                 str(scan.blind[:3]),
             )
 
+        # The kernel stops a list at the end of the buffer it is given, without
+        # an error. A writer past that point is no writer at all to the scan, so
+        # a list that fills its buffer has to be read again in full.
+        f = Fixture(root, "long-lists")
+        w = Writer(HOLD_OPEN, f.dup)
+        # The kernel lists the newest process first, so the writer must not be.
+        newer = Writer(HOLD_OPEN, f.canonical)
+        held = (f.dup.stat().st_dev, f.dup.stat().st_ino)
+        real_pids, real_fds = writer_scan._pids, writer_scan._fds
+        writer_scan._pids = writer_scan._ListBuffer(4)
+        check(
+            "a process list longer than its buffer is read in full",
+            held in writer_scan.scan_writers(maps=False).files,
+        )
+        writer_scan._pids, writer_scan._fds = real_pids, writer_scan._ListBuffer(8)
+        check(
+            "a descriptor list longer than its buffer is read in full",
+            held in writer_scan.scan_writers(maps=False).files,
+        )
+        writer_scan._fds = real_fds
+        w.write_and_exit()
+        newer.write_and_exit()
+
         # The scan parses kernel structs. If they change, it must stop the run
         # rather than quietly report that nothing is open.
         f = Fixture(root, "self-check")

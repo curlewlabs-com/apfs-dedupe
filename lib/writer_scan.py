@@ -10,6 +10,7 @@ import mmap
 import os
 import secrets
 import struct
+from collections.abc import Callable
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 # The sizes and offsets are the kernel's struct layouts, read with offsetof();
 # writer_scan_works proves them at the start of every --apply, so a layout that
 # changes in a future macOS refuses the run rather than disabling the protection.
+PROC_ALL_PIDS = 1
 PROC_PIDLISTFDS = 1
 PROC_PIDREGIONPATHINFO = 8
 PROC_PIDFDVNODEINFO = 1
@@ -42,9 +44,14 @@ _REGION_SPAN_OFFSET = 80
 _REGION_ID = struct.Struct("=I4xQ")  # vst_dev, vst_ino, at offset 96
 _REGION_ID_OFFSET = 96
 
-# int proc_listallpids(void *buffer, int buffersize)                <libproc.h>
-libsystem.proc_listallpids.argtypes = (ctypes.c_void_p, ctypes.c_int)
-libsystem.proc_listallpids.restype = ctypes.c_int
+# int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize)
+libsystem.proc_listpids.argtypes = (
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_void_p,
+    ctypes.c_int,
+)
+libsystem.proc_listpids.restype = ctypes.c_int
 # int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buf, int size)
 libsystem.proc_pidinfo.argtypes = (
     ctypes.c_int,
@@ -99,8 +106,27 @@ class WriterScan(NamedTuple):
     blind: list[BlindSpot]
 
 
-_pid_buf = ctypes.create_string_buffer(4 * 65536)
-_fd_buf = ctypes.create_string_buffer(_FDINFO.size * 65536)
+class _ListBuffer:
+    """Scratch space for a libproc list. The kernel stops a list at the end of
+    the buffer without saying so, so a list that fills it is read again into
+    one twice the size."""
+
+    def __init__(self, size: int) -> None:
+        self.buf = ctypes.create_string_buffer(size)
+
+    def read(self, call: Callable[..., int], *args: int) -> int:
+        """call(*args, buffer, size), which returns the bytes it filled, or 0
+        with errno set."""
+        while True:
+            ctypes.set_errno(0)
+            used = call(*args, self.buf, len(self.buf))
+            if used < len(self.buf):
+                return used
+            self.buf = ctypes.create_string_buffer(2 * len(self.buf))
+
+
+_pids = _ListBuffer(4 * 4096)
+_fds = _ListBuffer(_FDINFO.size * 1024)
 _vnode_buf = ctypes.create_string_buffer(_VNODE_FDINFO_SIZE)
 _region_buf = ctypes.create_string_buffer(_REGION_SIZE)
 _name_buf = ctypes.create_string_buffer(256)
@@ -139,19 +165,18 @@ def scan_writers(maps: bool) -> WriterScan:
     The result lists unreadable processes as blind spots. Callers account
     for writers that may arrive after the scan visits a process.
     """
-    count = libsystem.proc_listallpids(_pid_buf, len(_pid_buf))
-    if count <= 0:
+    listed = _pids.read(libsystem.proc_listpids, PROC_ALL_PIDS, 0)
+    if listed <= 0:
         reason = f"could not list processes: {os.strerror(ctypes.get_errno())}"
         return WriterScan(set(), [BlindSpot(0, "the process list", reason)])
     files: set[tuple[int, int]] = set()
     blind: list[BlindSpot] = []
-    for pid in struct.unpack_from(f"={count}i", _pid_buf):
+    for pid in struct.unpack_from(f"={listed // 4}i", _pids.buf):
         # kernel_task holds no file descriptors, and refuses a non-root caller, so
         # reporting it would flag a blind spot that is not one.
         if pid == 0:
             continue
-        ctypes.set_errno(0)
-        used = libsystem.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, _fd_buf, len(_fd_buf))
+        used = _fds.read(libsystem.proc_pidinfo, pid, PROC_PIDLISTFDS, 0)
         if used <= 0:
             # ESRCH, or no error at all, is a process that has since exited, so it
             # holds nothing.
@@ -159,13 +184,7 @@ def scan_writers(maps: bool) -> WriterScan:
             if error not in (0, errno.ESRCH):
                 blind.append(BlindSpot(pid, _process_name(pid), os.strerror(error)))
             continue
-        if used >= len(_fd_buf):
-            blind.append(
-                BlindSpot(
-                    pid, _process_name(pid), "more open files than the scan can read"
-                )
-            )
-        for fd, kind in _FDINFO.iter_unpack(memoryview(_fd_buf)[:used]):
+        for fd, kind in _FDINFO.iter_unpack(memoryview(_fds.buf)[:used]):
             if (
                 kind == PROX_FDTYPE_VNODE
                 and libsystem.proc_pidfdinfo(
