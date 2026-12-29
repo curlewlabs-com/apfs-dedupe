@@ -208,7 +208,11 @@ Each pending swap settles against one scan after the swap:
 If the writer and file checks pass and the path still appears to hold the
 unchanged clone, the engine compares data forks because a write through a
 mapping reaches `mtime` late. A byte mismatch can come from either inode, and
-settlement attempts to swap back in either case. When rolling back, the engine
+settlement attempts to swap back in either case. Before it does, it reads the
+path again, and if a file has been saved over it since, it leaves that file at
+the path and keeps the original with a warning; a save in the instant between
+that read and the swap, which goes by name, is still moved into the work
+directory and kept there with a warning. When rolling back, the engine
 keeps the clone in the work directory and warns if the batch's scan found a
 process holding it open for writing: the recorded state shows only writes
 already made, and that descriptor can write after the rollback. It keeps the

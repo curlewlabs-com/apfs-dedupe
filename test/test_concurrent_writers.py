@@ -328,6 +328,39 @@ def main() -> int:
             "replaced between compare and swap: nothing left over", f.work_files() == []
         )
 
+        # A file saved over the path after settlement found the clone there, but
+        # before the byte compare, is what the compare reads, and its bytes
+        # differ. Rolling back on the first sample would move that save into
+        # the work directory and put the older original back at its path.
+        f = Fixture(root, "saved-before-the-compare")
+        save_inode: list[int] = []
+        real_id_at = engine._file_id_at
+
+        def save_after_sample(name: Any, dirfd: int) -> Any:
+            found = real_id_at(name, dirfd)
+            if name == f.dup.name and not save_inode:
+                saving = f.dir / "b" / "f.saving"
+                saving.write_bytes(NEW)
+                os.replace(saving, f.dup)
+                save_inode.append(f.dup.stat().st_ino)
+            return found
+
+        engine._file_id_at = save_after_sample
+        f.run()
+        engine._file_id_at = real_id_at
+        check(
+            "saved over the path before the compare: the save stays at its path",
+            save_inode == [f.dup.stat().st_ino] and f.dup.read_bytes() == NEW,
+            f"{save_inode} {f.dup.stat().st_ino}",
+        )
+        check(
+            "saved over the path before the compare: the original is kept, with a warning",
+            f.kept() == [OLD]
+            and f.skipped(engine.SkipKind.KEPT)
+            and any(m.startswith("warning:") for m in f.logged),
+            f"{f.skips.counts} {f.logged}",
+        )
+
         f = Fixture(root, "write-in-gap")
         restore = with_hooks(before_swap=lambda: write_in_place(f.dup))
         f.run()

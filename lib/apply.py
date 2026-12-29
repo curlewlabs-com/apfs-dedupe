@@ -845,7 +845,10 @@ class _Swaps:
                 self._skips.add(
                     SkipKind.CHANGED, s.dup, "written after the swap; left as written"
                 )
-        elif not path_is_clone:
+        # Sampled again before a rollback: a file saved over the path since the
+        # first sample is what the compare read, and rolling back would move
+        # that save off its path.
+        elif not path_is_clone or _file_id_at(s.dup_name, s.dirfd) != s.clone:
             why = _doubt(original_held, reliable, "the original")
             self._keep(s, f"the path changed during the swap, and {why}")
         else:
