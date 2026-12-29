@@ -298,14 +298,14 @@ system_preflight() {
     for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py python.sh writer_scan.py; do
         [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
     done
-    PYTHON_ROOT=$(trusted_path "${APFS_DEDUPE_PYTHON_ROOT:?set the absolute Python installation directory}") \
+    PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") \
         && trusted_tree "$PYTHON_ROOT" || return 1
     bad=$(/usr/bin/find -P "$PYTHON_ROOT" -iname 'python[0-9]*.zip' ! -exec /bin/test -f {} \; -print -quit) \
         && [ -z "$bad" ] || unsafe_path "${bad:-$PYTHON_ROOT}" "expected a regular startup ZIP" || return 1
-    PYTHON=$(trusted_path "${APFS_DEDUPE_PYTHON:?set the absolute Python executable}") || return 1
+    PYTHON=$(trusted_path "$APFS_DEDUPE_PYTHON") || return 1
     [ "${PYTHON#"$PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $PYTHON_ROOT" || return 1
     if [ "$ACTION" != uninstall ]; then
-        FCLONES=$(trusted_path "${APFS_DEDUPE_FCLONES:?set the absolute fclones executable}") || return 1
+        FCLONES=$(trusted_path "$APFS_DEDUPE_FCLONES") || return 1
         [ -f "$FCLONES" ] && [ -x "$FCLONES" ] || unsafe_path "$FCLONES" "expected an executable file" || return 1
     fi
     [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || unsafe_path "$PYTHON" "expected an executable file" || return 1
@@ -321,6 +321,11 @@ if [ "$MODE" = user ]; then
     # shellcheck source=lib/python.sh
     . "$HERE/lib/python.sh"
 elif [ "$ACTION" != uninstall ]; then
+    if [ -z "${APFS_DEDUPE_PYTHON_ROOT:-}" ] || [ -z "${APFS_DEDUPE_PYTHON:-}" ] || [ -z "${APFS_DEDUPE_FCLONES:-}" ]; then
+        printf '%s\n' 'error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.' \
+            '       See "Schedule a daily run" in README.md for the required paths.' >&2
+        exit 1
+    fi
     system_preflight || exit 1
     FCLONES_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>PYTHONNOUSERSITE</key>\n        <string>1</string>' "$(xml_escape "$FCLONES")")
 fi
@@ -631,10 +636,13 @@ else
     fi
 fi
 echo "Logs: $LOG"
+# The hint must survive a change of directory and another shell parse. The
+# trailing dot keeps command substitution from trimming newlines in the name.
+quoted_installer=$(printf '%s.\n' "$HERE/${0##*/}" | LC_ALL=C sed "s/'/'\\\\''/g")
 if [ "$MODE" = "system" ]; then
     echo "      Rotation: newsyslog ($NEWSYSLOG_CONF), size-capped and gzipped."
-    echo "Remove with: sudo $0 --system --uninstall"
+    printf "Remove with: sudo '%s' --system --uninstall\n" "${quoted_installer%.}"
 else
     echo "      Rotation: the daily run caps its own log by size, keeping gzipped archives."
-    echo "Remove with: $0 --uninstall"
+    printf "Remove with: '%s' --uninstall\n" "${quoted_installer%.}"
 fi

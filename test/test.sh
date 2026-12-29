@@ -863,11 +863,46 @@ expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
     "$HERE/../install-daily.sh" --print --scope "$d/scope"
 
+# A daemon preview should tell the operator what to configure before checking
+# the deployment or tool paths, even if only one setting is missing.
+system_settings_error='error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.'
+expect_unschedulable "$system_settings_error" \
+    env -u APFS_DEDUPE_PYTHON_ROOT -u APFS_DEDUPE_PYTHON -u APFS_DEDUPE_FCLONES \
+    "$HERE/../install-daily.sh" --system --print
+for missing in APFS_DEDUPE_PYTHON_ROOT APFS_DEDUPE_PYTHON APFS_DEDUPE_FCLONES; do
+    expect_unschedulable "$system_settings_error" env \
+        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
+        "$missing=" "$HERE/../install-daily.sh" --system --print
+done
+
 # A daemon must refuse before generating a job below an unsafe parent.
+expect_unsafe_daemon() {
+    expect_unschedulable "$1" env \
+        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
+        "$2" --system --print
+}
 cp "$HERE/../install-daily.sh" "$d/install-daily.sh"
-expect_unschedulable 'unsafe --system path: /private/tmp (' "$d/install-daily.sh" --system --print
-expect_unschedulable 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh" --system --print
-[ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unschedulable 'unsafe --system path:' "$HERE/../install-daily.sh" --system --print
+expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "$d/install-daily.sh"
+expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh"
+[ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unsafe_daemon 'unsafe --system path:' "$HERE/../install-daily.sh"
+
+# Pasting the hint from a different directory must still find the installer.
+# Use the scratch home and suppress launchctl so the real agent is untouched.
+installer_dir="$d/Operator's \$App Support"
+mkdir "$installer_dir"
+cp "$HERE/../install-daily.sh" "$installer_dir/"
+ln -s "$HERE/../lib" "$HERE/../apfs-dedupe.sh" "$installer_dir/"
+ln -s /usr/bin/true "$d/bin/launchctl"
+plist="$HOME/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
+if install_output=$(cd "$d" && PATH="$d/bin:$PATH" "${installer_dir##*/}/install-daily.sh" --scope "$d/scope") \
+    && [ -f "$plist" ] \
+    && remove_command=$(printf '%s\n' "$install_output" | sed -n 's/^Remove with: //p') \
+    && PATH="$d/bin:$PATH" /bin/sh -c "$remove_command" >/dev/null \
+    && [ ! -e "$plist" ]; then
+    pass "install hint: the pasted command removes the job from a path with shell metacharacters"
+else
+    fail "install hint: the pasted command did not remove the job (got: $install_output)"
+fi
 
 # Package directories belong on the scanner's PATH, but cannot supply
 # the command that decides whether an apply is safe on this version of macOS.
