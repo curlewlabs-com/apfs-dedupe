@@ -16,8 +16,6 @@ HERE=$(
     unset CDPATH
     cd -- "$(dirname -- "$0")" && pwd
 )
-ENGINE="$HERE/../lib/apply.py"
-SCRIPT="$HERE/../apfs-dedupe.sh"
 WORK=$(mktemp -d /private/tmp/apfsdedupe-test.XXXXXX)
 # A home of the suite's own: fclones keeps its hash cache, which the wrapper
 # locks, under HOME, and a test run must neither use nor contend for the invoking user's.
@@ -38,6 +36,18 @@ cleanup() {
 RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
 trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; cleanup; exit "$_trap_rc"' EXIT INT TERM
+
+# The suite builds what it runs, so it never tests an engine older than its
+# source, and runs it from a copy of the tree whose engine is the sanitizer
+# build: the engine make leaves in lib/ is the one a user runs.
+make -s -C "$HERE/.." test-build
+TREE="$WORK/tree"
+mkdir -p "$TREE/lib"
+cp "$HERE/../apfs-dedupe.sh" "$HERE/../install-daily.sh" "$TREE/"
+cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$TREE/lib/"
+cp "$HERE/../build/sanitize/apfs-dedupe-engine" "$TREE/lib/"
+ENGINE="$TREE/lib/apply.py"
+SCRIPT="$TREE/apfs-dedupe.sh"
 
 FAILED=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -63,7 +73,7 @@ born() { stat -f '%B' "$1"; }
 # isolated import path, a file next to the engine cannot shadow the stdlib.
 d="$WORK/standalone"
 mkdir -p "$d/lib"
-cp "$HERE/../lib/"*.py "$d/lib"
+cp "$TREE/lib/"*.py "$d/lib"
 env -u PYTHONDONTWRITEBYTECODE python3 "$d/lib/apply.py" --help >"$d/normal" 2>"$d/normal.err"
 printf '%s\n' 'raise ImportError("local module loaded from the isolated engine directory")' >"$d/lib/ctypes.py"
 if python3 -I "$d/lib/apply.py" --help >"$d/isolated" 2>"$d/isolated.err" \
@@ -340,7 +350,7 @@ mkdir "$d" "$d/real" "$d/attacker"
 head -c 4096 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/real/dup"
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY' || rc=$?
 import apfs_syscalls, apply, os, sys
 base = sys.argv[1]
 real = os.path.join(base, "real")
@@ -377,7 +387,7 @@ head -c 1024 /dev/urandom >"$d/real/sub/dup"
 mv "$d/real" "$d/real_moved"
 ln -s "$d/attacker" "$d/real" # 'real' is now a symlink; real/sub resolves to attacker/sub (exists)
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d/real/sub/dup" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d/real/sub/dup" <<'PY' || rc=$?
 import apfs_syscalls, os, sys
 try:
     os.close(apfs_syscalls.open_parent_dir(sys.argv[1]))
@@ -397,7 +407,7 @@ d="$WORK/open-link"
 mkdir "$d"
 touch "$d/file"
 ln -s file "$d/link"
-if PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY'
+if PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY'
 import errno
 import os
 import sys
@@ -434,7 +444,7 @@ head -c 2048 /dev/urandom >"$d/dest/dup"
 dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
 ln -s "$d/secret" "$d/realsrc/link" # canonical path traverses this symlink
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY' || rc=$?
 import apfs_syscalls, apply, os, sys
 base = sys.argv[1]
 dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
@@ -465,7 +475,7 @@ head -c 2048 /dev/urandom >"$d/dest/dup"
 dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
 ln -s "$d/secret/realcanon" "$d/canon_link" # canonical's final component is a symlink
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY' || rc=$?
 import apfs_syscalls, apply, os, sys
 base = sys.argv[1]
 dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
@@ -492,7 +502,7 @@ fi
 # look "recent". Pure version-string logic, exercised across that 11-14 trap and
 # the fail-closed unparseable cases.
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
 import apply, sys
 cases = {"10.15": False, "11.0": False, "12.6": False, "13.7": False,
          "14.7.1": False, "15": True, "15.0": True, "15.4.1": True,
@@ -707,7 +717,7 @@ EOF
 chmod +x "$d/bin/fclones" "$d/bin/pmset"
 touch "$d/scope/decoy.log" # *.log would expand to this if globbed in the cwd
 rc=0
-"$HERE/../install-daily.sh" --print --scope "$d/scope" \
+"$TREE/install-daily.sh" --print --scope "$d/scope" \
     --exclude 'App Support/**' --exclude '*.log' --exclude='R&D/**' >"$d/job.plist" || rc=$?
 assert_eq "install excludes: --print accepts both --exclude spellings" "$rc" "0"
 if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
@@ -750,7 +760,7 @@ touch "$d/fclones-ran"
 printf '{"header":{"stats":{}},"groups":[]}\n'
 EOF
 chmod +x "$d/old/python3" "$d/bin/fclones"
-"$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job.plist"
+"$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job.plist"
 recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job.plist" 2>/dev/null || true)
 case "$recorded" in
     /*) assert_eq "interpreter: the job records the installer's python3" "$recorded" "$(python3 -c 'import sys; print(sys.executable)')" ;;
@@ -759,7 +769,7 @@ esac
 # With no newer one anywhere it looks: the prefix search is pointed at a
 # directory that does not exist, so the real Homebrew prefixes cannot answer.
 rc=0
-err=$(PATH="$d/old:$PATH" APFS_DEDUPE_BREW_BINS="$d/nobrew" "$HERE/../install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+err=$(PATH="$d/old:$PATH" APFS_DEDUPE_BREW_BINS="$d/nobrew" "$TREE/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     0:*) fail "interpreter: the installer accepted a python3 older than 3.12" ;;
     *"none of these is"*"$d/old/python3"*"$d/nobrew/python3"*) pass "interpreter: the installer refuses, naming where it looked" ;;
@@ -799,7 +809,7 @@ ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
 ln -s "$d/bin/fclones" "$d/brew/fclones"
 expected=$("$d/brew/python3" -c 'import sys; print(sys.executable)')
 rc=0
-env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
+env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
 recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job-sudo.plist" 2>/dev/null || true)
 assert_eq "interpreter: under a sudo PATH the installer records the python3 in a Homebrew prefix" "$rc:$recorded" "0:$expected"
 rm -f "$d/fclones-ran"
@@ -866,7 +876,7 @@ fi
 # Check the OS floor directly because the installer must use Apple's
 # version command even when tool directories are on its PATH.
 # shellcheck source=lib/apply_requirements.sh
-. "$HERE/../lib/apply_requirements.sh"
+. "$TREE/lib/apply_requirements.sh"
 for unsupported in 14.7 unknown; do
     if macos_supports_apply "$unsupported"; then
         fail "install preflight: the macOS floor accepts $unsupported"
@@ -898,31 +908,20 @@ expect_unschedulable() {
     fi
 }
 
-# The preview check should ignore the caller's Python module search path,
-# just as the scheduled command does.
-mkdir "$d/pythonpath"
-printf '%s\n' 'raise AssertionError("ctypes import was shadowed")' >"$d/pythonpath/ctypes.py"
-if PYTHONPATH="$d/pythonpath" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/isolated.plist"; then
-    pass "install preflight: the filesystem check ignores PYTHONPATH"
-else
-    fail "install preflight: PYTHONPATH affected the filesystem check"
-fi
-
 expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --print --scope "$d/scope"
+    "$TREE/install-daily.sh" --print --scope "$d/scope"
 
 # A daemon preview should tell the operator what to configure before checking
 # the deployment or tool paths, even if only one setting is missing.
 system_settings_error='error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.'
 expect_unschedulable "$system_settings_error" \
     env -u APFS_DEDUPE_PYTHON_ROOT -u APFS_DEDUPE_PYTHON -u APFS_DEDUPE_FCLONES \
-    "$HERE/../install-daily.sh" --system --print
+    "$TREE/install-daily.sh" --system --print
 for missing in APFS_DEDUPE_PYTHON_ROOT APFS_DEDUPE_PYTHON APFS_DEDUPE_FCLONES; do
     expect_unschedulable "$system_settings_error" env \
         APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
-        "$missing=" "$HERE/../install-daily.sh" --system --print
+        "$missing=" "$TREE/install-daily.sh" --system --print
 done
 
 # A daemon must refuse before generating a job below an unsafe parent.
@@ -931,7 +930,7 @@ expect_unsafe_daemon() {
         APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
         "$2" --system --print
 }
-cp "$HERE/../install-daily.sh" "$d/install-daily.sh"
+cp "$TREE/install-daily.sh" "$d/install-daily.sh"
 expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "$d/install-daily.sh"
 expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh"
 [ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unsafe_daemon 'unsafe --system path:' "$HERE/../install-daily.sh"
@@ -940,8 +939,8 @@ expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tm
 # Use the scratch home and suppress launchctl so the real agent is untouched.
 installer_dir="$d/Operator's \$App Support"
 mkdir "$installer_dir"
-cp "$HERE/../install-daily.sh" "$installer_dir/"
-ln -s "$HERE/../lib" "$HERE/../apfs-dedupe.sh" "$installer_dir/"
+cp "$TREE/install-daily.sh" "$installer_dir/"
+ln -s "$TREE/lib" "$TREE/apfs-dedupe.sh" "$installer_dir/"
 ln -s /usr/bin/true "$d/bin/launchctl"
 plist="$HOME/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
 if install_output=$(cd "$d" && PATH="$d/bin:$PATH" "${installer_dir##*/}/install-daily.sh" --scope "$d/scope") \
@@ -963,7 +962,7 @@ printf '%s\n' 14.7
 EOF
 chmod +x "$d/bin/sw_vers"
 if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
+    "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
     recorded_path=$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/job.plist")
     case ":$recorded_path:" in
         *":$d/bin:"*) pass "install preflight: ignores sw_vers from the scheduled PATH" ;;
@@ -1210,7 +1209,7 @@ esac
 # off the table). Guards the loop's terminal case; pure formatting, so the
 # function is checked by direct import rather than through a clone. ----
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
 import apply, sys
 cases = {
     0: "0.0 B", 1023: "1023.0 B", 1024: "1.0 KiB", 1048576: "1.0 MiB",
@@ -1231,7 +1230,7 @@ fi
 # checked by direct import like _human above -- the minute/hour rollovers are the
 # boundaries worth pinning. ----
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
 import apply, sys
 cases = {0: "0s", 5: "5s", 59: "59s", 60: "1m00s", 61: "1m01s",
          599: "9m59s", 3599: "59m59s", 3600: "1h00m", 3661: "1h01m"}
@@ -1328,7 +1327,7 @@ else
     fail "partial-share: rewrite changed bytes -- test premise invalid"
 fi
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d/single" "$d/multi" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d/single" "$d/multi" <<'PY' || rc=$?
 import apply, os, sys
 single = apply._extent_map_of(sys.argv[1])   # one contiguous extent
 multi = apply._extent_map_of(sys.argv[2])    # partially CoW-broken -> a DIFFERENT map
@@ -1372,7 +1371,7 @@ cp -c "$d/canon" "$d/dup" # clonefile: dup shares canon's full map, hole include
 # Premise: canon really is multi-extent and the clone's map matches it -- a
 # single-extent file would have passed the old check too and proven nothing.
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d/canon" "$d/dup" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d/canon" "$d/dup" <<'PY' || rc=$?
 import apply, sys
 canon = apply._extent_map_of(sys.argv[1])
 dup = apply._extent_map_of(sys.argv[2])
@@ -1427,7 +1426,7 @@ fi
 # the apply-path backstop's detection logic (full skip behavior needs a real File
 # Provider to exercise, so the flag logic is what we unit-test). ----
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
 import apply, sys
 SF = 0x40000000          # SF_DATALESS
 UF_COMPRESSED = 0x20     # a different st_flags bit, must NOT read as dataless
@@ -1758,7 +1757,7 @@ done
 for note in "" "$d/no-such-dir/note"; do
     fill_cache
     rc=0
-    err=$(HOME="$d/home" python3 -I "$HERE/../lib/cache_lock.py" --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
+    err=$(HOME="$d/home" python3 -I "$TREE/lib/cache_lock.py" --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
         0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr without a note file (${note:-empty})" ;;
         *) fail "cache size: the note was lost without a note file (${note:-empty}; rc=$rc, got: $err)" ;;
@@ -2141,7 +2140,7 @@ for n in 1 2; do
 done
 ino2_before=$(ino "$d/dup2")
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" "$ENGINE" <<'PY' || rc=$?
+PYTHONPATH="$TREE/lib" python3 - "$d" "$ENGINE" <<'PY' || rc=$?
 import io, json, os, subprocess, sys
 import apply, writer_scan
 base, engine = sys.argv[1], sys.argv[2]
@@ -2435,9 +2434,30 @@ case "$rc:$out" in
     *) fail "non-APFS: unexpected response (rc=$rc, got: $out)" ;;
 esac
 expect_unschedulable "uses msdos. An APFS volume is required." \
-    "$HERE/../install-daily.sh" --print --scope "$s"
+    "$TREE/install-daily.sh" --print --scope "$s"
 /usr/bin/hdiutil detach -quiet "$FAT_MOUNT"
 FAT_MOUNT=""
+
+# A scope's name is any account's to choose, and the engine names it in its
+# message: a newline in it must not start a line of its own in the log.
+rc=0
+err=$("$TREE/lib/apfs-dedupe-engine" require-apfs "$d/gone
+error: forged" 2>&1) || rc=$?
+assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "$rc:$err" \
+    "1:error: cannot determine filesystem for scope '$d/gone\\nerror: forged': [Errno 2] No such file or directory"
+
+# ---- a checkout whose engine has not been built says so, in one line ----
+d="$WORK/unbuilt"
+mkdir -p "$d/lib" "$d/scope"
+cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
+cp "$TREE/lib/"*.sh "$TREE/lib/"*.py "$d/lib/"
+unbuilt="1:error: the engine is not built ($d/lib/apfs-dedupe-engine is missing); run make in $d."
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "unbuilt: the wrapper says to run make" "$rc:$err" "$unbuilt"
+rc=0
+err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "unbuilt: the installer says to run make" "$rc:$err" "$unbuilt"
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
@@ -2453,7 +2473,7 @@ echo "Now drawing from 'AC Power'"
 EOF
 chmod +x "$d/bin/fclones" "$d/bin/pmset"
 rc=0
-"$HERE/../install-daily.sh" --print \
+"$TREE/install-daily.sh" --print \
     --scope "$d/dir one" --scope="$d/R&D" >"$d/job.plist" || rc=$?
 assert_eq "install multi-scope: --print accepts both --scope spellings" "$rc" "0"
 if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
@@ -2479,7 +2499,7 @@ else
     fail "install multi-scope: scopes mangled (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
 fi
 rc=0
-err=$("$HERE/../install-daily.sh" --print --scope "$d/dir one" --scope /dev 2>&1 >/dev/null) || rc=$?
+err=$("$TREE/install-daily.sh" --print --scope "$d/dir one" --scope /dev 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     0:*) fail "install multi-scope: accepted cross-volume scopes" ;;
     *"same volume"*) pass "install multi-scope: cross-volume scopes are refused" ;;
@@ -2502,7 +2522,7 @@ for scope in "$fc" "$fc/sub" "$d/home/Library/Caches/fclones/."; do
         *) fail "scope in cache: the wrapper accepted $scope (rc=$rc, got: $err)" ;;
     esac
     rc=0
-    err=$("$HERE/../install-daily.sh" --print --scope "$scope" 2>&1 >/dev/null) || rc=$?
+    err=$("$TREE/install-daily.sh" --print --scope "$scope" 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
         1:*"refusing"*"first scope"*"hash cache"*) pass "scope in cache: the installer refuses $scope" ;;
         *) fail "scope in cache: the installer accepted $scope (rc=$rc, got: $err)" ;;
@@ -2538,7 +2558,7 @@ case "$rc:$err" in
     *) fail "scope in cache: the wrapper accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
 esac
 rc=0
-err=$(HOME="$d/link-home" "$HERE/../install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+err=$(HOME="$d/link-home" "$TREE/install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: the installer refuses the real path of a linked cache" ;;
     *) fail "scope in cache: the installer accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
@@ -2560,7 +2580,7 @@ case "$rc:$err" in
     *) fail "scope in cache: the wrapper accepted a dash-led relative HOME's cache (rc=$rc, got: $err)" ;;
 esac
 rc=0
-err=$(cd "$d" && HOME=-link-home "$HERE/../install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+err=$(cd "$d" && HOME=-link-home "$TREE/install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: the installer refuses a dash-led relative HOME's cache" ;;
     *) fail "scope in cache: the installer accepted a dash-led relative HOME's cache (rc=$rc, got: $err)" ;;
@@ -2579,7 +2599,7 @@ fi
 mkdir -p "$d/fc-link-home/Library/Caches" "$d/elsewhere/sub"
 ln -s "$d/elsewhere" "$d/fc-link-home/Library/Caches/fclones"
 rc=0
-err=$(HOME="$d/fc-link-home" "$HERE/../install-daily.sh" --print --scope "$d/elsewhere/sub" 2>&1 >/dev/null) || rc=$?
+err=$(HOME="$d/fc-link-home" "$TREE/install-daily.sh" --print --scope "$d/elsewhere/sub" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: a cache that is itself a link is refused at its target" ;;
     *) fail "scope in cache: a cache that is itself a link was accepted at its target (rc=$rc, got: $err)" ;;
@@ -2595,7 +2615,7 @@ case "$rc:$err" in
     *) fail "scope in cache: a path the locale cannot decode slipped past (rc=$rc, got: $err)" ;;
 esac
 rc=0
-LC_ALL=ja_JP.eucJP "$HERE/../install-daily.sh" --print --scope "$d/$emoji/plain" >/dev/null 2>&1 || rc=$?
+LC_ALL=ja_JP.eucJP "$TREE/install-daily.sh" --print --scope "$d/$emoji/plain" >/dev/null 2>&1 || rc=$?
 assert_eq "scope in cache: the installer accepts a scope the locale cannot decode outside the cache" "$rc" "0"
 # An uninstall is never refused for the scope its job was installed with, here
 # one inside the cache or one since removed, whichever side of --uninstall it
@@ -2622,9 +2642,9 @@ for order in scope-first uninstall-first; do
     rm -f "$d/launchctl.log"
     rc=0
     if [ "$order" = scope-first ]; then
-        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --scope "$fc/sub" --scope "$d/gone" --uninstall 2>&1) || rc=$?
+        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --scope "$fc/sub" --scope "$d/gone" --uninstall 2>&1) || rc=$?
     else
-        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$d/gone" --scope "$fc/sub" 2>&1) || rc=$?
+        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --scope "$d/gone" --scope "$fc/sub" 2>&1) || rc=$?
     fi
     if [ "$rc" -eq 0 ] && grep -q '^bootout ' "$d/launchctl.log" 2>/dev/null \
         && [ ! -e "$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist" ]; then
@@ -2646,7 +2666,7 @@ fill_uninstall_cache() {
 uninstall() {
     rc=0
     out=$(UNINSTALL_TEST_STATE="${1:-}" \
-        HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
+        HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall 2>&1) || rc=$?
 }
 # Keep the plist and its cache while an apply job may still be running.
 agent_plist="$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
@@ -2677,11 +2697,11 @@ done
 # or touching the job and cache from the preserved home.
 root_case="$d/root-refusal"
 mkdir -p "$root_case/bin" "$root_case/lib"
-cp "$HERE/../apfs-dedupe.sh" "$root_case/"
-cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$root_case/lib/"
+cp "$TREE/apfs-dedupe.sh" "$root_case/"
+cp "$TREE/lib/"*.sh "$TREE/lib/"*.py "$root_case/lib/"
 # Substitute only the system UID query in the scratch copy. Do not put a
 # test override in the shipped commands or run the fixture under sudo.
-sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$HERE/../install-daily.sh" >"$root_case/install-daily.sh"
+sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$TREE/install-daily.sh" >"$root_case/install-daily.sh"
 cat >"$root_case/bin/id" <<EOF
 #!/bin/sh
 printf '%s\n' id >>"$root_case/calls"
@@ -2749,21 +2769,21 @@ assert_eq "uninstall: a cache a run holds keeps its files" "$(entries "$uc")" "b
 # The last action given wins, and only an uninstall skips the scopes: a print
 # after --uninstall still checks and renders them, and the default when none.
 rc=0
-out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$d/other" --print 2>/dev/null) || rc=$?
+out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --scope "$d/other" --print 2>/dev/null) || rc=$?
 real_other=$(cd -- "$d/other" && pwd -P)
 case "$rc:$out" in
     0:*"<string>$real_other</string>"*) pass "install: a print after --uninstall keeps its scope" ;;
     *) fail "install: a print after --uninstall lost its scope (rc=$rc, got: $out)" ;;
 esac
 rc=0
-out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --print 2>/dev/null) || rc=$?
+out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --print 2>/dev/null) || rc=$?
 real_uhome=$(cd -- "$d/uhome" && pwd -P)
 case "$rc:$out" in
     0:*"<string>--scope</string>"*"<string>$real_uhome</string>"*) pass "install: a print after --uninstall gets the default scope" ;;
     *) fail "install: a print after --uninstall has no default scope (rc=$rc, got: $out)" ;;
 esac
 rc=0
-err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$fc/sub" --print 2>&1 >/dev/null) || rc=$?
+err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --scope "$fc/sub" --print 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "install: a print after --uninstall still refuses a scope in the cache" ;;
     *) fail "install: a print after --uninstall accepted a scope in the cache (rc=$rc, got: $err)" ;;
@@ -2776,7 +2796,7 @@ expect_install_refusal() { # Rejected arguments must neither render nor change a
     shift
     rm -f "$d/launchctl.log"
     rc=0
-    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >"$d/refused.plist") || rc=$?
+    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" "$@" 2>&1 >"$d/refused.plist") || rc=$?
     case "$rc:$err" in
         0:*) fail "install: '$*' was accepted" ;;
         *"$want"*)

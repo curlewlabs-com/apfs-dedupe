@@ -20,11 +20,17 @@ you opt into changes with `--apply`.**
 ## Quick start
 
 ```sh
+xcode-select --install                    # Apple's Command Line Tools: clang and make
 brew install fclones python               # Python 3.12 or newer, as python3 on PATH
 git clone https://github.com/curlewlabs-com/apfs-dedupe.git
 cd apfs-dedupe
+make                                      # builds the engine, lib/apfs-dedupe-engine
 ./apfs-dedupe.sh --scope ~/Projects       # dry-run: shows what it would reclaim
 ```
+
+Run `make` again after each `git pull`: the scripts and the engine they run
+come from the same commit. A checkout without the built engine refuses to run
+and says so in one line.
 
 ```
 Scanning /Users/you/Projects (files >= 1M) with fclones...
@@ -250,8 +256,9 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 
 ## Requirements
 
-Requires macOS on Apple silicon (APFS), `fclones`, and **Python 3.12 or newer**
-(for example `brew install python`). CLI and per-user scheduling take
+Requires macOS on Apple silicon (APFS), `fclones`, **Python 3.12 or newer**
+(for example `brew install python`), and Apple's Command Line Tools to build
+the engine with `make` (`xcode-select --install`; Xcode includes them). CLI and per-user scheduling take
 `python3` from `PATH` when it is new enough, and
 otherwise look for one in Homebrew's prefixes (`/opt/homebrew/bin`, then
 `/usr/local/bin`). The `/usr/bin/python3` macOS ships is older; if nothing newer
@@ -483,8 +490,10 @@ launchd records 71 as the daemon's exit status for that run.
 Use absolute paths to CPython 3.12+ and native fclones. The Python installation
 directory cannot contain a colon.
 
-The installer checks that the wrapper, its `lib/` tree, the Python installation,
-fclones, and their parent paths are root-owned on the startup disk, without
+Build the engine with `make` before protecting the checkout: it lives in `lib/`.
+The installer checks that the wrapper, its `lib/` tree with the engine, the
+Python installation, fclones, and their parent paths are root-owned on the
+startup disk, without
 group or other writes or ACLs. The system job sets Python's home to the checked
 installation and passes `-S` to skip automatic site processing. Trust the
 installer you invoke with `sudo` and the supplied binaries, including their build
@@ -528,9 +537,16 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 ## Development
 
 ```sh
+make                                         # the engine, with every compiler warning an error
+make format-check                            # the C sources against .clang-format (make format fixes)
 sh test/test.sh                              # integration tests (macOS 15+, real clonefile, fclones)
 pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
+
+The engine's C source is in `src/`; see
+[docs/architecture.md](docs/architecture.md#the-engine-and-how-it-is-built).
+`test/test.sh` builds and runs a second build of the engine with the address
+and undefined-behaviour sanitizers, never the one in `lib/`.
 
 `requirements-dev.txt` pins mypy; use the same one, since another release can
 report differently. CI also runs the checks every Curlew Labs repository shares

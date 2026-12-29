@@ -1,0 +1,5 @@
+# The style of the C sources, which make format applies and CI checks with the
+# clang-format that Apple's developer tools ship.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100

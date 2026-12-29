@@ -423,6 +423,12 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
     exit 1
 }
 
+# The compiled engine, which make builds in lib/; see "Quick start" in README.md.
+ENGINE="$HERE/lib/apfs-dedupe-engine"
+[ -x "$ENGINE" ] || {
+    echo "error: the engine is not built ($ENGINE is missing); run make in $HERE." >&2
+    exit 1
+}
 APPLY_ENGINE="$HERE/lib/apply.py"
 PREFILTER_ENGINE="$HERE/lib/prefilter.py"
 CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
@@ -436,7 +442,7 @@ SYSTEM_PYTHON_ROOT=${APFS_DEDUPE_SYSTEM_PYTHON_ROOT:-}
 find_python || exit 1
 
 # The device check above ties every scope to the first scope's volume.
-run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+"$ENGINE" require-apfs "$FIRST_SCOPE" || exit 1
 
 # Reading other users' files under /Users requires root; without it fclones
 # silently skips what it cannot read, undercounting savings.

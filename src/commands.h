@@ -1,0 +1,10 @@
+/*
+ * The engine's subcommands. Each takes the arguments after its own name and
+ * returns the process exit status.
+ */
+#ifndef COMMANDS_H
+#define COMMANDS_H
+
+int require_apfs(int argc, char **argv);
+
+#endif

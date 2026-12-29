@@ -8,6 +8,38 @@ does it fast and is widely used, so `apfs-dedupe` shells out to it for detection
 and consumes its JSON report. The value this project adds is entirely in the
 **apply** step, where the mature tools have macOS-specific gaps.
 
+## The engine and how it is built
+
+`apfs-dedupe.sh` and `install-daily.sh` are shell. Each step they hand to the
+engine is its own process: a subcommand of the compiled engine,
+`lib/apfs-dedupe-engine`, or one of the Python modules in `lib/`
+(`cache_lock.py`, `prefilter.py`, and `apply.py` with the modules it loads).
+
+The compiled engine's source is in `src/`, one file per subcommand plus the
+helpers they share, in C17 with Apple's clang and nothing but the system
+libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
+that is not on APFS, for the wrapper and, at install time, the installer. The
+engine reads no file beside itself and no environment variable, so a build
+behaves the same wherever it is installed and whoever starts it. A path in one
+of its messages is quoted by `src/quote.c`, which says how; a name any account
+can create cannot add a line to a log or reach a terminal raw.
+
+`make` builds it into `lib/` with `-Werror` and a warning set that includes
+`-Wconversion`, since the engine reads input any account can shape and a silent
+narrowing of a length is how a bounds check goes wrong. It compiles every
+source in one command: at this size that takes about a second and leaves no
+object files or header dependencies to track. The scripts check that the
+engine is there and, if it is not, say in one line to run `make`; they do not
+build it themselves, since under `sudo` that would run a compiler as root in
+a checkout another account may own.
+
+`make test-build` builds a second engine under `build/` with the address and
+undefined-behaviour sanitizers, set to stop at the first report.
+`test/test.sh` makes it, copies the scripts and `lib/` into a scratch tree with
+that engine in place of the one in `lib/`, and runs everything from there. A
+sanitizer build is never installed: it is slower, and its runtime takes options
+from the environment.
+
 ## The apply, and why it differs from `fclones dedupe`
 
 For each duplicate `dup` that should become a clone of the group's first file

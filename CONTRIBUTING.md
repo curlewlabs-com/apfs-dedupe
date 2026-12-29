@@ -18,9 +18,17 @@ These are the checks CI runs on every push and PR that are this repository's
 own (see the README "Development" section):
 
 ```sh
+make                                         # the engine, with every compiler warning an error
+make format-check                            # the C sources against .clang-format
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
 pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
+
+`make format` rewrites the C sources in the style `.clang-format` sets, with
+the `clang-format` Apple's developer tools ship. `test/test.sh` builds its own
+engine with the address and undefined-behaviour sanitizers and runs that one;
+[the architecture guide](docs/architecture.md#the-engine-and-how-it-is-built)
+says how.
 
 CI also runs the checks every Curlew Labs repository shares
 ([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)), among them
@@ -31,9 +39,9 @@ and `.editorconfig`.
 against real writers, `test/test_inspect.py`, which covers the threaded
 inspection, and `test/test_prefilter.py`, which covers the clone-id prefilter.
 The integration test needs **macOS 15+** (it exercises real `clonefile` /
-`CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), and Python
-3.12 or newer as `python3` (`brew install python`). The type checks run
-anywhere.
+`CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), Python
+3.12 or newer as `python3` (`brew install python`), and Apple's Command Line
+Tools (`xcode-select --install`). The type checks run anywhere.
 
 ## Conventions
 
@@ -63,7 +71,7 @@ anywhere.
 
 ## Submitting
 
-Keep each pull request focused on one change, make sure the three checks pass,
+Keep each pull request focused on one change, make sure the checks above pass,
 and describe the _why_ in the PR body. CI must be green before merge.
 
 ## Releasing

@@ -453,7 +453,12 @@ if [ "$ACTION" != uninstall ]; then
     . "$HERE/lib/apply_requirements.sh"
     require_apply_macos || exit 1
 
-    run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+    ENGINE="$HERE/lib/apfs-dedupe-engine"
+    [ -x "$ENGINE" ] || {
+        echo "error: the engine is not built ($ENGINE is missing); run make in $HERE." >&2
+        exit 1
+    }
+    "$ENGINE" require-apfs "$FIRST_SCOPE" || exit 1
 
     JOB_PATH=$SYSTEM_PATH
     [ "$MODE" = system ] || JOB_PATH=$(job_path)
