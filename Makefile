@@ -33,10 +33,10 @@ RELEASE = -O2
 SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	-fno-sanitize-recover=all
 
-SOURCES = src/main.c src/failure.c src/human.c src/json.c src/machine.c src/memory.c \
-	src/quote.c src/require_apfs.c src/utf8.c
+SOURCES = src/main.c src/failure.c src/groups.c src/human.c src/json.c src/machine.c \
+	src/memory.c src/quote.c src/report.c src/require_apfs.c src/utf8.c
 HEADERS = src/commands.h src/failure.h src/human.h src/json.h src/machine.h src/memory.h \
-	src/path.h src/quote.h src/utf8.h
+	src/path.h src/quote.h src/report.h src/utf8.h
 
 all:
 	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine $(SOURCES)

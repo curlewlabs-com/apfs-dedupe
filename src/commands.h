@@ -6,5 +6,6 @@
 #define COMMANDS_H
 
 int require_apfs(int argc, char **argv);
+int groups(int argc, char **argv);
 
 #endif

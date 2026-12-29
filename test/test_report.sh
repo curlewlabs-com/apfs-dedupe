@@ -1,0 +1,332 @@
+#!/bin/sh
+# How the compiled engine reads the apply's input: fclones' JSON report and
+# the prefilter's shared-groups file, through `apfs-dedupe-engine groups`.
+#
+# A path the engine misreads is a path it would clone over, so these cases
+# guard that every name comes back as the bytes fclones and the prefilter
+# named, that the prefilter's withheld files join the groups they belong to,
+# and that input neither of them writes is refused in one line rather than
+# read as something else. The engine is run directly, as the suite's own
+# build, so the sanitizers see every malformed case.
+#
+# Run by test/test.sh: sh test/test_report.sh ENGINE
+set -eu
+
+ENGINE=$1
+WORK=$(mktemp -d /private/tmp/apfsdedupe-report.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+FAILED=0
+pass() { printf 'PASS: %s\n' "$1"; }
+fail() {
+    printf 'FAIL: %s\n' "$1"
+    FAILED=1
+}
+assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
+    if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
+}
+
+PARSE="error: could not parse fclones JSON report:"
+
+# report_error LABEL JSON REASON: the report JSON is refused with REASON.
+report_error() {
+    rc=0
+    err=$(printf '%s' "$2" | "$ENGINE" groups 2>&1 >/dev/null) || rc=$?
+    assert_eq "report: $1" "$rc:$err" "1:$PARSE $3"
+}
+
+# report_reads LABEL JSON OUTPUT: the report JSON is read, and its groups written as OUTPUT.
+report_reads() {
+    rc=0
+    out=$(printf '%s' "$2" | "$ENGINE" groups 2>&1) || rc=$?
+    assert_eq "report: $1" "$rc:$out" "0:$3"
+}
+
+# ---- one case for each kind of malformed report ----
+report_error "an empty report is refused" '' "unexpected end of input at byte 0"
+report_error "a report that is not an object is refused" '[]' "expected an object at byte 0"
+report_error "a byte order mark is refused" "$(printf '\357\273\277{}')" "expected an object at byte 0"
+report_error "groups that are not an array are refused" '{"groups": {}}' "expected an array at byte 11"
+report_error "a group that is not an object is refused" '{"groups": [[]]}' "expected an object at byte 12"
+report_error "a path that is not a string is refused" '{"groups": [{"files": [1]}]}' \
+    "expected a string at byte 23"
+report_error "a name without a colon is refused" '{"groups" []}' "expected ':' at byte 10"
+report_error "a missing comma between members is refused" '{"groups": [] "x": 1}' \
+    "expected ',' or '}' at byte 14"
+report_error "a missing comma between items is refused" '{"groups": [{"files": ["a" "b"]}]}' \
+    "expected ',' or ']' at byte 27"
+report_error "a member name that is not a string is refused" '{1: 2}' "expected a string at byte 1"
+report_error "a trailing comma is refused" '{"groups": [],}' "expected a string at byte 14"
+report_error "a misspelt literal is refused" '{"x": tru}' "expected a value at byte 6"
+# Python's json reads NaN and Infinity; fclones never writes them.
+report_error "NaN is refused" '{"x": NaN}' "expected a value at byte 6"
+report_error "a number with nothing after its point is refused" '{"x": 1.}' "invalid number at byte 8"
+report_error "a number with a leading zero is refused" '{"x": 01}' "expected ',' or '}' at byte 7"
+report_error "an unknown escape is refused" '{"x": "\q"}' "invalid escape at byte 7"
+report_error "a \\u escape with a non-hex digit is refused" '{"x": "\u12G4"}' \
+    "invalid \\u escape at byte 7"
+# A surrogate outside U+DC80..U+DCFF is no byte of a name, so it names no file.
+report_error "a lone high surrogate is refused" '{"x": "\ud800"}' "unpaired surrogate at byte 7"
+report_error "a lone low surrogate below U+DC80 is refused" '{"x": "\udc7f"}' \
+    "unpaired surrogate at byte 7"
+report_error "a raw control character in a string is refused" "$(printf '{"x": "a\tb"}')" \
+    "control character in a string at byte 8"
+report_error "a byte that is not UTF-8 is refused" "$(printf '{"x": "\377"}')" "invalid UTF-8 at byte 7"
+report_error "an overlong UTF-8 form is refused" "$(printf '{"x": "\300\200"}')" \
+    "invalid UTF-8 at byte 7"
+report_error "a UTF-8 encoded surrogate is refused" "$(printf '{"x": "\355\240\200"}')" \
+    "invalid UTF-8 at byte 7"
+report_error "an unterminated string is refused" '{"x": "abc' "unexpected end of input at byte 10"
+report_error "data after the report is refused" '{}{}' "unexpected data after the end at byte 2"
+report_error "a member the engine reads, given twice, is refused" '{"groups": [], "groups": []}' \
+    "duplicate member at byte 15"
+report_error "a negative count is refused" '{"header": {"stats": {"redundant_file_count": -1}}}' \
+    "expected a whole number at byte 46"
+report_error "a fractional size is refused" '{"header": {"stats": {"redundant_file_size": 1.5}}}' \
+    "expected a whole number at byte 45"
+report_error "a size with an exponent is refused" '{"header": {"stats": {"redundant_file_size": 1e3}}}' \
+    "expected a whole number at byte 45"
+report_error "a size past 64 bits is refused" \
+    '{"header": {"stats": {"redundant_file_size": 18446744073709551616}}}' \
+    "number out of range at byte 45"
+report_error "a size given as a string is refused" '{"header": {"stats": {"redundant_file_size": "1"}}}' \
+    "expected a number at byte 45"
+report_error "a header that is not an object is refused" '{"header": null}' "expected an object at byte 11"
+report_error "a group size that is not a number is refused" '{"groups": [{"file_len": "1"}]}' \
+    "expected a number at byte 25"
+# fclones' own escaping, inside the JSON string: a backslash it never writes
+# would otherwise be read as part of the name, which is another file.
+report_error "an unknown fclones escape is refused" '{"groups": [{"files": ["a\\qb"]}]}' \
+    "invalid fclones path escape at byte 23"
+report_error "a backslash ending a path is refused" '{"groups": [{"files": ["a\\"]}]}' \
+    "invalid fclones path escape at byte 23"
+report_error "a short fclones hex escape is refused" '{"groups": [{"files": ["a\\x4"]}]}' \
+    "invalid fclones path escape at byte 23"
+report_error "a fclones hex escape without hex digits is refused" \
+    '{"groups": [{"files": ["a\\xZZ"]}]}' "invalid fclones path escape at byte 23"
+# A NUL would end the name a system call reads, so it would act on another file.
+report_error "a NUL from fclones' escaping is refused" '{"groups": [{"files": ["a\\x00b"]}]}' \
+    "NUL in fclones path at byte 23"
+report_error "a NUL from a JSON escape is refused" '{"groups": [{"files": ["a\u0000b"]}]}' \
+    "NUL in fclones path at byte 23"
+
+# A hostile report cannot nest deep enough to exhaust the stack.
+deep=""
+close=""
+i=0
+while [ "$i" -lt 64 ]; do
+    deep="${deep}["
+    close="$close]"
+    i=$((i + 1))
+done
+report_reads "nesting 64 deep in a skipped member is read" "{\"x\": $deep$close}" \
+    '{"withheld": 0, "groups": []}'
+report_error "nesting 65 deep is refused" "{\"x\": [$deep$close]}" "nested too deeply at byte 70"
+
+# ---- what the reader accepts ----
+report_reads "members it does not read are skipped, whatever they hold" \
+    '{"header": {"version": "0.35.0", "stats": {"group_count": 1, "redundant_file_size": 18446744073709551615, "x": [true, false, null, -0.5e-3, {"y": "\ud83d\ude00"}]}}, "groups": [{"file_hash": "h", "file_len": 5, "files": ["/a", "/b"], "z": {}}], "extra": []}' \
+    '{"withheld": 0, "groups": [{"file_len": 5, "files": ["/a", "/b"]}]}'
+report_reads "a group without files, or with one, is dropped" \
+    '{"groups": [{}, {"files": ["/only"]}, {"files": ["/a", "/b"]}]}' \
+    '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/a", "/b"]}]}'
+report_reads "a report without groups has none" '{"header": {}}' '{"withheld": 0, "groups": []}'
+# Python's json.dump writes a byte of a name that is not UTF-8 this way.
+report_reads "a lone surrogate from U+DC80 to U+DCFF is that byte" \
+    '{"groups": [{"files": ["/\udcff", "/\udc80\u00e9"]}]}' \
+    '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/\udcff", "/\udc80\u00e9"]}]}'
+report_reads "fclones hex escapes are read in either case" \
+    '{"groups": [{"files": ["/\\xc3\\xA9", "/\\x7F"]}]}' \
+    '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/\u00e9", "/\u007f"]}]}'
+
+# ---- every prefix of a report is refused, never misread or crashed on ----
+# Apple's clang ships no fuzzer, so this sweep over a report that reaches
+# every kind of token stands in for one: each cut lands inside a different
+# token or between two, and the sanitizer build stops on any read past one.
+full='{"header": {"stats": {"redundant_file_size": 12, "redundant_file_count": 3, "f": -1.5E+2, "t": [true, false, null]}}, "groups": [{"file_len": 4, "files": ["/x\\ty", "/\u00e9\ud83d\ude00\udcff", "q\"\\\\\\x41\/"]}, {"files": []}]}'
+report_reads "the report the prefix sweep cuts is read whole" "$full" \
+    '{"withheld": 0, "groups": [{"file_len": 4, "files": ["/x\ty", "/\u00e9\ud83d\ude00\udcff", "q\"\\A/"]}]}'
+printf '%s' "$full" >"$WORK/full.json"
+size=$(wc -c <"$WORK/full.json")
+# From 1: macOS head refuses a count of 0, and the empty report has its own case.
+n=1
+bad=""
+while [ "$n" -lt "$size" ]; do
+    rc=0
+    err=$(head -c "$n" "$WORK/full.json" | "$ENGINE" groups 2>&1 >/dev/null) || rc=$?
+    case "$rc:$err" in
+        "1:$PARSE "*" at byte "*) ;;
+        *) bad="$bad $n" ;;
+    esac
+    n=$((n + 1))
+done
+assert_eq "report: every proper prefix is refused in one line" "$bad" ""
+
+# ---- names as real fclones writes them ----
+# fclones escapes a name twice, its own way and then JSON's, and the engine
+# must undo both: these names hold every character it escapes and some it
+# writes raw. Each must come back as the bytes of the file on disk.
+d="$WORK/names"
+mkdir -p "$d/t" "$WORK/home"
+python3 - "$d/t" <<'PY'
+import os
+import sys
+
+names = [
+    "canon", "a\tb", "a\nb", "a\rb", "a\x1b\u00e9b", "a\\nb", "a\x7fb", "bom\ufeffx",
+    "ctl\x01x", "tab\x0bv", "e\U0001f600moji", "c1\x80x", 'q"uote', "u\u2028sep",
+]
+for name in names:
+    with open(os.path.join(sys.argv[1], name), "wb") as f:
+        f.write(b"same bytes in every file\n")
+PY
+rc=0
+HOME="$WORK/home" fclones group --format json "$d/t" >"$d/report.json" 2>/dev/null || rc=$?
+assert_eq "fclones names: fclones wrote a report" "$rc" "0"
+rc=0
+"$ENGINE" groups <"$d/report.json" >"$d/groups.json" 2>&1 || rc=$?
+assert_eq "fclones names: the engine reads it" "$rc" "0"
+if python3 - "$d/t" "$d/groups.json" <<'PY'
+import json
+import os
+import sys
+
+on_disk = sorted(os.fsencode(os.path.join(sys.argv[1], n)) for n in os.listdir(sys.argv[1]))
+with open(sys.argv[2], encoding="utf-8") as f:
+    groups = json.load(f)["groups"]
+read = sorted(os.fsencode(p) for p in groups[0]["files"])
+sys.exit(0 if len(groups) == 1 and read == on_disk else 1)
+PY
+then
+    pass "fclones names: every name comes back as the bytes on disk"
+else
+    fail "fclones names: the names read differ from those on disk ($(cat "$d/groups.json"))"
+fi
+
+# ---- the writer is byte for byte what prefilter.py's json.dump wrote ----
+# The names hold every character JSON escapes, the ones it writes raw, both
+# sizes of \u escape, a surrogate pair, and bytes that are not UTF-8. The
+# report gives each name once in fclones' escaping with JSON's \u escapes and
+# once with raw UTF-8, so both of the reader's paths reach the writer.
+d="$WORK/writer"
+mkdir -p "$d"
+python3 - "$d" <<'PY'
+import json
+import os
+import sys
+
+names = [
+    b"/ctl" + bytes(range(1, 0x20)) + b"\x7f",
+    b'/punct "\\/ ~',
+    b"/utf8 \xc3\xa9 \xe2\x80\xa8 \xef\xbb\xbf \xf0\x9f\x98\x80 \xf4\x8f\xbf\xbf",
+    b"/not utf8 \xff \xc3 \xed\xa0\x80 \xf4\x90\x80\x80 \xe2\x82",
+]
+
+
+def fclones_escape(name: bytes, upper: bool) -> str:
+    """A name as STFU-8's byte encoder writes it: raw valid UTF-8, other bytes as hex."""
+    text = os.fsdecode(name)
+    out = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch in "\t\n\r":
+            out.append({"\t": "\\t", "\n": "\\n", "\r": "\\r"}[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0xDC80 <= ord(ch) <= 0xDCFF:
+            byte = ord(ch) & 0xFF
+            out.append(f"\\x{byte:02X}" if upper else f"\\x{byte:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+ascii_files = ", ".join(json.dumps(fclones_escape(n, True)) for n in names)
+raw_files = ", ".join(json.dumps(fclones_escape(n, False), ensure_ascii=False) for n in names)
+with open(os.path.join(sys.argv[1], "report.json"), "w", encoding="utf-8") as f:
+    f.write(
+        f'{{"groups": [{{"file_len": 7, "files": [{ascii_files}]}}, '
+        f'{{"file_len": 18446744073709551615, "files": [{raw_files}]}}]}}'
+    )
+files = [os.fsdecode(n) for n in names]
+report = {
+    "withheld": 0,
+    "groups": [
+        {"file_len": 7, "files": files},
+        {"file_len": 18446744073709551615, "files": files},
+    ],
+}
+with open(os.path.join(sys.argv[1], "expected.json"), "w", encoding="utf-8") as f:
+    json.dump(report, f)
+PY
+rc=0
+"$ENGINE" groups <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
+if [ "$rc" = 0 ] && cmp -s "$d/written.json" "$d/expected.json"; then
+    pass "writer: the output is byte for byte json.dump's"
+else
+    fail "writer: the output differs from json.dump's (rc=$rc): $(cat "$d/written.json")"
+fi
+
+# ---- the prefilter's withheld files join their groups ----
+# fclones hashed only the file each set offered, so its other files belong
+# with whichever group holds that file: the first such group, after the
+# group's own files, in the order of the files that matched. A set whose
+# offered file fclones left out forms a group of its own, after the report's,
+# in the shared file's order. The order is the apply's order, and the first
+# file of a group is the one the rest become clones of.
+d="$WORK/merge"
+mkdir -p "$d"
+printf '%s' '{"groups": [{"file_len": 10, "files": ["A", "B"]}, {"file_len": 5, "files": ["C"]}, {"file_len": 30, "files": ["D", "E", "A"]}]}' >"$d/report.json"
+# A shared path is the name's bytes as they are, with no fclones escaping.
+printf '%s' '{"withheld": 6, "groups": [{"file_len": 30, "files": ["E", "e1"]}, {"file_len": 10, "files": ["A", "a1", "a2"]}, {"file_len": 30, "files": ["D", "d1"]}, {"file_len": 5, "files": ["C", "c1"]}, {"file_len": 7, "files": ["Z"]}, {"file_len": 9, "files": ["F\\x41", "f1"]}]}' >"$d/shared.json"
+rc=0
+out=$("$ENGINE" groups --shared "$d/shared.json" <"$d/report.json" 2>&1) || rc=$?
+assert_eq "merge: withheld files join the first group holding their offered file, in order" \
+    "$rc:$out" \
+    '0:{"withheld": 6, "groups": [{"file_len": 10, "files": ["A", "B", "a1", "a2"]}, {"file_len": 30, "files": ["D", "E", "A", "d1", "e1"]}, {"file_len": 5, "files": ["C", "c1"]}, {"file_len": 9, "files": ["F\\x41", "f1"]}]}'
+
+# shared_error LABEL JSON REASON: the shared file JSON is refused with REASON.
+shared_error() {
+    printf '%s' "$2" >"$d/bad.json"
+    rc=0
+    err=$(printf '{}' | "$ENGINE" groups --shared "$d/bad.json" 2>&1 >/dev/null) || rc=$?
+    assert_eq "shared: $1" "$rc:$err" "1:error: could not read prefilter report $d/bad.json: $3"
+}
+shared_error "a file offered by two sets is refused" \
+    '{"withheld": 2, "groups": [{"files": ["A", "a1"]}, {"files": ["A", "a2"]}]}' \
+    "a file is offered by two groups at byte 62"
+shared_error "a file without withheld is refused" '{"groups": []}' 'no "withheld" member at byte 0'
+shared_error "a file without groups is refused" '{"withheld": 0}' 'no "groups" member at byte 0'
+shared_error "a group without files is refused" '{"withheld": 0, "groups": [{"file_len": 1}]}' \
+    'a group has no "files" at byte 27'
+shared_error "a NUL in a name is refused" '{"withheld": 1, "groups": [{"files": ["a\u0000", "b"]}]}' \
+    "NUL in a file name at byte 38"
+shared_error "malformed JSON is refused" '{"withheld": 0,' "unexpected end of input at byte 15"
+
+# The file's name is any account's to choose: it is shown as a warning shows
+# a path, and named in the error as Python's OSError named it.
+rc=0
+err=$(printf '{}' | "$ENGINE" groups --shared "$d/no
+such" 2>&1 >/dev/null) || rc=$?
+assert_eq "shared: a missing file is named on one line" "$rc:$err" \
+    "1:error: could not read prefilter report $d/no\\nsuch: [Errno 2] No such file or directory: '$d/no\\nsuch'"
+rc=0
+err=$(printf '{}' | "$ENGINE" groups --shared "$d" 2>&1 >/dev/null) || rc=$?
+assert_eq "shared: a directory is refused as Python's open() refused it" "$rc:$err" \
+    "1:error: could not read prefilter report $d: [Errno 21] Is a directory: '$d'"
+
+# Where the Python engine stopped with a traceback, one line.
+rc=0
+err=$("$ENGINE" groups <&- 2>&1 >/dev/null) || rc=$?
+assert_eq "report: a report that cannot be read is named on one line" "$rc:$err" \
+    "1:error: could not read fclones JSON report: [Errno 9] Bad file descriptor"
+
+# The options are exact: no abbreviation, no --opt=value.
+for args in "--share $d/shared.json" "--shared=$d/shared.json" "--shared" "x"; do
+    rc=0
+    # shellcheck disable=SC2086  # each case is a list of words
+    err=$(printf '{}' | "$ENGINE" groups $args 2>&1 >/dev/null) || rc=$?
+    assert_eq "options: groups $args is a usage error" "$rc:$err" \
+        "2:usage: apfs-dedupe-engine groups [--shared FILE]"
+done
+
+[ "$FAILED" -eq 0 ]

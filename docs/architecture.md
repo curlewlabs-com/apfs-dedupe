@@ -18,11 +18,17 @@ engine is its own process: a subcommand of the compiled engine,
 The compiled engine's source is in `src/`, one file per subcommand plus the
 helpers they share, in C17 with Apple's clang and nothing but the system
 libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
-that is not on APFS, for the wrapper and, at install time, the installer. The
-engine reads no file beside itself and no environment variable, so a build
-behaves the same wherever it is installed and whoever starts it. A path in one
-of its messages is quoted by `src/quote.c`, which says how; a name any account
-can create cannot add a line to a log or reach a terminal raw.
+that is not on APFS, for the wrapper and, at install time, the installer.
+`groups [--shared FILE]` (`src/groups.c`) writes, in the prefilter's
+shared-groups form, the groups an apply would work through: `fclones`' report
+on standard input with the prefilter's withheld files merged in, as
+`src/report.c` reads and merges them. The scripts do not call it; it shows how
+the engine reads a report, which is where a misread name would become a clone
+of the wrong file. The engine reads no file beside itself and no environment
+variable, so a build behaves the same wherever it is installed and whoever
+starts it. A path in one of its messages is quoted by `src/quote.c`, which
+says how; a name any account can create cannot add a line to a log or reach a
+terminal raw.
 
 `make` builds it into `lib/` with a warning set that includes `-Wconversion`,
 since the engine reads input any account can shape and a silent narrowing of a
