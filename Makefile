@@ -6,7 +6,7 @@
 #   make test-build        what test/test.sh runs: the engine built with the
 #                          address and undefined-behaviour sanitizers, the
 #                          libraries in test/inject that make its system calls
-#                          fail, and the programs in test/helpers built from
+#                          fail or act at a moment a test chooses, and the programs in test/helpers built from
 #                          the engine's sources with the sanitizers, with every
 #                          warning an error
 #   make format            reformat the C sources; make format-check only reports
@@ -51,13 +51,16 @@ test-build:
 	mkdir -p build/sanitize build/test
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/sanitize/apfs-dedupe-engine $(SOURCES)
 	$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/statfs_eio.dylib test/inject/statfs_eio.c
+	for lib in clock files sysctl; do \
+		$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/$$lib.dylib test/inject/$$lib.c || exit 1; \
+	done
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/groups test/helpers/groups.c $(READER)
 
 format:
-	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.c test/helpers/*.c
+	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.[ch] test/helpers/*.c
 
 format-check:
-	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.c test/helpers/*.c
+	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.[ch] test/helpers/*.c
 
 clean:
 	rm -rf build lib/apfs-dedupe-engine

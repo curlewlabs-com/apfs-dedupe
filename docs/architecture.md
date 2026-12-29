@@ -92,12 +92,22 @@ functions inside the engine, so a test names its moment by the call underneath
 it. `test/inject/statfs_eio.c` makes the `statfs` that `require-apfs` relies on
 fail, for the case no volume in the test can produce on demand.
 
-Each library is one small file for one behaviour, named for what it does, as
-`statfs_eio.c` is. Helpers that several of them need go in one header there. A
-library takes a parameter through an environment variable only when the
-behaviour cannot be fixed in the file, and there is no general language for
-describing faults: a reader of a test should find what it injects by opening
-the one file it names.
+The other libraries are told what to do by files. Each reads its files in
+the directory the variable `INJECT_STATE` names, at every call it replaces, so
+a test, or a hook while the engine runs, can change them; a file that is
+absent leaves the call as it is, and without the variable a library changes
+nothing. `test/inject/inject.h` holds what they share: reading a state file,
+and the hook, which runs the test's shell script just before and just after
+each call to a function the test names, with the call's number and its path,
+so a test can change the filesystem at an exact moment between two calls.
+Each library replaces the calls of one area, is named for it, and lists in its
+header comment the files it reads: `clock.c` moves the clock, `sysctl.c`
+answers as another Mac would, and `files.c` gives the hook for the
+file-system calls and the file states no test can make for real, such as a
+dataless file. A state file is named for what it does, and one is added only
+for a case no existing file can express: there is no general language for
+describing faults, so a reader of a test finds what it injects in the files
+the test writes and the headers of the libraries it loads.
 
 ## The apply, and why it differs from `fclones dedupe`
 
