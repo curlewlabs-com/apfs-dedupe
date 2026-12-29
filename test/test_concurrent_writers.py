@@ -10,6 +10,8 @@ processes wherever being seen by the process scan is the point.
 Run by test/test.sh, as the invoking user.
 """
 
+import ctypes
+import errno
 import os
 import shutil
 import subprocess
@@ -18,6 +20,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -486,6 +489,31 @@ def main() -> int:
             "a mapping in a process with no descriptors open is found",
             listed == 0 and found,
             f"listed {listed} bytes, found {found}",
+        )
+
+        # The kernel ends a map walk past the last region with EINVAL. A walk
+        # that ends on another error has not seen the rest of the map, so the
+        # process is one the scan could not read, not one with nothing mapped.
+        f = Fixture(root, "map-walk-fails")
+        w = Writer(MAP_WRITABLE, f.dup)
+        real_pidinfo = writer_scan.libsystem.proc_pidinfo
+
+        def refuse_map(pid: int, flavor: int, *rest: Any) -> int:
+            if pid == w.proc.pid and flavor == writer_scan.PROC_PIDREGIONPATHINFO:
+                ctypes.set_errno(errno.EPERM)
+                return 0
+            return real_pidinfo(pid, flavor, *rest)
+
+        with mock.patch.object(writer_scan.libsystem, "proc_pidinfo", refuse_map):
+            scan = writer_scan.scan_writers(maps=True)
+        w.write_and_exit()
+        check(
+            "a map walk that fails is a blind spot, with the reason",
+            any(
+                spot.pid == w.proc.pid and os.strerror(errno.EPERM) in spot.reason
+                for spot in scan.blind
+            ),
+            str(scan.blind[-3:]),
         )
 
         # The scan parses kernel structs. If they change, it must stop the run

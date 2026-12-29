@@ -137,25 +137,34 @@ def _process_name(pid: int) -> str:
     return _name_buf.value.decode(errors="replace") if used > 0 else "unknown"
 
 
-def _add_writable_maps(pid: int, files: set[tuple[int, int]]) -> None:
-    """Add every file pid has mapped writable. A process can close the fd and keep
+def _add_writable_maps(pid: int, files: set[tuple[int, int]]) -> str | None:
+    """Add every file pid has mapped writable, and say why the walk stopped
+    short of the end of the map, or None. A process can close the fd and keep
     writing through the mapping, which the fd walk cannot see. Private mappings
     count too: telling them from shared ones gains little, and the only cost is
     leaving a file that is in use out of this run."""
     address = 0
-    while (
-        libsystem.proc_pidinfo(
-            pid, PROC_PIDREGIONPATHINFO, address, _region_buf, _REGION_SIZE
-        )
-        == _REGION_SIZE
-    ):
+    while True:
+        ctypes.set_errno(0)
+        if (
+            libsystem.proc_pidinfo(
+                pid, PROC_PIDREGIONPATHINFO, address, _region_buf, _REGION_SIZE
+            )
+            != _REGION_SIZE
+        ):
+            # EINVAL is the kernel's answer past the last region, and ESRCH a
+            # process that has exited, which maps nothing.
+            error = ctypes.get_errno()
+            if error in (errno.EINVAL, errno.ESRCH):
+                return None
+            return f"cannot read its memory map: {os.strerror(error)}"
         if _REGION_PROT.unpack_from(_region_buf, 0)[0] & VM_PROT_WRITE:
             dev, ino = _REGION_ID.unpack_from(_region_buf, _REGION_ID_OFFSET)
             if ino:
                 files.add((dev, ino))
         start, size = _REGION_SPAN.unpack_from(_region_buf, _REGION_SPAN_OFFSET)
         if start + size <= address:
-            break
+            return "its memory map did not advance"
         address = start + size
 
 
@@ -196,7 +205,9 @@ def scan_writers(maps: bool) -> WriterScan:
             ):
                 files.add(_VNODE_ID.unpack_from(_vnode_buf, _VNODE_ID_OFFSET))
         if maps:
-            _add_writable_maps(pid, files)
+            unread = _add_writable_maps(pid, files)
+            if unread is not None:
+                blind.append(BlindSpot(pid, _process_name(pid), unread))
     return WriterScan(files, blind)
 
 
