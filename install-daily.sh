@@ -60,7 +60,8 @@ case "$HERE" in /*) ;; *) HERE="$(pwd -P)/$HERE" ;; esac
 
 # Escape the three characters that would break the plist XML. Paths with spaces
 # are fine inside an XML <string>; &, <, > are not, so a home or repo path
-# containing them stays well-formed.
+# containing them stays well-formed. Command substitution drops trailing
+# newlines, so a glob or scope ending in one is scheduled without it.
 xml_escape() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
