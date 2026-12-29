@@ -9,9 +9,10 @@ Finding duplicates is a solved problem - [`fclones`](https://github.com/pkolaczk
 does it well, so this tool delegates detection to it. The hard part is the **apply**,
 and that's the point of `apfs-dedupe`: it is **crash-safe** (no instant where the file
 is missing, even if the process dies mid-swap), **re-verifies the bytes** against a
-frozen clone immediately before replacing, stays **symlink- and TOCTOU-safe** when run
-as root over user-writable directories, and preserves a file's metadata in full -
-**including its ACLs**, which other reflink dedupers drop.
+frozen clone immediately before replacing, protects against **symlink races** when
+run as root over user-writable directories, and copies the duplicate's metadata,
+**including its ACLs**, before the swap. See [Safety](#safety) for metadata edits
+that can arrive after the copy.
 
 **Dry-run is the default. It shows what it would reclaim and clones nothing -
 you opt into changes with `--apply`.**
@@ -67,28 +68,28 @@ dirfd = open(dirname(dup), O_NOFOLLOW_ANY)        # no symlink in any component
 clonefileat(canonical -> work:tmp)                # shared extents; CLONE_NOFOLLOW_ANY
 compare(tmp, dup)                                  # current bytes still match
 fcopyfile(dup_fd -> tmp_fd, COPYFILE_METADATA)    # dup's mode/owner/times/xattrs/ACLs
+fsetattrlist(tmp_fd, ATTR_CMN_CRTIME)             # dup's creation time, which that leaves out
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP) # atomic: dup's path is never absent
-scan every process for writers                    # after the swap, once per batch
-compare(displaced original, clone)                # nothing changed it
-unlink(work:tmp)                                  # or swap back if anything did
+scan for writers                                  # after the swap, once per batch
+compare(displaced original, clone)                # if the original passes checks and the path matches the clone
+unlink(work:tmp)                                  # if the original passes settlement checks
 ```
 
 That `fcopyfile(COPYFILE_METADATA)` is what carries ACLs across; the
-temp-then-atomic-swap removes the window and is crash-safe: a crash leaves both
-versions on disk. `work` is a private directory under the scan scope, so a temp file
-never appears beside your files, where `git status` or a file watcher would see it.
+atomic swap keeps the live path present. If a crash interrupts a pending swap
+while both files are still present, the displaced file remains in the work
+directory. `work` is private and inside the scan scope, so temporary files stay
+out of the directories being deduplicated.
 
 ## Deduping all of /Users, across every user
 
-Running as root over the whole machine is the intended use, and it is safe. The
-apply restores each _replaced_ file's own owner, group, mode, and ACL - the
-canonical file is never modified - so every file keeps its identity and the only
-thing that ever crosses a user boundary is the shared bytes, which were identical
-to begin with. Because the clone is copy-on-write, a later write by any user
-diverges that file instead of touching anyone else's, and access stays gated by
-each file's own permissions (sharing storage grants no new read access). It does
-not even matter which file in a group is chosen as the canonical. `clonefile` is
-same-volume only, and all of `/Users` lives on one APFS volume.
+Running as root over all of `/Users` is an intended use, subject to the
+[Safety](#safety) limits. Apply copies the duplicate's owner, group, mode, and
+ACL before swapping and leaves the canonical file alone. The replacement uses
+the permissions copied before the swap, so a later ACL edit can be lost. Files
+share only their already identical data. Because the clone is copy-on-write, a
+later write by any user diverges that file instead of touching anyone else's.
+`clonefile` is same-volume only, and all of `/Users` lives on one APFS volume.
 
 `/` and the writable data-volume root are refused unless you pass `--allow-root`,
 and the macOS system volume is a sealed read-only snapshot - so Apple's system
@@ -103,12 +104,12 @@ files can't be modified in any case (they would simply error and be skipped).
 - **Content re-verify against a frozen clone, right before the swap.** `clonefile`
   is not content-verified by the kernel (unlike Linux `FIDEDUPERANGE`), so we clone
   first - a copy-on-write snapshot - then re-compare _that_ against the duplicate
-  immediately before replacing. It closes the window since the scan (seconds to
-  minutes earlier on a large run), a concurrent write to the original can't affect
-  the result, and this check is always on.
-- **Never deletes what it has not verified.** Each original is kept until a scan of
-  every process finds no writer and a byte compare proves it unchanged. If either
-  fails it goes back where it was. See [Concurrent writers](#concurrent-writers).
+  immediately before replacing. This catches byte changes since the duplicate
+  scan (seconds to minutes earlier on a large run). A later write to the canonical
+  cannot change the snapshot, and this check is always on.
+- **Checks the displaced original before deleting it.** See
+  [Concurrent writers](#concurrent-writers) for what those checks cover and when
+  the original is restored or kept for recovery.
 - **Windowless, crash-safe** apply (above).
 - **Symlink-safe, fd-anchored apply.** Running as root over user-writable
   directories, the clone, content re-verify, metadata copy, and atomic swap are
@@ -118,9 +119,13 @@ files can't be modified in any case (they would simply error and be skipped).
   component to redirect a root clone into an arbitrary location.
 - **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
   skipped, never forced: the summary counts them by reason, and `--verbose`
-  names each.
+  names each. A duplicate whose ACL denies changing attributes to the user
+  running the apply is skipped as well and counted as protected, since its
+  clone could not be given the duplicate's own times.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
-- **Never breaks hard links.**
+- Apply can lose a metadata edit (including changes to extended attributes,
+  ACLs, and resource forks) made between the metadata copy and the swap, or
+  split a hard link created between the last link-count check and the swap.
 - **Reports allocated space separately from logical bytes.** Sparse and
   APFS-compressed files can be much larger logically than the blocks they occupy,
   so summaries lead with the estimated allocated bytes reclaimed and keep the
@@ -154,20 +159,30 @@ files can't be modified in any case (they would simply error and be skipped).
 
 ### Concurrent writers
 
-**`--apply` is built to run over live trees, and this protection is as strong as we
-can make it on macOS, but it is not perfect.** macOS has no kernel-verified
-compare-and-replace like Linux's `FIDEDUPERANGE`, file locks are advisory so a writer
-that does not take them is not stopped, and the kernel's file leases are private to
-Apple. So the risk is reduced as far as public APIs allow, not removed.
+**`--apply` reduces the risk of concurrent writes on live trees.** macOS has no
+kernel-verified compare-and-replace like Linux's `FIDEDUPERANGE`, file locks are
+advisory so a writer that does not take them is not stopped, and the kernel's file
+leases are private to Apple.
 
 What the apply does:
 
-- Skips any file a process already holds open for writing or has mapped writable.
-- Swaps first and checks afterwards. Once swapped, the original has no name in your
-  tree, so no new writer can reach it, and any writer left is one a scan can see.
-- Deletes the original only if that scan finds no writer and its bytes still match.
-  Otherwise it is swapped back and your file is exactly as it was.
-- Refuses to run if it cannot prove, on your macOS version, that the scan works.
+- Skips files the scan finds open for writing or mapped writable.
+- Swaps first and checks afterwards. The original moves into the work directory,
+  but a hard link created after the final link-count check can still reach it.
+- Scans for writers after the swap. If the writer and file checks pass and the
+  path still appears to hold the unchanged clone, it compares the data forks.
+  A byte mismatch can come from either file. A failed check can restore the
+  original or leave it in the work directory for recovery. Restoring it keeps
+  the clone in the work directory, with a warning, when that scan found a
+  process holding the clone open for writing or could not be relied on (see
+  below). Otherwise it can discard changes to the clone if its recorded file
+  state still matches, or unlink it while a writer that scan did not find
+  still uses it: one that opened it after the scan, one in a process a run
+  without root could not read, or one writing through a
+  mapping after closing its descriptor. If the live path changed, was
+  replaced or is missing, settlement deletes a displaced original that passes
+  the sampled checks without comparing its data fork.
+- Refuses to apply if the startup writer-scan probe fails.
 
 What can still go wrong:
 
@@ -176,33 +191,57 @@ What can still go wrong:
   either after the swap is lost.
 - **A file mapped writable, with its descriptor closed, after the last full scan.**
   Open descriptors are checked for every batch, but walking memory maps takes seconds,
-  so that runs every few minutes. A write through such a mapping after the swap is
-  lost if the byte compare has already passed.
-- **Running without root.** Other users' and system processes cannot be inspected, so
-  their writes are not detected. The summary says so. Use `sudo` for the full check.
-- **Reads during a swap.** For a fraction of a second a reader of the path can see the
-  version from before a concurrent write, until that swap is undone.
+  so that runs every few minutes. A write through such a mapping after the swap
+  can be lost after a byte compare, or without a comparison if the live path
+  no longer matches the saved clone and the scan and file checks miss the write.
+- **Running without root.** A run can miss writes from any process it cannot
+  read, whoever owns it, which includes other users' and system processes.
+  Root is expected to read every process, and a root run that cannot read one
+  stops and says so. The scan at settlement still checks only open
+  descriptors.
+- **Reads during a swap.** Until a swap is settled, a reader of the path can see the
+  version from before a concurrent write. That is normally a fraction of a
+  second, but the run checks only between steps. Cloning and comparing a large
+  file or waiting for a worker's chunk of inspections can add its own length.
+  Settling a batch compares each swap's bytes in turn, so large files settled
+  first add theirs.
 
 Three outcomes need your attention, and the run reports each, with or without
-`--verbose`:
+`--verbose`. The plan and engine diagnostics display literal backslashes as
+`\\` and control characters as escapes such as `\n`. Use the actual filename
+when opening a path from a diagnostic. Save stderr for these recovery paths
+when recording any apply, even if the command exits successfully.
 
-- **`warning: ... Check <path>`**: two writers changed a file from both sides of a
-  swap. Neither version is deleted; one stays in the work directory
-  (`<scope>/.apfsdedupe-work`) for you to compare. A file left there by a crash is
-  kept and reported the same way. Check that directory only once no run is using
+- **`warning: ... Check <path>`**: a swap could not be settled or cleaned up.
+  Check the named file in the work directory (`<scope>/.apfsdedupe-work`) for
+  data that may be missing from the live path. Startup also reports leftover
+  files in that directory. Check that directory only once no run is using
   it: a run in progress keeps its displaced originals there. A run also holds
   the directory while it applies, so a second `--apply` over the same scope whose
   engine finds it held, when it comes to apply, stops with a note and changes
   nothing; leave the directory in place while runs are going, since a replaced
-  one is not the one they hold.
+  one is not the one they hold. A kept file can still be open in the process
+  that was writing it, whether you learn of the file from its warning or from
+  the startup report, and that process can go on writing to it: wait until it
+  has released the file before relying on its contents or removing it.
+  `lsof <path>`, run as the user the apply ran as, is one way to look for
+  holders.
 - **`warning: ... could not remove the unused clone <path>`**: a copy made for a
   swap that did not happen, which something prevented the run from deleting. It
-  never replaced your file and holds only the canonical's bytes; delete it once
-  no run is using the work directory (`chflags nouchg` and `chmod -N` first if it
-  is protected).
-- **`warning: running as root, but N process(es) could not be checked`**: this should
-  not happen. The run names each process and why, and restores anything it could not
-  verify, so nothing is lost and it reclaims less. Please report it.
+  never replaced your file, but may hold metadata copied from the duplicate.
+  With no run using the work directory, confirm that any data and metadata you
+  need are available elsewhere before clearing protections or removing it.
+- **`warning: a scan for open files could not be relied on`**: this should not
+  happen. The scan could not list processes, which leaves every file unchecked
+  whoever runs it, or a run as root could not read a process. The run replaces
+  no more files from then on and says so on stderr at that point. Each swap it
+  could not verify is put back or kept, with its own `warning: ... Check <path>`
+  line, and the files it did not try are left as they were for a later run.
+  The summary repeats the warning with the reason, or the affected processes
+  up to a reporting limit. Check every reported work path, and please report
+  the warning. The engine exits with status 71 and `apfs-dedupe.sh` passes it
+  through, so a script can tell that swapping stopped. A scheduled job ends
+  with that status too, and launchd runs it again at its next scheduled time.
 
 `--exclude` is the only complete protection for a tree: a file a run does not touch
 cannot be affected. For most trees that should not be necessary. It decides what a
@@ -212,14 +251,15 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 ## Requirements
 
 Requires macOS on Apple silicon (APFS), `fclones`, and **Python 3.12 or newer**
-(for example `brew install python`). Both `apfs-dedupe.sh` and
-`install-daily.sh` take `python3` from `PATH` when it is new enough, and
+(for example `brew install python`). CLI and per-user scheduling take
+`python3` from `PATH` when it is new enough, and
 otherwise look for one in Homebrew's prefixes (`/opt/homebrew/bin`, then
 `/usr/local/bin`). The `/usr/bin/python3` macOS ships is older; if nothing newer
 is found, both refuse with a message naming where they looked. `--apply` additionally requires **macOS
 15+**: it uses `CLONE_NOFOLLOW_ANY` for symlink-safe path resolution, which
 Apple's headers first define in macOS 15, and refuses to run on older systems.
 Dry-run uses none of that and works on any macOS version.
+Every scope must be on an APFS volume, including in dry-run mode.
 
 ## Usage
 
@@ -229,7 +269,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
 ```
 
 - `--scope PATH` - narrow the scan if you want (default `/Users`, which covers
-  every user; deduping across users is safe - see above). Repeatable to dedupe
+  every user; see [Safety](#safety) for apply limits). Repeatable to dedupe
   across multiple directories on the same APFS volume (the work directory sits
   under the first scope, and an `--apply` run refuses one that carries ACL
   entries, which it can inherit from an inheritable entry on that scope). A
@@ -238,7 +278,8 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   keeps there while it swaps. Do
   not point a root `--apply` run at a volume set to "Ignore ownership on this
   volume": macOS can then treat another local user as the owner of the work
-  directory.
+  directory. On case-insensitive APFS, pass the target directory with its
+  on-disk capitalization so the prefilter can match case-sensitive exclusions.
 - `--min SIZE` - ignore files smaller than this (default `1M`). A bare number is
   **bytes** (`--min 100000` ~ 98 KiB); add a suffix for units - `500K`, `1M`,
   `2G` (decimal) or `KiB`/`MiB`/`GiB` (binary). The default bounds _work_, not
@@ -249,8 +290,15 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   small content-addressed files (git objects, build caches) where savings
   concentrate there get deduped too. Scans and clones far more files; an explicit
   `--min` overrides it.
-- `--exclude GLOB` - skip paths matching `GLOB`, e.g. `--exclude '*.iso'`; quote it
-  so your shell doesn't expand it first. Repeatable.
+- `--exclude GLOB` - pass a path glob to `fclones`. A bare `*.iso` starts at the
+  working directory. Use `--exclude '**/*.iso'` to match nested ISO paths.
+  `fclones` also checks prefixes when opening a directory or an individual
+  path supplied by the prefilter. For example, it can skip `archive.iso.bak`
+  in those cases. Quote the glob so your shell doesn't expand it first.
+  For an absolute glob, use the target's on-disk path directly, including
+  when you normally reach it through a symlink. Escape any literal glob
+  characters in its prefix, for example
+  `--exclude '/Users/me/Projects \[Old\]/protected/**'`. Repeatable.
 - `--allow-root` - permit scanning `/` or the data-volume root (refused by default;
   the tool is meant for `/Users`).
 - `--include-cloud` - also scan cloud-backed roots (iCloud Drive,
@@ -284,7 +332,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   with or without `.generating`), then `db`, then `conf`, never following a
   link and never anything else in the directory. The same cache
   serves anyone who runs `fclones --cache` by hand, so their next run is cold
-  too. `install-daily.sh --uninstall` removes the same files and leaves the
+  too. Uninstall with a usable toolchain removes the same files and leaves the
   emptied directory. A run or an uninstall that finds the cache in use, or
   finds something there it would not remove where `fclones` expects its own
   files, leaves the cache as it is. One case is not ruled out: an
@@ -333,7 +381,7 @@ summary or snapshot advice, and exits 0 (see `--no-cache`):
 
 ```sh
 ./apfs-dedupe.sh > plan.txt                      # dry-run plan + summary saved; progress on screen
-./apfs-dedupe.sh --apply --verbose > clones.txt   # full per-file apply record on disk
+./apfs-dedupe.sh --apply --verbose > clones.txt 2> apply-diagnostics.txt
 ./apfs-dedupe.sh --verbose ...                    # also list every skipped file (else summarized)
 ```
 
@@ -365,6 +413,14 @@ tool prints this reminder when local snapshots are present (a note only - it nev
 deletes snapshots; that's your call).
 
 ## Schedule a daily run
+
+If launchd fails to unload an existing job, `--uninstall` keeps its plist and
+reports the error so you can retry. An already absent job can still be cleaned up.
+Run a per-user uninstall as the account that installed the agent. If launchd
+cannot inspect the agent from an SSH session, retry after logging in at the GUI.
+
+Installation and `--print` require macOS 15 or newer, APFS scopes, and
+`fclones` available to the scheduled job.
 
 `install-daily.sh` sets up a scheduled run so duplicates created since the last
 run are reclaimed automatically.
@@ -404,11 +460,12 @@ the run happens at the next wake.
 over all of `/Users`, covering every account:
 
 ```sh
-sudo ./install-daily.sh --system                 # scope defaults to /Users, --min 1M
-sudo ./install-daily.sh --system --min 1         # scan every non-empty file
-sudo ./install-daily.sh --system --exclude GLOB  # never clone paths matching GLOB (repeatable)
-./install-daily.sh --system --print              # preview what would be installed; install nothing
-sudo ./install-daily.sh --system --uninstall     # remove it
+# Example from a protected checkout with a versioned Python.org installation.
+export APFS_DEDUPE_PYTHON_ROOT=/Library/Frameworks/Python.framework/Versions/3.14
+export APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON_ROOT/bin/python3.14" APFS_DEDUPE_FCLONES=/Library/apfs-dedupe/bin/fclones
+./install-daily.sh --system --print
+sudo APFS_DEDUPE_PYTHON_ROOT="$APFS_DEDUPE_PYTHON_ROOT" APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON" APFS_DEDUPE_FCLONES="$APFS_DEDUPE_FCLONES" ./install-daily.sh --system
+sudo ./install-daily.sh --system --uninstall
 ```
 
 It runs **as root** whether or not anyone is logged in, writes
@@ -420,28 +477,36 @@ that log size-capped and gzipped - macOS's own rotator, with archives kept
 `root:wheel 0600` like the log itself. `--uninstall` leaves the log and its
 archives in place. The default system floor is `--min 1M` for
 whole-machine recurring runs; pass `--min 1` if you want the daemon to scan every
-non-empty file daily.
+non-empty file daily. If a [writer scan cannot be relied on](#concurrent-writers),
+launchd records 71 as the daemon's exit status for that run.
 
-Under `sudo`, `PATH` leaves out Homebrew's prefixes, so `python3` there is the
-system's older one. The installer then takes the first Python 3.12 or newer in
-`/opt/homebrew/bin` or `/usr/local/bin` instead, and records that interpreter's
-absolute path in the job, so no `PATH` needs passing through `sudo`.
+Use absolute paths to CPython 3.12+ and native fclones. The Python installation
+directory cannot contain a colon.
 
-Known limitation: `--system` stores this checkout's script path, the installer
-shell's `fclones` search path and the absolute path of its `python3` in a root
-daemon. The job runs the engine with that `python3`, since launchd's `PATH` can
-lead to an older one; re-run the installer after moving to another Python. That is appropriate for a
-self-managed personal machine or trusted CI host; a future hardening pass can
-require root-owned, non-group/world-writable tool paths before aiming this at
-adversarial multi-user machines.
+The installer checks that the wrapper, its `lib/` tree, the Python installation,
+fclones, and their parent paths are root-owned on the startup disk, without
+group or other writes or ACLs. The system job sets Python's home to the checked
+installation and passes `-S` to skip automatic site processing. Trust the
+installer you invoke with `sudo` and the supplied binaries, including their build
+and path configuration and any dependencies they load outside the checked trees.
+
+Before updating Python in place, successfully uninstall the job with
+`sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant
+group writes. Restore the protections and preview before reinstalling.
+
+A preflight refusal leaves the existing job in place. System removal works
+without the old tools. It clears the root cache only when supplied with a trusted
+deployment and Python.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
-into the job and passed to the CLI's own `--exclude`, on top of the defaults above.
+into the job and passed to the CLI's own `--exclude`, on top of the defaults
+above. Follow the [scope spelling and absolute glob guidance](#usage) for
+scheduled scopes too.
 It is the one complete protection against [concurrent writers](#concurrent-writers),
 and the fix for a tree another process reads while a scheduled run is still going. A
-clone replaces each duplicate with a new inode and a fresh ctime, keeping
-its bytes, mtime, and the rest of its metadata, so a tool that compares inode or
-ctime to spot edits reads every replaced file as edited. Bazel is one: its
+clone replaces each duplicate with a new inode and a fresh ctime, so a tool that
+compares inode or ctime to spot edits reads a replacement as an edit even when
+its bytes and mtime are unchanged. Bazel is one: its
 `--guard_against_concurrent_changes` check refuses to upload an action's result
 to a cache when a source file among the action's inputs was replaced during the
 build, so a sweep that overlaps a build costs that build its cache writes.

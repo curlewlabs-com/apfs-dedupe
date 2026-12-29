@@ -21,16 +21,17 @@ dirfd = open(dirname(dup), O_NOFOLLOW_ANY | O_DIRECTORY)  # no symlink in any co
 clonefileat(canonical -> work:tmp, CLONE_NOFOLLOW_ANY)    # tmp = shared extents
 compare(tmp, dup)                                         # current bytes still match
 fcopyfile(open(dirfd:dup) -> open(work:tmp), COPYFILE_METADATA)   # dup's own metadata
+fsetattrlist(work:tmp, ATTR_CMN_CRTIME)                   # and its creation time
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP)         # atomic exchange
-scan every process for writers                            # once per batch
-compare(work:tmp, dirfd:dup)                              # the original is unchanged
-unlinkat(work:tmp)                                        # or swap back
+scan for writers                                          # once per batch
+compare(work:tmp, dirfd:dup)                              # if the original passes checks and the path matches the clone
+unlinkat(work:tmp)                                        # if the original passes settlement checks
 ```
 
 `work` is a private directory under the scan scope. The engine owns the order
 above. The [native bindings](../lib/apfs_syscalls.py) own fd-relative file
 operations, and the [writer scan](../lib/writer_scan.py) owns process inspection
-and the startup probe that verifies it. See
+and the startup probe. See
 [Concurrent writers](#concurrent-writers) for why the checks follow the swap.
 
 Three properties fall out of this ordering that `fclones dedupe` does not have on
@@ -44,21 +45,31 @@ then deletes the saved-aside copy. Between the rename and the clone the path has
 no file - observable by a concurrent reader, and left that way across a crash in
 that interval (the data is stranded under a temp name).
 
-Cloning into a temp and then atomically exchanging it with the duplicate inverts
-this: the duplicate's path always resolves to either the old file or the new clone,
-never nothing, and a crash at any point leaves both versions on disk. This is
-strictly safer on both the concurrent-reader and crash-recovery axes. A plain
-`rename(2)` would be enough for those two. `RENAME_SWAP` is here for the third axis,
-concurrent writers: it keeps the displaced file, so a swap can be verified and undone.
+Cloning into a temp and atomically exchanging it with the duplicate keeps the
+live path present during the swap. A crash during a pending swap can leave the
+displaced file in the work directory. Once settlement removes it, the swap no
+longer has that recovery copy. `RENAME_SWAP` keeps the displaced file available
+for settlement checks and possible rollback.
 
-### 2. Metadata-complete, including ACLs
+### 2. Copying the duplicate's metadata, including ACLs
 
 `clonefile(2)` gives the clone the **source's** metadata, but we want the
 duplicate's own (owner, mode, times, and - the part the other tools drop - its
 ACL). macOS `fcopyfile(3)` with `COPYFILE_METADATA` (`= COPYFILE_ACL | COPYFILE_STAT
-| COPYFILE_XATTR`, no `COPYFILE_DATA`) replicates all of that between the open
-file descriptors in one call without touching the data. That single call is what
-closes the ACL gap.
+| COPYFILE_XATTR`, no `COPYFILE_DATA`) copies metadata between the open file
+descriptors before the swap. This carries the ACL without copying the data fork.
+See [Safety](../README.md#safety) for edits that can arrive after the copy.
+
+`COPYFILE_STAT` carries the access and modification times but not the creation
+time, which the clone has from the canonical. The engine reads the duplicate's
+with `fgetattrlist(2)` and sets it on the clone with `fsetattrlist(2)`, after
+the copy: a modification time set earlier than a file's creation time moves
+the creation time back to it. If the duplicate's ACL denies changing attributes
+to the user running the apply, the ACL is on the clone by then and that call
+fails, as the copy's own setting of the times silently has, so the duplicate
+is skipped instead of taking the canonical's times, and counted as protected,
+since no grant of disk access would change that. Root is not bound by the
+entry.
 
 ### 3. Fail-safe
 
@@ -149,9 +160,8 @@ last word, because a write can land after it, which is the next section's subjec
 
 ## Concurrent writers
 
-The apply runs as root over live trees, so another process may write to a duplicate
-at any moment. This is closed as far as macOS allows. It is not closed completely,
-and this section says exactly what remains.
+The apply runs over live trees, so another process may write to a duplicate at
+any moment. The swap and the checks that follow reduce that risk.
 
 **What a compare alone leaves open.** A compare followed by a plain rename has two
 holes. A write or a replacement landing between the two is overwritten with old bytes,
@@ -169,8 +179,9 @@ conflicting writer wait, but it requires the private
 `com.apple.private.vfs.file-leases` entitlement and returns `EPERM` otherwise, root
 included. A process scan before the swap is racy for the same reason a compare is.
 
-**The order that works: swap, then check.** After the swap the original is in the
-private work directory, with no name in the user's tree, so nothing new can open it.
+**Swap, then check.** After the swap the original is in the private work
+directory. A hard link created after the final link-count check can still give a
+writer a name for the original, even after the writer scan has run.
 Private means owned by the running user, mode 0700, and no ACL entries: an entry,
 set on the directory or inherited from the one above when it was made, can let
 another user into a 0700 directory, so a work directory with any is refused and
@@ -185,55 +196,113 @@ out engines that take the lock, on the directory as it stands: an engine from
 before the lock does not take it, and a directory replaced during a run is
 another one to lock, so what a run finds there at startup is still reported as
 possibly belonging to a run in progress.
-Anyone still able to write it already holds it, and those holders are visible to
-`libproc`, so a scan taken after the swap cannot go stale. Each pending swap settles
-against one scan:
+Each pending swap settles against one scan after the swap:
 
-| Original                          | Path                   | Action                                    |
-| --------------------------------- | ---------------------- | ----------------------------------------- |
-| Unchanged, no writer, bytes match | Still the clone        | Delete the original: success              |
-| Written, held, or unverifiable    | Still the clone        | Swap back                                 |
-| Unchanged, no writer              | Written since the swap | Delete the original: the new write stands |
-| Written, held, or unverifiable    | Written since the swap | Keep both and warn                        |
+| Original checks                              | Live path                      | Action                                      |
+| -------------------------------------------- | ------------------------------ | ------------------------------------------- |
+| No change or writer found, bytes match       | Matches the saved clone state  | Delete the original: success                |
+| Changed, held, unverifiable, or bytes differ | Matches the saved clone state  | Swap back, then check the clone for cleanup |
+| No change or writer found                    | Modified, replaced, or missing | Delete the original without a byte compare  |
+| Written, held, or unverifiable               | Modified, replaced, or missing | Keep the original for recovery and warn     |
 
-The byte compare runs because a write through a mapping reaches `mtime` late, so ids
-alone can miss it. A run never deletes a file it has not verified.
+If the writer and file checks pass and the path still appears to hold the
+unchanged clone, the engine compares data forks because a write through a
+mapping reaches `mtime` late. A byte mismatch can come from either inode, and
+settlement attempts to swap back in either case. Before it does, it reads the
+path again, and if a file has been saved over it since, it leaves that file at
+the path and keeps the original with a warning; a save in the instant between
+that read and the swap, which goes by name, is still moved into the work
+directory and kept there with a warning. When rolling back, the engine
+keeps the clone in the work directory and warns if the batch's scan found a
+process holding it open for writing: the recorded state shows only writes
+already made, and that descriptor can write after the rollback. It keeps the
+clone too whenever the scan could not be relied on (below): a scan that could
+not list processes read none of them, and the process a root scan could not
+read may be the one holding the clone. Otherwise, if the clone's recorded
+inode, mtime and size still match, the engine removes its name. That can
+discard changes already made to the clone, and it makes later writes
+unreachable for a writer that scan did not find: a descriptor opened after the
+scan, one held by a process a run without root could not read, or a writable
+mapping whose descriptor is closed. A kept file's warning says why it was
+kept: a writer seen on it, a scan that could not be relied on, or a change. See
+[Safety](../README.md#safety) for the metadata and hard-link races these checks
+can miss.
 
 **Batching.** A scan costs tens of milliseconds from Python, and a first run over a
 large tree can swap millions of files, so one scan per file could add a day. Swaps
 settle in batches instead, bounded in count (each holds a directory fd, and launchd's
 default limit is low) and in time. The time bound is what keeps the unverified window
-short, and it also sets the cost: a run that is steadily swapping settles several
-times a second, so on a large tree the scan is a noticeable share of the apply, about
-a tenth in one profile of a 4.7M-file run.
+short. The run checks both bounds before each duplicate and before it takes each
+file's inspection, so a batch settles once its time is up whether or not another
+swap follows, but only between steps: the one in progress can add its length. That
+is a duplicate's own steps, its clone and byte compares above all, which for a large
+file can take longer than the bound, or a wait for inspection. With threaded
+inspection, the first result from a worker's chunk waits for that whole chunk.
+The look before a swap adds nothing, since the batch is settled before it. All of
+that bounds when settlement starts; the settlement itself then compares each swap's
+bytes in turn, so in a batch of large files the last swap also waits for the
+compares before it. The time bound also sets the cost: a run that is steadily
+swapping settles several times a second, so on a large tree the scan is a noticeable
+share of the apply, about a tenth in one profile of a 4.7M-file run.
 
 **Writable mappings.** A process can map a file, close the descriptor, and keep
 writing, which a descriptor scan cannot see. Walking every process's memory map takes
-seconds, so it runs at the start and every few minutes, and a duplicate found mapped
-writable is skipped. Private mappings count too: separating them gains little and the
-only cost is leaving an in-use file for another night.
+seconds, so it runs at the start and every few minutes, as the look before a swap,
+and a duplicate found mapped writable is skipped. The batch waiting to settle is
+settled first, so the look has nothing pending: every swap settles against a
+descriptor scan made after it, and the look only decides what may be swapped. A
+file mapped writable after one look, with its descriptor closed, goes unseen until
+the next (see What remains). Private mappings count too: separating them gains
+little and the only cost is leaving an in-use file for another night.
 
-**Blind spots are never silent.** The structs `libproc` returns are parsed by offset,
-and a layout change in a future macOS would make the scan quietly report nothing, so
-every `--apply` first proves the scan can see a real writer and a real mapping, and
-refuses to run if it cannot. As root every process should be readable. One that is not
-is named in the summary with its reason, and every swap in that batch is undone rather
-than trusted. Without root other users' processes cannot be read at all, and refusing
-would make per-user runs useless, so the run proceeds and the summary states the cost.
+**Reported blind spots.** The structs `libproc` returns are parsed by offset,
+and a layout change in a future macOS could make the scan report nothing. Apply
+refuses to run if its startup writer-scan probe fails. The mapping probe closes its
+file descriptor so descriptor detection cannot mask a broken map walk.
+Without root other users' processes cannot be read at all, and refusing would
+make per-user runs useless, so a run without root proceeds past any process it
+could not read, whoever owns it, and the summary states how many. Otherwise a scan
+cannot be relied on: one that could not list the processes read none of them, the
+run's own user's included, so its empty answer is no evidence that nothing is open,
+whoever runs it; and as root every process should be readable, so one that is not
+may hold any file. The map walk of a process counts as unread unless it ends where
+the kernel says the map ends or the process has gone.
+
+The first scan that cannot be relied on, whether the look before a swap or the
+scan made for a batch, ends swapping for the run. A look has nothing pending; the
+swaps pending at a batch's scan are settled against it as unverified, which puts
+each original back, or keeps it where the path has changed, and keeps each clone,
+each with a warning. Whatever made the scan unusable is likely to last, so a later
+swap could only be put back, and each swap and undo is a window in which a write to
+the file can be lost. The run logs the stop on stderr when it happens, goes on to count the
+duplicates it does not try, and leaves them for a later run. It does not scan
+again to see whether the fault has gone: that would be a retry policy for a
+fault that should not happen at all. The summary repeats the warning with the
+reason, or the processes up to its reporting limit, and points to the per-file
+warnings rather than saying what was or was not lost.
+
+A run that stopped swapping still prints its summary, then exits with status
+71 (`EX_OSERR` in `sysexits.h`) where a run that did not stop exits 0, so
+a caller that reads only the status can tell the two apart. `apfs-dedupe.sh`
+passes it on as it does any engine failure, without the snapshot advice. The
+scheduled job has no restart rule, so launchd records the status and the next
+attempt is the next scheduled run. A run without root that listed the processes
+and failed only to read some of them is not this case and exits 0.
 
 **What remains.** Each of these can still lose a write:
 
 - A holder the scan cannot see: a descriptor in flight between processes during the
   scan, or a kernel-side holder such as a mounted disk image.
 - A file mapped writable after the last full scan with its descriptor already closed,
-  if a write through the mapping lands after the byte compare.
+  if a write through the mapping lands after the byte compare or the live
+  path stops matching the saved clone and settlement skips the comparison.
 - Any process a non-root run could not inspect.
 
-A reader of the path can also see the pre-write version for a fraction of a second
-before an undo. `--exclude` is the only complete protection, because it keeps a run
-away from cloning a tree entirely. It does not cover `fclones`' hash cache, which
-a run writes and clears past 4 GiB even inside a scope or an excluded tree;
-`--no-cache` does.
+A reader of the path can also see the pre-write version until a swap is settled
+and undone, which is as long as its batch waits and its settlement takes.
+`--exclude` is the only complete protection, because it keeps a run away from
+cloning a tree entirely. It does not cover `fclones`' hash cache, which a run writes
+and clears past 4 GiB even inside a scope or an excluded tree; `--no-cache` does.
 
 ## Inspecting on threads
 
@@ -252,9 +321,11 @@ notice is worth more than a shorter one.
 the apply reaches it. That is harmless for the skip decisions: a file wrongly skipped
 is picked up on the next run. It is not harmless for anything else, so a duplicate on
 its way to a swap gets a fresh `lstat` on the main thread and its checks run again.
-`in_use` goes by inode and is the only check that sees a writer whose fd is closed, so
-a stale inode there would miss it. Most duplicates never reach that line, so this
-gives back little of the speedup.
+`refuses` goes by inode and is the only check that sees a writer whose fd is closed, so
+a stale inode there would miss it. For the same reason the swap goes ahead only if
+the duplicate it opens is still the inode those checks judged: a file saved over the
+path since then is left for the next run. Most duplicates never reach that line, so
+this gives back little of the speedup.
 
 **Inspection stays close behind the apply.** Work is handed out in small tasks with a
 bounded queue, in file order rather than by group, since one group can hold most of a
@@ -349,8 +420,8 @@ under `--no-cache`, which apply the same checks and order as the clear. No user 
 design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
 same files under the same lock (`cache_lock.py --clear`) and leaves the emptied
-directory: the user's `~/Library/Caches/fclones`, or root's,
-`/var/root/Library/Caches/fclones`, for the daemon. The wrapper and the
+directory: the user's `~/Library/Caches/fclones` or, with trusted tools, root's
+`/var/root/Library/Caches/fclones`. The wrapper and the
 installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
@@ -368,10 +439,11 @@ listing, stops there with a note on stderr, no plan or summary and exit status
 directory, where the second could take the first one's displaced originals for
 leftovers. The lock is held only while `fclones` hashes. An `--apply` over the
 same first scope whose engine finds another run holding the work directory when
-it comes to apply is stopped by that directory's own lock, described under "The
-order that works" below; a dry-run never takes that lock. A run that cannot take
-the lock at all hashes without the cache. Locking the directory rather than a
-file beside it adds nothing to the tree for a scan to find. The lock follows the
+it comes to apply is stopped by that directory's own lock, described under
+[Concurrent writers](#concurrent-writers). A dry-run never takes that lock.
+A run that cannot take the cache lock at all hashes without the cache. Locking
+the directory rather than a file beside it adds nothing to the tree for a scan
+to find. The lock follows the
 directory it opened, so deleting or replacing the cache directory while a run
 uses it would let the next run lock a new directory while the old database is
 still open. That is why clearing unlinks files inside the directory it holds
@@ -407,8 +479,8 @@ its size in the scope, a hard link (`fclones` treats links as one file), a
 compressed file (decmpfs keeps the bytes outside the data stream), a dataless one,
 one below `--min` under the larger of its two readings, and one whose path might
 match an `--exclude`. A dirty page of a file mapped writable is not in either file's
-stream until it is written back, the same blind spot the extent map has, and the
-apply's writer scan covers it in the same way.
+stream until it is written back, the same blind spot the extent map has. See
+[Concurrent writers](#concurrent-writers) for when apply checks writable mappings.
 
 `fclones` still applies every filter (`--exclude`, `--min`, `--one-fs`) to what it
 is given on `--stdin`; the prefilter only decides what to give it. The two places
@@ -603,14 +675,13 @@ Documents`), third-party File Providers (`~/Library/CloudStorage`), and Photos
   them, trading a much larger scan-and-clone count for that reclaim. An explicit
   `--min` always overrides the preset.
 - **Whole-`/Users`, across users, in one pass - the intended default.** It is
-  safe because the apply restores each _replaced_ file's own owner/mode/ACL and
-  never modifies the canonical, so every file keeps its identity and only physical
-  extents are shared. Copy-on-write means a later write diverges rather than
-  corrupting a twin; grouped files are byte-identical already, so shared storage
-  exposes nothing new (access stays gated by each file's own permissions); and it
-  does not matter which file is chosen as canonical, since each replaced file's
-  metadata is restored from itself. `clonefile` is same-volume only and `/Users`
-  is one APFS volume, so there is no cross-volume hazard either.
+  subject to the [Safety](../README.md#safety) limits. Apply copies the
+  duplicate's owner, mode, and ACL before swapping and leaves the canonical
+  alone. The replacement uses the permissions copied before the swap, so a later
+  ACL edit can be lost. The already byte-identical files share only physical
+  extents. Copy-on-write means a later write diverges rather than corrupting a twin.
+  `clonefile` is same-volume only and `/Users` is one APFS volume, so there is no
+  cross-volume hazard either.
 - **Refuses whole-machine roots.** `--scope /` and the data-volume root
   (`/System/Volumes/Data`) are rejected unless `--allow-root`, to keep the tool
   aimed at user data. A scope is matched to them by device and inode, so a case

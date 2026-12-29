@@ -5,9 +5,8 @@
 # invariant that is the whole reason this tool exists rather than `fclones
 # dedupe` -- metadata/ACL fidelity, the dry-run contract, fail-safe on locked
 # files, and the false-equal guard. They drive lib/apply.py with hand-built
-# fclones-shaped JSON so the apply is exercised directly. One wrapper smoke uses
-# real fclones to pin the external JSON/argv contract without duplicating the
-# apply-engine safety suite.
+# fclones-shaped JSON so the apply is exercised directly. The wrapper cases
+# use real fclones to pin the external JSON/argv contract.
 #
 # Runs as the invoking user (no sudo); scratch lives on the APFS data volume
 # so clonefile actually shares extents.
@@ -25,8 +24,12 @@ WORK=$(mktemp -d /private/tmp/apfsdedupe-test.XXXXXX)
 HOME="$WORK/home"
 mkdir -p "$HOME"
 export HOME
+FAT_MOUNT=""
 # shellcheck disable=SC2329  # invoked indirectly via the trap below
 cleanup() {
+    if [ -n "$FAT_MOUNT" ]; then
+        /usr/bin/hdiutil detach -quiet "$FAT_MOUNT" || return 1
+    fi
     chflags -R nouchg "$WORK" 2>/dev/null || true
     rm -rf "$WORK"
 }
@@ -54,6 +57,7 @@ report() { # report CANONICAL DUP  ->  fclones-shaped JSON on stdout
 ino() { stat -f '%i' "$1"; }
 perms() { stat -f '%Lp' "$1"; }
 mtime() { stat -f '%m' "$1"; }
+born() { stat -f '%B' "$1"; }
 
 # Exercise the standalone entry points from a clean checkout. With an
 # isolated import path, a file next to the engine cannot shadow the stdlib.
@@ -89,20 +93,51 @@ chmod 644 "$d/canon"
 chmod 600 "$d/dup"
 xattr -w com.example.tag DUPVAL "$d/dup"
 chmod +a "everyone allow read" "$d/dup"
+# A creation time that is neither the canonical's nor the duplicate's own
+# modification time. A clone starts with its source's, and setting an older
+# modification time on it drags the creation time back to that, so either of
+# those showing up after the apply is the clone's, not the duplicate's.
+touch -t 201901010101 "$d/dup"
 touch -t 202001010101 "$d/dup"
 ino_before=$(ino "$d/dup")
 mt_before=$(mtime "$d/dup")
+born_before=$(born "$d/dup")
 report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 
 if [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
 if cmp -s "$d/canon" "$d/dup"; then pass "apply: content identical after clone"; else fail "apply: content differs after clone"; fi
 assert_eq "apply: mode preserved" "$(perms "$d/dup")" "600"
 assert_eq "apply: mtime preserved" "$(mtime "$d/dup")" "$mt_before"
+assert_eq "apply: creation time preserved" "$(born "$d/dup")" "$born_before"
 assert_eq "apply: xattr preserved" "$(xattr -p com.example.tag "$d/dup" 2>/dev/null)" "DUPVAL"
 case "$(ls -le "$d/dup")" in
     *"allow read"*) pass "apply: ACL preserved (the headline guarantee)" ;;
     *) fail "apply: ACL was dropped" ;;
 esac
+
+# An ACL that denies changing the duplicate's attributes reaches the clone
+# with the rest of the metadata, and then none of the duplicate's times can be
+# set on it. Swapping that clone in would give the file the canonical's times
+# without a word, so the file must come out with its own: left alone, or
+# cloned by a root run, which the entry does not bind.
+d="$WORK/meta-deny"
+mkdir "$d"
+head -c 1048576 /dev/urandom >"$d/canon"
+cp "$d/canon" "$d/dup"
+touch -t 201901010101 "$d/dup"
+touch -t 202001010101 "$d/dup"
+chmod +a "everyone deny writeattr" "$d/dup"
+times_before="$(born "$d/dup") $(mtime "$d/dup")"
+out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1)
+assert_eq "apply: an ACL denying attribute changes does not cost the file its times" \
+    "$(born "$d/dup") $(mtime "$d/dup")" "$times_before"
+# Full Disk Access cannot lift an ACL entry, so advising it would send the
+# operator after a grant that changes nothing.
+case "$out" in
+    *"Full Disk Access"*) fail "apply: an ACL denying attribute changes is not put down to disk access ($out)" ;;
+    *) pass "apply: an ACL denying attribute changes is not put down to disk access" ;;
+esac
+chmod -N "$d/dup"
 
 # ---- dry-run changes nothing ----
 d="$WORK/dry"
@@ -149,7 +184,7 @@ case "$err" in
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
 # The default summary counts it as protected, with that reason.
-protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)"
+protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
 summary_has_protected() { # summary_has_protected FILE  ->  one protected skip, with its reason
     grep -qxF "skipped: 1 files" "$1" && grep -qxF -- "$protected_label" "$1"
 }
@@ -620,6 +655,36 @@ else
     fail "excludes: glob was expanded against the cwd (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
 fi
 
+# Pin the documented recursive example against real fclones in both scan paths.
+# Separate pairs catch a regression that misses either the root or a subdirectory.
+d="$WORK/exclude-recursive"
+mkdir -p "$d/cwd" "$d/scope/nested"
+printf 'root disk image\n' >"$d/scope/root-a.iso"
+cp "$d/scope/root-a.iso" "$d/scope/root-b.iso"
+printf 'nested disk image\n' >"$d/scope/nested/nested-a.iso"
+cp "$d/scope/nested/nested-a.iso" "$d/scope/nested/nested-b.iso"
+printf 'other file\n' >"$d/scope/keep-a"
+cp "$d/scope/keep-a" "$d/scope/keep-b"
+cp -c "$d/scope/keep-a" "$d/scope/keep-c" # force the default scan through fclones --stdin
+for option in '' --no-prefilter; do
+    set -- --scope "$d/scope" --min 1 --no-cache
+    if [ -n "$option" ]; then
+        set -- "$@" "$option"
+    fi
+    out=$(cd "$d/cwd" && "$SCRIPT" "$@" --exclude='**/*.iso' 2>/dev/null)
+    case "$out" in
+        *"would clone "*".iso"*) fail "excludes: the recursive glob left an ISO in the plan ($option)" ;;
+        *"would clone "*"keep-a"*"keep-b"*) pass "excludes: the recursive glob excludes root and nested ISOs ($option)" ;;
+        *) fail "excludes: the duplicate control files did not reach the plan ($option)" ;;
+    esac
+    if [ -z "$option" ]; then
+        case "$out" in
+            *"not re-hashed:"*) ;;
+            *) fail "excludes: the prefiltered scan did not withhold the existing clone" ;;
+        esac
+    fi
+done
+
 # ---- install-daily.sh --exclude reaches fclones through the installed job ----
 # The installer writes each --exclude into the launchd job's ProgramArguments,
 # and the job's wrapper hands it on to fclones. A glob broken on the way - split
@@ -731,9 +796,10 @@ esac
 sudo_path="$d/old:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$d/brew"
 ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
+ln -s "$d/bin/fclones" "$d/brew/fclones"
 expected=$("$d/brew/python3" -c 'import sys; print(sys.executable)')
 rc=0
-env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --system --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
+env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
 recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job-sudo.plist" 2>/dev/null || true)
 assert_eq "interpreter: under a sudo PATH the installer records the python3 in a Homebrew prefix" "$rc:$recorded" "0:$expected"
 rm -f "$d/fclones-ran"
@@ -743,6 +809,168 @@ if [ "$rc" -eq 0 ] && [ -e "$d/fclones-ran" ]; then
     pass "interpreter: a job with no recorded interpreter runs with the python3 in a Homebrew prefix"
 else
     fail "interpreter: a job with no recorded interpreter did not run (rc=$rc)"
+fi
+
+# Run the scheduled wrapper with a recorded prefix so a job cannot fall back
+# to a different Python installation or use an inherited PYTHONHOME.
+d="$WORK/system-python"
+mkdir -p "$d/scope" "$d/empty-prefix"
+system_python=$(python3 -I -c 'import sys; print(sys.executable)')
+system_stdlib=$("$system_python" -I -c 'import sys; print(sys._stdlib_dir)')
+system_lib=$("$system_python" -I -c 'import sys; print(sys.platlibdir)')
+system_python_root="$d/python"
+fixture_stdlib="$system_python_root/$system_lib/${system_stdlib##*/}"
+site_packages="$fixture_stdlib/site-packages"
+mkdir -p "$site_packages"
+for module in "$system_stdlib"/*; do
+    case "${module##*/}" in
+        __pycache__ | site-packages | sitecustomize.py) continue ;;
+    esac
+    ln -s "$module" "$fixture_stdlib/"
+done
+# The inert hook leaves bytecode if startup loads it. Prove the fixture works
+# with site enabled before running the wrapper against the same installation.
+printf '%s\n' '# Scratch global site hook.' >"$site_packages/sitecustomize.py"
+/usr/bin/env -i PYTHONHOME="$system_python_root" "$system_python" -Ps -c 'pass'
+mv "$site_packages/__pycache__" "$d/site-hook-control"
+scanner=$(command -v fclones)
+printf 'a duplicate for the scheduled apply\n' >"$d/scope/a"
+cp "$d/scope/a" "$d/scope/b"
+original_pair="$(ino "$d/scope/a"):$(ino "$d/scope/b")"
+rc=0
+err=$(APFS_DEDUPE_PYTHON="$system_python" APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$d/empty-prefix" \
+    APFS_DEDUPE_FCLONES="$scanner" "$SCRIPT" --apply --min 1 --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    1:*"which does not run"*) pass "system Python: a missing standard library refuses to run" ;;
+    *) fail "system Python: a missing standard library did not stop startup (rc=$rc, $err)" ;;
+esac
+assert_eq "system Python: a failed startup leaves both files alone" \
+    "$(ino "$d/scope/a"):$(ino "$d/scope/b")" "$original_pair"
+if PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
+    APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$system_python_root" APFS_DEDUPE_FCLONES="$scanner" \
+    "$SCRIPT" --apply --min 1 --scope "$d/scope" >"$d/out" 2>"$d/err" \
+    && [ "$(ino "$d/scope/a"):$(ino "$d/scope/b")" != "$original_pair" ] \
+    && cmp -s "$d/scope/a" "$d/scope/b"; then
+    pass "system Python: the recorded prefix supports cached apply despite an inherited PYTHONHOME"
+else
+    fail "system Python: the recorded prefix did not complete a cached apply (got: $(cat "$d/err"))"
+fi
+if [ -e "$site_packages/__pycache__" ]; then
+    fail "system Python: the scheduled wrapper loaded a global site hook"
+else
+    pass "system Python: the scheduled wrapper skips global site hooks"
+fi
+
+# A preview is the same preflight a scheduled apply must pass before launchd
+# receives it, and lets the tests exercise rejection without installing a job.
+# Check the OS floor directly because the installer must use Apple's
+# version command even when tool directories are on its PATH.
+# shellcheck source=lib/apply_requirements.sh
+. "$HERE/../lib/apply_requirements.sh"
+for unsupported in 14.7 unknown; do
+    if macos_supports_apply "$unsupported"; then
+        fail "install preflight: the macOS floor accepts $unsupported"
+    else
+        pass "install preflight: the macOS floor rejects $unsupported"
+    fi
+done
+if macos_supports_apply 15.0; then
+    pass "install preflight: the macOS floor accepts 15.0"
+else
+    fail "install preflight: the macOS floor rejects 15.0"
+fi
+
+d="$WORK/install-requirements"
+mkdir -p "$d/scope" "$d/bin"
+test_python=$(python3 -c 'import sys; print(sys.executable)')
+expect_unschedulable() {
+    reason=$1
+    shift
+    rc=0
+    diagnostic=$("$@" 2>&1 >"$d/refused.plist") || rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -s "$d/refused.plist" ]; then
+        case "$diagnostic" in
+            *"$reason"*) pass "install preflight: refuses $reason" ;;
+            *) fail "install preflight: wrong diagnostic for $reason ($diagnostic)" ;;
+        esac
+    else
+        fail "install preflight: generated a job for $reason (rc=$rc, $diagnostic)"
+    fi
+}
+
+# The preview check should ignore the caller's Python module search path,
+# just as the scheduled command does.
+mkdir "$d/pythonpath"
+printf '%s\n' 'raise AssertionError("ctypes import was shadowed")' >"$d/pythonpath/ctypes.py"
+if PYTHONPATH="$d/pythonpath" APFS_DEDUPE_PYTHON="$test_python" \
+    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/isolated.plist"; then
+    pass "install preflight: the filesystem check ignores PYTHONPATH"
+else
+    fail "install preflight: PYTHONPATH affected the filesystem check"
+fi
+
+expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
+    "$HERE/../install-daily.sh" --print --scope "$d/scope"
+
+# A daemon preview should tell the operator what to configure before checking
+# the deployment or tool paths, even if only one setting is missing.
+system_settings_error='error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.'
+expect_unschedulable "$system_settings_error" \
+    env -u APFS_DEDUPE_PYTHON_ROOT -u APFS_DEDUPE_PYTHON -u APFS_DEDUPE_FCLONES \
+    "$HERE/../install-daily.sh" --system --print
+for missing in APFS_DEDUPE_PYTHON_ROOT APFS_DEDUPE_PYTHON APFS_DEDUPE_FCLONES; do
+    expect_unschedulable "$system_settings_error" env \
+        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
+        "$missing=" "$HERE/../install-daily.sh" --system --print
+done
+
+# A daemon must refuse before generating a job below an unsafe parent.
+expect_unsafe_daemon() {
+    expect_unschedulable "$1" env \
+        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
+        "$2" --system --print
+}
+cp "$HERE/../install-daily.sh" "$d/install-daily.sh"
+expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "$d/install-daily.sh"
+expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh"
+[ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unsafe_daemon 'unsafe --system path:' "$HERE/../install-daily.sh"
+
+# Pasting the hint from a different directory must still find the installer.
+# Use the scratch home and suppress launchctl so the real agent is untouched.
+installer_dir="$d/Operator's \$App Support"
+mkdir "$installer_dir"
+cp "$HERE/../install-daily.sh" "$installer_dir/"
+ln -s "$HERE/../lib" "$HERE/../apfs-dedupe.sh" "$installer_dir/"
+ln -s /usr/bin/true "$d/bin/launchctl"
+plist="$HOME/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
+if install_output=$(cd "$d" && PATH="$d/bin:$PATH" "${installer_dir##*/}/install-daily.sh" --scope "$d/scope") \
+    && [ -f "$plist" ] \
+    && remove_command=$(printf '%s\n' "$install_output" | sed -n 's/^Remove with: //p') \
+    && PATH="$d/bin:$PATH" /bin/sh -c "$remove_command" >/dev/null \
+    && [ ! -e "$plist" ]; then
+    pass "install hint: the pasted command removes the job from a path with shell metacharacters"
+else
+    fail "install hint: the pasted command did not remove the job (got: $install_output)"
+fi
+
+# Package directories belong on the scanner's PATH, but cannot supply
+# the command that decides whether an apply is safe on this version of macOS.
+cat >"$d/bin/sw_vers" <<EOF
+#!/bin/sh
+: >"$d/sw-vers-ran"
+printf '%s\n' 14.7
+EOF
+chmod +x "$d/bin/sw_vers"
+if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" APFS_DEDUPE_PYTHON="$test_python" \
+    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
+    recorded_path=$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/job.plist")
+    case ":$recorded_path:" in
+        *":$d/bin:"*) pass "install preflight: ignores sw_vers from the scheduled PATH" ;;
+        *) fail "install preflight: the job PATH did not contain the sw_vers fixture" ;;
+    esac
+else
+    fail "install preflight: a PATH-provided sw_vers affected the macOS check"
 fi
 
 # ---- the dry-run plan and the --apply audit trail go to STDOUT (so '> file'
@@ -813,6 +1041,61 @@ if cmp -s "$d/canon" "$d/dup" \
 else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
+
+# The scanner, plan, and applied replacement must agree on each path's identity.
+d="$WORK/fclones-escaped"
+mkdir "$d"
+if python3 - "$SCRIPT" "$d" <<'PY'
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[2])
+data = os.urandom(4096)
+(root / "canon").write_bytes(data)
+names = {
+    r"name\nend": r"name\\nend",
+    "name\nend": r"name\nend",
+    "name\tend": r"name\tend",
+    "name\rend": r"name\rend",
+    "name\x1b\xe9end": r"name\x1b" + "\xe9end",
+}
+for name in names:
+    (root / name).write_bytes(data)
+
+def verify(root, names, *, prefiltered=False):
+    inodes = {name: (root / name).stat().st_ino for name in names}
+    cmd = [sys.argv[1], "--scope", str(root), "--min", "1", "--no-cache", "--verbose"]
+    for verb, options in (("would clone", []), ("cloned", ["--apply"])):
+        result = subprocess.run(cmd + options, capture_output=True, text=True, check=True)
+        lines = result.stdout.splitlines()
+        if prefiltered:
+            assert any(line.startswith("not re-hashed: 1 files") for line in lines), result.stdout
+        for display in names.values():
+            start = f"{verb} {root}/canon -> {root}/{display}  ("
+            assert any(line.startswith(start) for line in lines), result.stdout
+    for name, inode in inodes.items():
+        assert (root / name).stat().st_ino != inode, repr(name)
+        assert (root / name).read_bytes() == data, repr(name)
+
+verify(root, names)
+
+# The withheld clone reaches the engine as a native path, while its offered
+# sibling comes from scanner JSON. Both must join the independent canonical.
+root = root.with_name("fclones-escaped-prefilter")
+root.mkdir()
+(root / "canon").write_bytes(data)
+(root / r"first\nfile").write_bytes(data)
+subprocess.run(["cp", "-c", root / r"first\nfile", root / r"second\tfile"], check=True)
+verify(root, {r"first\nfile": r"first\\nfile", r"second\tfile": r"second\\tfile"}, prefiltered=True)
+PY
+then
+    pass "wrapper: real fclones escaped paths are reported and cloned distinctly"
+else
+    fail "wrapper: real fclones escaped paths were lost or conflated"
+fi
+
 # The size check counts fclones' own cache files by name (lib/cache_lock.py), so
 # pin those names against the real fclones: a later version that keeps its cache
 # under other names would otherwise go unmeasured without a word.
@@ -1812,10 +2095,12 @@ assert_eq "prefilter: the canonical is the one a full hash picks" \
 # ---- fclones' hash cache is on by default, and --no-cache turns it off ----
 d4="$WORK/cache"
 mkdir -p "$d4/scope"
-PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d4/scope" >/dev/null 2>&1 || true
-if grep -qxF -- '--cache' "$d/argv"; then pass "cache: fclones' hash cache is used by default"; else fail "cache: --cache not passed (argv: $(tr '\n' '|' <"$d/argv"))"; fi
-PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d4/scope" --no-cache >/dev/null 2>&1 || true
-if grep -qxF -- '--cache' "$d/argv"; then fail "cache: --no-cache still passed --cache"; else pass "cache: --no-cache leaves the cache off"; fi
+: >"$d/argv"
+if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" >/dev/null 2>&1 \
+    && grep -qxF -- '--cache' "$d/argv"; then pass "cache: the pinned scanner receives --cache by default"; else fail "cache: the pinned scanner did not run with --cache"; fi
+: >"$d/argv"
+if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" --no-cache >/dev/null 2>&1 \
+    && [ -s "$d/argv" ] && ! grep -qxF -- '--cache' "$d/argv"; then pass "cache: --no-cache runs the pinned scanner without --cache"; else fail "cache: --no-cache did not run the pinned scanner without --cache"; fi
 
 # ---- the apply never destroys a concurrent write ----
 # Python rather than shell: the gaps are microseconds wide, so these cases wrap the
@@ -2132,6 +2417,28 @@ case "$rc:$err" in
     *) fail "multi-scope: unexpected error for cross-volume scopes (rc=$rc, err=$err)" ;;
 esac
 
+# ---- a filesystem that cannot clone must not produce a clone plan ----
+d="$WORK/non-apfs"
+mkdir -p "$d/mounted disk"
+/usr/bin/hdiutil create -quiet -size 64m -fs 'MS-DOS FAT32' -volname DEDUPE_TEST "$d/fat.dmg"
+/usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$d/mounted disk" "$d/fat.dmg"
+FAT_MOUNT="$d/mounted disk"
+s="$FAT_MOUNT/scope"
+mkdir "$s"
+head -c 4096 /dev/urandom >"$s/canon"
+cp "$s/canon" "$s/dup"
+rc=0
+out=$("$SCRIPT" --scope "$s" --min 1 --no-cache 2>&1) || rc=$?
+case "$rc:$out" in
+    *"Scanning "* | *"would reclaim:"*) fail "non-APFS: dry-run started scanning (got: $out)" ;;
+    1:*"$s"*"msdos"*"APFS"*) pass "non-APFS: dry-run refuses FAT32, naming the scope and filesystem" ;;
+    *) fail "non-APFS: unexpected response (rc=$rc, got: $out)" ;;
+esac
+expect_unschedulable "uses msdos. An APFS volume is required." \
+    "$HERE/../install-daily.sh" --print --scope "$s"
+/usr/bin/hdiutil detach -quiet "$FAT_MOUNT"
+FAT_MOUNT=""
+
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
 mkdir -p "$d/bin" "$d/dir one" "$d/R&D"
@@ -2294,9 +2601,19 @@ assert_eq "scope in cache: the installer accepts a scope the locale cannot decod
 # one inside the cache or one since removed, whichever side of --uninstall it
 # is on. A stub launchctl and a scratch HOME keep it off the real agent.
 mkdir -p "$d/bin"
+agent_domain="gui/$(id -u)"
+agent_service="$agent_domain/com.curlewlabs.apfs-dedupe.daily"
 cat >"$d/bin/launchctl" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >>"$d/launchctl.log"
+case "\$1:\$2:\${UNINSTALL_TEST_STATE:-}" in
+    bootout:$agent_service:?*) printf '%s\n' 'Boot-out failed: 5' >&2; exit 5 ;;
+    print:$agent_service:loaded | print:$agent_domain:ambiguous) exit 0 ;;
+    print:$agent_service:unknown) exit 5 ;;
+    print:$agent_service:no-domain | print:$agent_domain:missing-gui) exit 112 ;;
+    print:$agent_service:headless | print:$agent_domain:headless | print:$agent_service:ambiguous | print:$agent_service:missing-gui) exit 125 ;;
+    print:*) exit 113 ;;
+esac
 EOF
 chmod +x "$d/bin/launchctl"
 for order in scope-first uninstall-first; do
@@ -2328,8 +2645,88 @@ fill_uninstall_cache() {
 }
 uninstall() {
     rc=0
-    out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
+    out=$(UNINSTALL_TEST_STATE="${1:-}" \
+        HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
 }
+# Keep the plist and its cache while an apply job may still be running.
+agent_plist="$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
+for state in loaded unknown ambiguous headless; do
+    : >"$agent_plist"
+    fill_uninstall_cache
+    uninstall "$state"
+    if [ "$rc" -ne 0 ] && [ -f "$agent_plist" ] && [ -f "$uc/db" ]; then
+        case "$out" in
+            *'Boot-out failed: 5'*) pass "uninstall: keeps the plist and cache when launchd status is $state" ;;
+            *) fail "uninstall: did not report the bootout error ($out)" ;;
+        esac
+    else
+        fail "uninstall: reported removal or deleted job state when launchd status is $state (rc=$rc, $out)"
+    fi
+done
+for state in absent no-domain missing-gui; do
+    : >"$agent_plist"
+    fill_uninstall_cache
+    uninstall "$state"
+    if [ "$rc" -eq 0 ] && [ ! -e "$agent_plist" ] && [ ! -e "$uc/db" ]; then
+        pass "uninstall: removes an inactive job and its cache ($state)"
+    else
+        fail "uninstall: could not remove the inactive job ($state, rc=$rc, $out)"
+    fi
+done
+# A privileged per-user action must stop before reaching the caller's tools
+# or touching the job and cache from the preserved home.
+root_case="$d/root-refusal"
+mkdir -p "$root_case/bin" "$root_case/lib"
+cp "$HERE/../apfs-dedupe.sh" "$root_case/"
+cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$root_case/lib/"
+# Substitute only the system UID query in the scratch copy. Do not put a
+# test override in the shipped commands or run the fixture under sudo.
+sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$HERE/../install-daily.sh" >"$root_case/install-daily.sh"
+cat >"$root_case/bin/id" <<EOF
+#!/bin/sh
+printf '%s\n' id >>"$root_case/calls"
+printf '%s\n' 0
+EOF
+cat >"$root_case/bin/python3" <<EOF
+#!/bin/sh
+printf '%s\n' python3 >>"$root_case/calls"
+exit 1
+EOF
+chmod +x "$root_case/bin/id" "$root_case/bin/python3"
+
+expect_root_refusal() {
+    action=$1 want=$2
+    shift 2
+    : >"$root_case/calls"
+    rm -f "$d/launchctl.log"
+    rc=0
+    err=$(HOME="$d/uhome" PATH="$root_case/bin:$d/bin:$PATH" APFS_DEDUPE_PYTHON=python3 \
+        /bin/sh "$root_case/install-daily.sh" "$@" 2>&1 >"$root_case/stdout") || rc=$?
+    case "$rc:$err" in
+        1:*"$want"*) pass "installer root refusal: $action reports the refusal" ;;
+        *) fail "installer root refusal: $action gave rc=$rc, stderr: $err" ;;
+    esac
+    assert_eq "installer root refusal: $action skips caller tools" "$(cat "$root_case/calls")" ""
+    if [ -s "$root_case/stdout" ] || [ -e "$d/launchctl.log" ]; then
+        fail "installer root refusal: $action emitted output or reached launchctl"
+    fi
+}
+expect_root_refusal install "error: run this as your normal user, not root."
+[ ! -e "$agent_plist" ] || fail "installer root refusal: install wrote a plist"
+expect_root_refusal preview "error: run this as your normal user, not root." --print
+[ ! -e "$agent_plist" ] || fail "installer root refusal: preview wrote a plist"
+
+printf '%s\n' 'staged agent' >"$agent_plist"
+fill_uninstall_cache
+cp -R "$uc" "$root_case/cache"
+cp "$agent_plist" "$root_case/agent.plist"
+expect_root_refusal uninstall "error: uninstall the per-user agent as the account that installed it." --uninstall
+if cmp -s "$root_case/agent.plist" "$agent_plist" && diff -qr "$root_case/cache" "$uc" >/dev/null; then
+    pass "installer root refusal: uninstall keeps the caller's agent and cache"
+else
+    fail "installer root refusal: uninstall changed the caller's agent or cache"
+fi
+
 fill_uninstall_cache
 uninstall
 case "$rc:$out" in
@@ -2374,36 +2771,47 @@ esac
 # An option with nothing after it says so, uninstalling or not, and after a
 # scope too, whose path is queued at the end of the arguments and must not be
 # taken for the missing value. An uninstall that fails this way unloads nothing.
-expect_missing() { # expect_missing WANT ARG...  ->  installer fails saying WANT, no launchctl
+expect_install_refusal() { # Rejected arguments must neither render nor change a job.
     want=$1
     shift
     rm -f "$d/launchctl.log"
     rc=0
-    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >/dev/null) || rc=$?
+    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >"$d/refused.plist") || rc=$?
     case "$rc:$err" in
         0:*) fail "install: '$*' was accepted" ;;
         *"$want"*)
-            if [ -e "$d/launchctl.log" ]; then
-                fail "install: '$*' called launchctl"
+            if [ -e "$d/launchctl.log" ] || [ -e "$agent_plist" ] || [ -s "$d/refused.plist" ]; then
+                fail "install: '$*' left job output or state"
             else
-                pass "install: '$*' says what is missing"
+                pass "install: '$*' was refused ($want)"
             fi
             ;;
         *) fail "install: '$*' gave another error (rc=$rc, got: $err)" ;;
     esac
 }
-expect_missing "--scope needs a PATH" --print --scope
-expect_missing "--scope needs a PATH" --uninstall --scope
-expect_missing "--scope needs a PATH" --print --scope "$d/other" --scope
-expect_missing "--scope needs a PATH" --uninstall --scope "$d/other" --scope
-expect_missing "--exclude needs a GLOB" --print --scope "$d/other" --exclude
-expect_missing "--min needs a SIZE" --print --scope "$d/other" --min
+expect_install_refusal "--scope needs a PATH" --print --scope
+expect_install_refusal "--scope needs a PATH" --uninstall --scope
+expect_install_refusal "--scope needs a PATH" --print --scope "$d/other" --scope
+expect_install_refusal "--scope needs a PATH" --uninstall --scope "$d/other" --scope
+expect_install_refusal "--exclude needs a GLOB" --print --scope "$d/other" --exclude
+expect_install_refusal "--min needs a SIZE" --print --scope "$d/other" --min
 # An empty value is no value either.
-expect_missing "--scope needs a PATH" --print --scope ""
-expect_missing "--scope needs a PATH" --uninstall --scope ""
-expect_missing "--scope needs a PATH" --uninstall --scope=
-expect_missing "--min needs a SIZE" --print --min ""
-expect_missing "--exclude needs a GLOB" --print --exclude ""
+expect_install_refusal "--scope needs a PATH" --print --scope ""
+expect_install_refusal "--scope needs a PATH" --uninstall --scope ""
+expect_install_refusal "--scope needs a PATH" --uninstall --scope=
+expect_install_refusal "--min needs a SIZE" --print --min ""
+expect_install_refusal "--exclude needs a GLOB" --print --exclude ""
+expect_install_refusal "--exclude needs a GLOB" --print --exclude=
+# A successful install here would schedule a job that refuses to scan.
+root_alias=/system/volumes/data
+if [ ! -d "$root_alias" ]; then
+    root_alias="$d/data-root"
+    ln -s /System/Volumes/Data "$root_alias"
+fi
+for scope in / "$root_alias"; do
+    expect_install_refusal "sweeps system/Apple areas" --print --scope "$scope"
+    expect_install_refusal "sweeps system/Apple areas" --scope "$d/other" --scope "$scope"
+done
 mkdir -p "$d/home/Library/Caches/fclones-old"
 rc=0
 "$SCRIPT" --scope "$d/home/Library/Caches/fclones-old" >/dev/null 2>&1 || rc=$?

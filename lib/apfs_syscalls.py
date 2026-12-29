@@ -63,6 +63,7 @@ ACL_DELETE = 1 << 4
 # magic number and two GUIDs, NOACL meaning the file has none.
 ATTR_BIT_MAP_COUNT = 5
 ATTR_CMN_RETURNED_ATTRS = 0x80000000
+ATTR_CMN_CRTIME = 0x00000200
 ATTR_CMN_OWNERID = 0x00008000
 ATTR_CMN_ACCESSMASK = 0x00020000
 ATTR_CMN_EXTENDED_SECURITY = 0x00400000
@@ -145,6 +146,9 @@ libsystem.fgetattrlist.argtypes = (
     ctypes.c_uint32,
 )
 libsystem.fgetattrlist.restype = ctypes.c_int
+# int fsetattrlist(int fd, struct attrlist *, void *buf, size_t, uint32_t options)
+libsystem.fsetattrlist.argtypes = libsystem.fgetattrlist.argtypes
+libsystem.fsetattrlist.restype = ctypes.c_int
 
 
 class _AttrList(ctypes.Structure):
@@ -183,11 +187,36 @@ def clonefileat(src_abs: FullPath, dst_dirfd: int, dst_name: Basename) -> None:
         _raise_errno()
 
 
+class TimesNotSet(OSError):
+    """copy_metadata was denied setting the creation time on its destination,
+    which is how a caller learns that an ACL entry just copied there denies
+    changing its attributes and kept the other times from being set too."""
+
+
 def copy_metadata(src_fd: int, dst_fd: int) -> None:
     """Replicate src_fd's mode/owner/times/xattrs/ACLs onto dst_fd -- not its
-    data. Operating on open fds means no path is re-resolved mid-apply."""
+    data. Operating on open fds means no path is re-resolved mid-apply. Raises
+    TimesNotSet if setting the creation time is denied."""
     if libsystem.fcopyfile(src_fd, dst_fd, None, COPYFILE_METADATA) != 0:
         _raise_errno()
+    # COPYFILE_STAT carries the access and modification times but not the
+    # creation time, and a clone starts with its source's. It is set after that
+    # copy because a modification time set earlier than the creation time moves
+    # the creation time back to it. getattrlist returns a u_int32_t length and
+    # then the struct timespec, which setattrlist takes back as it is.
+    attrs = _AttrList(ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_CRTIME)
+    buf = ctypes.create_string_buffer(4 + 16)
+    if libsystem.fgetattrlist(src_fd, ctypes.byref(attrs), buf, len(buf), 0) != 0:
+        _raise_errno()
+    if struct.unpack_from("<I", buf.raw, 0)[0] != len(buf):
+        raise OSError(errno.EIO, "cannot read the creation time")
+    created = ctypes.byref(buf, 4)
+    if libsystem.fsetattrlist(dst_fd, ctypes.byref(attrs), created, 16, 0) != 0:
+        e = ctypes.get_errno()
+        message = f"cannot set the creation time: {os.strerror(e)}"
+        if e in (errno.EACCES, errno.EPERM):
+            raise TimesNotSet(e, message)
+        raise OSError(e, message)
 
 
 def denies_delete(path: FullPath) -> bool:

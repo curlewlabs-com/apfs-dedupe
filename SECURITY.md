@@ -2,12 +2,10 @@
 
 `apfs-dedupe` runs as root and rewrites files in place across user home
 directories, so its safety properties are part of its security surface. The
-apply is symlink-safe and anchored to a directory file descriptor, content is
-re-verified against a frozen clone immediately before each atomic swap, an
-original is deleted only after a scan of every process and a second compare, and a
-crash leaves both versions on disk. Concurrent writers are handled as far as macOS
-allows, and the README states what remains. The README "Safety" section and
-[`docs/architecture.md`](docs/architecture.md) document the full threat model.
+apply anchors swaps to a directory file descriptor and re-verifies content
+before each atomic swap. The [Safety section](README.md#safety) and
+[architecture guide](docs/architecture.md#concurrent-writers) describe what the
+settlement checks cover and the remaining risks to live data.
 
 ## Supported versions
 
@@ -35,6 +33,6 @@ SLA; we will acknowledge and work toward a fix as soon as we reasonably can.
 
 In scope: path resolution and symlink handling during the apply, privilege
 boundaries when running as root over multi-user trees, metadata/ACL fidelity,
-and the scheduled LaunchAgent/LaunchDaemon install. The `--system` daemon's use
-of install-time tool paths is a documented limitation (README "Schedule a daily
-run"), not a separate vulnerability.
+and the scheduled LaunchAgent/LaunchDaemon install. See the
+[system installation requirements](README.md#schedule-a-daily-run) for the
+daemon's trust boundary.

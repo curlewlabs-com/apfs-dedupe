@@ -36,7 +36,9 @@ body:
     id: fclones
     attributes:
       label: fclones version
-      description: Output of `fclones --version`.
+      description: >
+        Run `--version` on the job's `APFS_DEDUPE_FCLONES` executable for a
+        `--system` failure. Otherwise, run `fclones --version` from `PATH`.
       placeholder: "0.35.0"
     validations:
       required: false

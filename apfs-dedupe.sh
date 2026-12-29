@@ -49,9 +49,11 @@ Usage: apfs-dedupe.sh [options]
                    small content-addressed files (git objects, build caches)
                    where savings actually concentrate there are deduped too.
                    Scans and clones far more files; an explicit --min overrides it.
-  --exclude GLOB   skip paths whose name matches GLOB, e.g. --exclude '*.iso'
-                   (passed to fclones; quote it so the shell doesn't expand it);
-                   repeatable
+  --exclude GLOB   pass a path glob to fclones. A bare *.iso is relative to the
+                   current directory. Use --exclude '**/*.iso' to match nested
+                   ISO paths. fclones also checks path prefixes when opening
+                   a scan directory or an individual input from the prefilter.
+                   Quote the glob so the shell doesn't expand it. Repeatable.
   --allow-root     permit scanning / or the data-volume root (refused by
                    default so the tool stays aimed at /Users)
   --include-cloud  also scan cloud-backed roots (iCloud Drive, File Providers,
@@ -301,22 +303,14 @@ if [ -n "${APFS_DEDUPE_LOGFILE:-}" ]; then
     rotate_log "$APFS_DEDUPE_LOGFILE"
 fi
 
-# The apply relies on CLONE_NOFOLLOW_ANY for symlink-safe path resolution, which
-# Apple's <sys/clonefile.h> first defines in macOS 15; on older systems that flag
-# bit is silently ignored -- degrading the safety to nothing -- so refuse apply
-# mode rather than clone unsafely. (O_NOFOLLOW_ANY is older, macOS 11, but
-# CLONE_NOFOLLOW_ANY is the binding floor.) Dry-run uses none of it and works on
-# any macOS version (the Darwin check above still keeps this macOS-only). This is
-# a fast precheck; lib/apply.py enforces the same floor itself, since it is
-# independently runnable as root.
-# (min of {version,15} == 15 iff version >= 15; sort -V handles 15 vs 26 and the
-# legacy 10.x ordering correctly.)
+HERE=$(
+    unset CDPATH
+    cd -- "$(dirname -- "$0")" && pwd
+)
 if [ -n "$APPLY" ]; then
-    OS_VER=$(sw_vers -productVersion 2>/dev/null || echo 0)
-    if [ "$(printf '%s\n15\n' "$OS_VER" | sort -V | head -n1)" != "15" ]; then
-        echo "error: --apply requires macOS 15+ for symlink-safe cloning (this is macOS $OS_VER)." >&2
-        exit 1
-    fi
+    # shellcheck source=lib/apply_requirements.sh
+    . "$HERE/lib/apply_requirements.sh"
+    require_apply_macos || exit 1
 fi
 
 # Default to /Users when no --scope was given.
@@ -345,23 +339,13 @@ fi
 # not by path text: on a case-insensitive volume `pwd -P` keeps the case that was
 # typed, so /system/volumes/data is the data-volume root under another name, and
 # a firmlink gives /Users a second path under /System/Volumes/Data.
+# shellcheck source=lib/protected_scopes.sh
+. "$HERE/lib/protected_scopes.sh"
 PROTECTED_IDS=""
 if [ -z "$ALLOW_ROOT" ]; then
-    # Every supported Mac (Apple silicon, so macOS 11 or later) has all three; a
-    # root that cannot be identified stops the run, so the guard never opens.
-    for root in / /System /System/Volumes/Data; do
-        root_id=$(/usr/bin/stat -f '%d:%i' "$root") || {
-            echo "error: cannot stat $root to keep it out of the scan; pass --allow-root to skip this check." >&2
-            exit 1
-        }
-        PROTECTED_IDS="$PROTECTED_IDS $root_id"
-    done
+    PROTECTED_IDS=$(protected_scope_ids "; pass --allow-root to skip this check") || exit 1
 fi
 USERS_ID=$(/usr/bin/stat -f '%d:%i' /Users 2>/dev/null) || USERS_ID=""
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
 # A first scope that lib/cache_scope.sh recognises as fclones' hash cache, or
 # inside it, is refused; install-daily.sh refuses the same at install time.
 # shellcheck source=lib/cache_scope.sh
@@ -395,15 +379,8 @@ while [ "$argc" -gt 0 ]; do
                 exit 1
             }
             SCOPE_DEV=${SCOPE_ID%%:*}
-            if [ -z "$ALLOW_ROOT" ]; then
-                case " $PROTECTED_IDS " in
-                    *" $SCOPE_ID "*)
-                        echo "error: refusing to dedupe '$SCOPE' -- that sweeps system/Apple areas." >&2
-                        echo "       Use /Users (the default) or a subdirectory; pass --allow-root to override." >&2
-                        exit 1
-                        ;;
-                esac
-            fi
+            require_unprotected_scope "$SCOPE_ID" "$SCOPE" \
+                "Use /Users (the default) or a subdirectory; pass --allow-root to override." || exit 1
             if [ -z "$FIRST_SCOPE" ]; then
                 if in_fclones_cache "$SCOPE"; then
                     echo "error: refusing '$SCOPE' as the first scope -- it is fclones' hash cache or inside it." >&2
@@ -437,8 +414,12 @@ while [ "$argc" -gt 0 ]; do
     esac
 done
 
-command -v fclones >/dev/null 2>&1 || {
-    echo "error: fclones not found -- install with: brew install fclones" >&2
+FCLONES=${APFS_DEDUPE_FCLONES:-fclones}
+command -v "$FCLONES" >/dev/null 2>&1 || {
+    case "$FCLONES" in
+        fclones) echo "error: fclones not found -- install with: brew install fclones" ;;
+        *) printf 'error: pinned fclones not found at %s. Restore it or reinstall the job.\n' "$FCLONES" ;;
+    esac >&2
     exit 1
 }
 
@@ -449,9 +430,13 @@ CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
 # The engine needs Python 3.12 or newer. A scheduled job names the interpreter
 # install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
 # find_python looks otherwise.
+SYSTEM_PYTHON_ROOT=${APFS_DEDUPE_SYSTEM_PYTHON_ROOT:-}
 # shellcheck source=lib/python.sh
 . "$HERE/lib/python.sh"
 find_python || exit 1
+
+# The device check above ties every scope to the first scope's volume.
+run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
 
 # Reading other users' files under /Users requires root; without it fclones
 # silently skips what it cannot read, undercounting savings.
@@ -590,9 +575,9 @@ LOCK_RC=0
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
-        "$PYTHON" -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
+        run_python -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
             --note "$LOCKNOTE" -- \
-            fclones group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
+            "$FCLONES" group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
         case "$lock_rc" in
             75)
@@ -603,7 +588,7 @@ fclones_group() {
             *) return "$lock_rc" ;;
         esac
     fi
-    fclones group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
+    "$FCLONES" group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
 
 # The prefilter (lib/prefilter.py) lists the scopes first and holds back all but
@@ -619,7 +604,7 @@ prc=0
 USE_SHARED=""
 scan_start=$(date +%s)
 if [ -n "$PREFILTER" ]; then
-    "$PYTHON" "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
+    run_python "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
         >"$ROOTS" 2>"$PFERR" || prc=$?
     if [ "$prc" -eq 0 ] && [ -s "$ROOTS" ]; then
         USE_SHARED=1
@@ -741,7 +726,7 @@ set -- "$@" --scan-seconds "$scan_secs"
 [ -n "$files_scanned" ] && set -- "$@" --files-scanned "$files_scanned"
 [ -n "$USE_SHARED" ] && set -- "$@" --shared "$SHARED"
 engine_rc=0
-"$PYTHON" "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
+run_python "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
 if [ "$engine_rc" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0

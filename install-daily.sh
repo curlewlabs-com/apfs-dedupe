@@ -11,9 +11,8 @@
 #   ./install-daily.sh --scope DIR                # per-user agent, custom scope (repeatable)
 #   ./install-daily.sh --print                    # preview what would be installed; install nothing
 #   ./install-daily.sh --uninstall                # remove the per-user agent
-#   sudo ./install-daily.sh --system              # all-users daemon; scope defaults to /Users
-#   sudo ./install-daily.sh --system --min 1      # all-users daemon; scan every non-empty file
-#   sudo ./install-daily.sh --system --exclude GLOB  # never clone paths matching GLOB; repeatable
+#   --system installs over /Users by default. For required environment settings
+#   and preview/install commands, see "Schedule a daily run" in the README.
 #   sudo ./install-daily.sh --system --uninstall  # remove the all-users daemon
 #
 # Both use the CLI's safe defaults: cloud-backed roots (so nothing is faulted
@@ -49,26 +48,20 @@
 # without limit: the daemon's root-owned log via a macOS-native newsyslog rule, the
 # agent's via size-capped self-rotation in apfs-dedupe.sh (newsyslog would need the
 # root the agent install refuses). See docs/architecture.md.
-#
-# Known limitation: the daemon uses the script and toolchain paths available at
-# install time, including Homebrew paths. That is fine for the intended
-# self-managed-machine use case; a future hardening pass can require root-owned
-# paths if this is aimed at adversarial multi-user hosts.
 set -eu
 
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
-TOOL="$HERE/apfs-dedupe.sh"
-# shellcheck source=lib/python.sh
-. "$HERE/lib/python.sh"
-# shellcheck source=lib/cache_scope.sh
-. "$HERE/lib/cache_scope.sh"
+SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+CALLER_PATH=${PATH:-$SYSTEM_PATH}
+# Option parsing also invokes commands before we know the final mode.
+export PATH="$SYSTEM_PATH"
+HERE=$(dirname -- "$0" && printf .)
+HERE=${HERE%??}
+case "$HERE" in /*) ;; *) HERE="$(pwd -P)/$HERE" ;; esac
 
 # Escape the three characters that would break the plist XML. Paths with spaces
 # are fine inside an XML <string>; &, <, > are not, so a home or repo path
-# containing them stays well-formed.
+# containing them stays well-formed. Command substitution drops trailing
+# newlines, so a glob or scope ending in one is scheduled without it.
 xml_escape() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
@@ -79,6 +72,8 @@ xml_escape() {
 # wrapper every glob or path as a single argument that no shell expands.
 EXCLUDE_XML=""
 add_exclude() {
+    # The plist passes a separate argument, which the wrapper requires to be nonempty.
+    : "${1:?--exclude needs a GLOB}"
     EXCLUDE_XML="$EXCLUDE_XML$(printf '\n        <string>--exclude</string>\n        <string>%s</string>' "$(xml_escape "$1")")"
 }
 
@@ -102,10 +97,12 @@ add_scope() {
             echo "error: scope not found: $_raw" >&2
             exit 1
         }
-    _dev=$(/usr/bin/stat -f %d "$_resolved") || {
+    _scope_id=$(/usr/bin/stat -f '%d:%i' "$_resolved") || {
         echo "error: cannot stat scope: $_resolved" >&2
         exit 1
     }
+    require_unprotected_scope "$_scope_id" "$_resolved" "Give another directory as --scope." || exit 1
+    _dev=${_scope_id%%:*}
     if [ -z "$FIRST_SCOPE" ]; then
         # apfs-dedupe.sh refuses this scope too; refused here, the job does not
         # fail every night instead.
@@ -130,6 +127,8 @@ add_scope() {
 }
 
 MODE="user"
+SYSTEM_PYTHON_ROOT=
+SYSTEM_ENV_XML=
 MIN=""
 ACTION="install"
 # Each option is taken off the front of the arguments as it is read; a scope's
@@ -182,7 +181,7 @@ while [ "$argc" -gt 0 ]; do
             ;;
         --exclude)
             need_value "--exclude needs a GLOB"
-            add_exclude "${2:?--exclude needs a GLOB}"
+            add_exclude "$2"
             shift 2
             argc=$((argc - 2))
             ;;
@@ -212,6 +211,154 @@ while [ "$argc" -gt 0 ]; do
     esac
 done
 
+unsafe_path() {
+    printf 'error: unsafe --system path: %s (%s)\n' "$1" "$2" >&2
+    return 1
+}
+
+startup_device() {
+    # With ownership disabled, macOS can report misleading file owners.
+    info=$(/usr/sbin/diskutil info -plist "$1") \
+        && [ "$(printf '%s' "$info" | /usr/bin/plutil -extract GlobalPermissionsEnabled raw -expect bool -o - -)" = true ] \
+        && bad=$(/usr/bin/find -P "$1" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) \
+        && [ -z "$bad" ] || unsafe_path "$1" "cannot confirm startup volume ownership" || return 1
+    /usr/bin/stat -f %d "$1"
+}
+
+trusted_path() (
+    boundary=${2:-}
+    pending=${1#"$boundary"/}
+    [ "$pending" != "$1" ] || unsafe_path "$1" "expected an absolute path inside ${boundary:-/}" || return 1
+    resolved=$boundary
+    links=0
+    while [ -n "$pending" ]; do
+        part=${pending%%/*}
+        pending=${pending#"$part"}
+        pending=${pending#/}
+        [ -d "${resolved:-/}" ] || unsafe_path "$resolved" "expected a directory" || return 1
+        case "$part" in
+            "" | .) continue ;;
+            ..)
+                [ -z "$boundary" ] || [ "$resolved" != "$boundary" ] || unsafe_path "$1" "outside $boundary" || return 1
+                resolved=${resolved%/*}
+                continue
+                ;;
+            *[[:cntrl:]]*)
+                unsafe_path "$1" "control character in path"
+                return 1
+                ;;
+        esac
+        entry="$resolved/$part"
+        device=$(/usr/bin/stat -f %d "$entry") \
+            && { [ "$device" = "$SYSTEM_DEVICE" ] || [ "$device" = "$DATA_DEVICE" ]; } \
+            && bad=$(/usr/bin/find -P "$entry" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) \
+            && [ -z "$bad" ] || unsafe_path "$entry" "expected a root-owned startup disk path without group/other writes or ACLs" || return 1
+        if [ ! -L "$entry" ]; then
+            resolved=$entry
+            continue
+        fi
+        links=$((links + 1))
+        [ "$links" -le 32 ] && target=$(/usr/bin/readlink -n "$entry" && printf .) \
+            || unsafe_path "$entry" "cannot resolve symlink" || return 1
+        target=${target%.}
+        case "$target" in
+            "$boundary" | "$boundary"/*)
+                resolved=$boundary
+                target=${target#"$boundary"}
+                ;;
+            /*)
+                unsafe_path "$entry" "link leaves $boundary"
+                return 1
+                ;;
+        esac
+        pending=${target#/}${pending:+/$pending}
+    done
+    printf '%s\n' "${resolved:-/}"
+)
+
+trusted_tree() {
+    # Inspect entries before descending. A mounted directory can change which
+    # ownership rules apply even when its ancestors are on the startup disk.
+    # Known limitation: If find reads a file's other metadata but the ACL read
+    # fails, find reports no ACL and the ACL check passes.
+    # shellcheck disable=SC2016
+    bad=$(/usr/bin/find -P "$1" \( ! -uid 0 -o -acl -o -perm +022 -o -name '*[[:cntrl:]]*' \
+        -o ! \( -type d -o -type f -o -type l \) \
+        -o \( -type d ! -exec /bin/sh -c '[ "$(/usr/bin/stat -f %d "$3")" = "$1" ] ||
+            [ "$(/usr/bin/stat -f %d "$3")" = "$2" ]' sh "$SYSTEM_DEVICE" "$DATA_DEVICE" {} \; \) \) -print -quit) \
+        && [ -z "$bad" ] || unsafe_path "${bad:-$1}" "cannot trust tree entry" || return 1
+    symlinks=$(/usr/bin/find -P "$1" -type l -print) || return 1
+    while IFS= read -r link; do
+        [ -z "$link" ] || trusted_path "$link" "$1" >/dev/null || return 1
+    done <<LINKS
+$symlinks
+LINKS
+}
+
+system_preflight() {
+    SYSTEM_DEVICE=$(startup_device /) && DATA_DEVICE=$(startup_device /System/Volumes/Data) || return 1
+    HERE=$(trusted_path "$HERE") && lib=$(trusted_path "$HERE/lib" "$HERE") && trusted_tree "$lib" || return 1
+    [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
+        && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
+        || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
+    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_lock.py cache_scope.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
+        [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
+    done
+    SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
+    # CPython uses a colon in PYTHONHOME to separate two prefixes.
+    case "$SYSTEM_PYTHON_ROOT" in
+        *:*) unsafe_path "$SYSTEM_PYTHON_ROOT" "Python root must not contain a colon" || return 1 ;;
+    esac
+    trusted_tree "$SYSTEM_PYTHON_ROOT" || return 1
+    PYTHON=$(trusted_path "$APFS_DEDUPE_PYTHON") || return 1
+    [ "${PYTHON#"$SYSTEM_PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $SYSTEM_PYTHON_ROOT" || return 1
+    if [ "$ACTION" != uninstall ]; then
+        FCLONES=$(trusted_path "$APFS_DEDUPE_FCLONES") || return 1
+        [ -f "$FCLONES" ] && [ -x "$FCLONES" ] || unsafe_path "$FCLONES" "expected an executable file" || return 1
+    fi
+    [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || unsafe_path "$PYTHON" "expected an executable file" || return 1
+    # shellcheck source=lib/python.sh
+    . "$HERE/lib/python.sh"
+    HOME='' run_python -c '
+import sys
+sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_prefix == sys.argv[1]))
+' "$SYSTEM_PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $SYSTEM_PYTHON_ROOT"
+}
+
+INSTALLER_UID=$(/usr/bin/id -u) || {
+    echo "error: cannot determine the installer user ID." >&2
+    exit 1
+}
+
+# Refuse before restoring caller PATH so root never runs per-user preflight tools.
+if [ "$MODE" = user ] && [ "$INSTALLER_UID" -eq 0 ]; then
+    if [ "$ACTION" = uninstall ]; then
+        echo "error: uninstall the per-user agent as the account that installed it." >&2
+    else
+        echo "error: run this as your normal user, not root." >&2
+        echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
+        echo "       privileges. For an all-users sweep, see the README's system setup." >&2
+    fi
+    exit 1
+fi
+
+if [ "$MODE" = user ]; then
+    export PATH="$CALLER_PATH"
+    HERE=$(cd -- "$HERE" && pwd)
+    # shellcheck source=lib/python.sh
+    . "$HERE/lib/python.sh"
+elif [ "$ACTION" != uninstall ]; then
+    if [ -z "${APFS_DEDUPE_PYTHON_ROOT:-}" ] || [ -z "${APFS_DEDUPE_PYTHON:-}" ] || [ -z "${APFS_DEDUPE_FCLONES:-}" ]; then
+        printf '%s\n' 'error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.' \
+            '       See "Schedule a daily run" in README.md for the required paths.' >&2
+        exit 1
+    fi
+    system_preflight || exit 1
+    SYSTEM_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>APFS_DEDUPE_SYSTEM_PYTHON_ROOT</key>\n        <string>%s</string>' \
+        "$(xml_escape "$FCLONES")" "$(xml_escape "$SYSTEM_PYTHON_ROOT")")
+fi
+TOOL="$HERE/apfs-dedupe.sh"
+
 # Per-user agent (default) vs all-users daemon (--system) differ in launchd
 # domain, plist location, log path, default scope, default dedup work floor, and
 # how the log is bounded; see the header comment for the why. WORK_FLAGS_XML is
@@ -236,7 +383,7 @@ else
     LOG="$HOME/Library/Logs/apfs-dedupe.log"
     NEWSYSLOG_CONF=""
     LOG_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_LOGFILE</key>\n        <string>%s</string>' "$(xml_escape "$LOG")")
-    DOMAIN="gui/$(id -u)"
+    DOMAIN="gui/$INSTALLER_UID"
     DEFAULT_SCOPE="$HOME"
     if [ -n "$MIN" ]; then
         WORK_FLAGS_XML=$(printf '        <string>--min</string>\n        <string>%s</string>' "$(xml_escape "$MIN")")
@@ -246,6 +393,11 @@ else
 fi
 
 if [ "$ACTION" != "uninstall" ]; then
+    # shellcheck source=lib/protected_scopes.sh
+    . "$HERE/lib/protected_scopes.sh"
+    PROTECTED_IDS=$(protected_scope_ids "") || exit 1
+    # shellcheck source=lib/cache_scope.sh
+    . "$HERE/lib/cache_scope.sh"
     for scope in "$@"; do
         add_scope "$scope"
     done
@@ -258,12 +410,12 @@ fi
 # path in APFS_DEDUPE_PYTHON: launchd starts the job with a PATH of its own, on
 # which python3 can be another, older interpreter than the one found here.
 # --uninstall writes no job, so it needs none.
-if [ "$ACTION" != "uninstall" ]; then
+if [ "$MODE" = user ] && [ "$ACTION" != "uninstall" ]; then
     find_python || exit 1
     # The interpreter itself, as it names itself: what PATH found can be a
     # relative path, or a launcher such as a pyenv shim that picks its Python
     # from an environment and working directory launchd does not reproduce.
-    PYTHON=$("$PYTHON" -c 'import sys; print(sys.executable)')
+    PYTHON=$(run_python -c 'import sys; print(sys.executable)')
     case "$PYTHON" in
         /*) ;;
         *)
@@ -273,7 +425,7 @@ if [ "$ACTION" != "uninstall" ]; then
     esac
 fi
 
-# PATH for the scheduled job. A LaunchAgent/LaunchDaemon inherits a minimal PATH
+# PATH for the LaunchAgent. launchd supplies a minimal PATH
 # that excludes Homebrew, where fclones is installed, so the job would fail
 # "fclones not found" without this. Prepend the dirs of the
 # fclones/python3 we can resolve now to the usual Homebrew (Apple-silicon and
@@ -296,6 +448,23 @@ job_path() {
     printf '%s' "$p"
 }
 
+if [ "$ACTION" != uninstall ]; then
+    # shellcheck source=lib/apply_requirements.sh
+    . "$HERE/lib/apply_requirements.sh"
+    require_apply_macos || exit 1
+
+    run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+
+    JOB_PATH=$SYSTEM_PATH
+    [ "$MODE" = system ] || JOB_PATH=$(job_path)
+    # A relative PATH entry is evaluated from launchd's working directory,
+    # and functions from the installing shell are not available in the job.
+    if [ "$MODE" = user ] && ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
+        echo "error: fclones not found on the scheduled job's PATH ($JOB_PATH)." >&2
+        exit 1
+    fi
+fi
+
 gen_plist() {
     cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -315,9 +484,9 @@ $WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>$(xml_escape "$(job_path)")</string>
+        <string>$(xml_escape "$JOB_PATH")</string>
         <key>APFS_DEDUPE_PYTHON</key>
-        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML
+        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML$SYSTEM_ENV_XML
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -379,14 +548,35 @@ fi
 # Installing or removing the system daemon writes /Library/LaunchDaemons and the
 # system launchd domain, both root-only. --print never does (handled above), so
 # it stays usable without sudo as the preview/test seam.
-if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
+if [ "$MODE" = "system" ] && [ "$INSTALLER_UID" -ne 0 ]; then
     echo "error: --system $ACTION needs root (writes /Library/LaunchDaemons and the" >&2
     echo "       system launchd domain). Re-run with sudo." >&2
     exit 1
 fi
 
 if [ "$ACTION" = "uninstall" ]; then
-    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    service="$DOMAIN/$LABEL"
+    if ! unload_error=$(launchctl bootout "$service" 2>&1); then
+        print_status=0
+        launchctl print "$service" >/dev/null 2>&1 || print_status=$?
+        # A LaunchAgent can be staged on disk while its GUI domain is absent.
+        # On headless Macs launchctl can report the service lookup as 125;
+        # allow cleanup only when the domain lookup also confirms it is absent.
+        if [ "$MODE:$print_status" = "user:125" ]; then
+            domain_status=0
+            launchctl print "$DOMAIN" >/dev/null 2>&1 || domain_status=$?
+            [ "$domain_status" -ne 112 ] || print_status=112
+        fi
+        # 113 means no such service. For a per-user agent, 112 also means
+        # no such domain. Anything else could leave a daily apply registered.
+        case "$MODE:$print_status" in
+            *:113 | user:112) ;;
+            *)
+                printf 'error: could not unload %s: %s\n' "$service" "$unload_error" >&2
+                exit 1
+                ;;
+        esac
+    fi
     rm -f "$PLIST"
     if [ "$MODE" = "system" ]; then
         rm -f "$NEWSYSLOG_CONF"
@@ -398,12 +588,14 @@ if [ "$ACTION" = "uninstall" ]; then
     # run clears past 4 GiB, under the same lock, and says what became of it. It
     # finds the cache as a run does, from $HOME; for the daemon, from root's
     # account with HOME unset, since sudo can pass on the caller's HOME.
-    if find_python 2>/dev/null; then
-        if [ "$MODE" = "system" ]; then
-            env -u HOME "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+    if [ "$MODE" = system ]; then
+        if [ -n "${APFS_DEDUPE_PYTHON_ROOT:-}" ] && [ -n "${APFS_DEDUPE_PYTHON:-}" ] && system_preflight; then
+            HOME='' run_python -I "$HERE/lib/cache_lock.py" --clear || true
         else
-            "$PYTHON" -I "$HERE/lib/cache_lock.py" --clear || true
+            echo "Left the root fclones cache in place. Cache cleanup needs a trusted deployment and Python."
         fi
+    elif find_python 2>/dev/null; then
+        run_python -I "$HERE/lib/cache_lock.py" --clear || true
     else
         echo "fclones' hash cache, if there is one, was left in place (no Python 3.12 or newer to remove it with)."
     fi
@@ -411,17 +603,6 @@ if [ "$ACTION" = "uninstall" ]; then
     exit 0
 fi
 
-# install
-# The per-user agent runs as you and needs no privileges; installing it as root
-# would schedule the daily --apply under root (gui/0, /var/root) instead. Refuse
-# that -- the --system daemon is the supported way to run the sweep as root. The
-# --uninstall path above stays usable as any user for cleanup.
-if [ "$MODE" != "system" ] && [ "$(id -u)" -eq 0 ]; then
-    echo "error: run this as your normal user, not root." >&2
-    echo "       Per-user install sets up a LaunchAgent that runs as you and needs no" >&2
-    echo "       privileges; for an all-users root sweep use: sudo $0 --system." >&2
-    exit 1
-fi
 [ -x "$TOOL" ] || {
     echo "error: $TOOL not found or not executable." >&2
     exit 1
@@ -473,10 +654,13 @@ else
     fi
 fi
 echo "Logs: $LOG"
+# The hint must survive a change of directory and another shell parse. The
+# trailing dot keeps command substitution from trimming newlines in the name.
+quoted_installer=$(printf '%s.\n' "$HERE/${0##*/}" | LC_ALL=C sed "s/'/'\\\\''/g")
 if [ "$MODE" = "system" ]; then
     echo "      Rotation: newsyslog ($NEWSYSLOG_CONF), size-capped and gzipped."
-    echo "Remove with: sudo $0 --system --uninstall"
+    printf "Remove with: sudo '%s' --system --uninstall\n" "${quoted_installer%.}"
 else
     echo "      Rotation: the daily run caps its own log by size, keeping gzipped archives."
-    echo "Remove with: $0 --uninstall"
+    printf "Remove with: '%s' --uninstall\n" "${quoted_installer%.}"
 fi

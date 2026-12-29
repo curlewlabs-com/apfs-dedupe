@@ -10,6 +10,8 @@ import mmap
 import os
 import secrets
 import struct
+from collections.abc import Callable
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 from apfs_syscalls import libsystem
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
 # The sizes and offsets are the kernel's struct layouts, read with offsetof();
 # writer_scan_works proves them at the start of every --apply, so a layout that
 # changes in a future macOS refuses the run rather than disabling the protection.
+PROC_ALL_PIDS = 1
 PROC_PIDLISTFDS = 1
 PROC_PIDREGIONPATHINFO = 8
 PROC_PIDFDVNODEINFO = 1
@@ -41,9 +44,14 @@ _REGION_SPAN_OFFSET = 80
 _REGION_ID = struct.Struct("=I4xQ")  # vst_dev, vst_ino, at offset 96
 _REGION_ID_OFFSET = 96
 
-# int proc_listallpids(void *buffer, int buffersize)                <libproc.h>
-libsystem.proc_listallpids.argtypes = (ctypes.c_void_p, ctypes.c_int)
-libsystem.proc_listallpids.restype = ctypes.c_int
+# int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize)
+libsystem.proc_listpids.argtypes = (
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_void_p,
+    ctypes.c_int,
+)
+libsystem.proc_listpids.restype = ctypes.c_int
 # int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buf, int size)
 libsystem.proc_pidinfo.argtypes = (
     ctypes.c_int,
@@ -65,6 +73,20 @@ libsystem.proc_pidfdinfo.restype = ctypes.c_int
 # int proc_name(int pid, void *buffer, uint32_t buffersize)
 libsystem.proc_name.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
 libsystem.proc_name.restype = ctypes.c_int
+# Python's mmap keeps a duplicate fd on supported versions such as 3.12, so
+# the startup probe needs the native mapping to exercise the map walk alone.
+libsystem.mmap.argtypes = (
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int64,
+)
+libsystem.mmap.restype = ctypes.c_void_p
+libsystem.munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+libsystem.munmap.restype = ctypes.c_int
+_MAP_FAILED = ctypes.c_void_p(-1).value
 
 
 class BlindSpot(NamedTuple):
@@ -83,9 +105,40 @@ class WriterScan(NamedTuple):
     files: set[tuple[int, int]]
     blind: list[BlindSpot]
 
+    @property
+    def reliable(self) -> bool:
+        """Whether a file missing from `files` can be taken as written by no
+        process. Not when the process list failed, which read no process, or
+        when root could not read one, which should never happen. Without root,
+        a process the scan could not read is accepted whoever owns it, since
+        other users' processes are unreadable on every scan, and the summary
+        states how many."""
+        if os.geteuid() == 0:
+            return not self.blind
+        return all(spot.pid for spot in self.blind)
 
-_pid_buf = ctypes.create_string_buffer(4 * 65536)
-_fd_buf = ctypes.create_string_buffer(_FDINFO.size * 65536)
+
+class _ListBuffer:
+    """Scratch space for a libproc list. The kernel stops a list at the end of
+    the buffer without saying so, so a list that fills it is read again into
+    one twice the size."""
+
+    def __init__(self, size: int) -> None:
+        self.buf = ctypes.create_string_buffer(size)
+
+    def read(self, call: Callable[..., int], *args: int) -> int:
+        """call(*args, buffer, size), which returns the bytes it filled, or 0
+        with errno set."""
+        while True:
+            ctypes.set_errno(0)
+            used = call(*args, self.buf, len(self.buf))
+            if used < len(self.buf):
+                return used
+            self.buf = ctypes.create_string_buffer(2 * len(self.buf))
+
+
+_pids = _ListBuffer(4 * 4096)
+_fds = _ListBuffer(_FDINFO.size * 1024)
 _vnode_buf = ctypes.create_string_buffer(_VNODE_FDINFO_SIZE)
 _region_buf = ctypes.create_string_buffer(_REGION_SIZE)
 _name_buf = ctypes.create_string_buffer(256)
@@ -96,25 +149,36 @@ def _process_name(pid: int) -> str:
     return _name_buf.value.decode(errors="replace") if used > 0 else "unknown"
 
 
-def _add_writable_maps(pid: int, files: set[tuple[int, int]]) -> None:
-    """Add every file pid has mapped writable. A process can close the fd and keep
+def _add_writable_maps(pid: int, files: set[tuple[int, int]]) -> str | None:
+    """Add every file pid has mapped writable, and say why the walk stopped
+    short of the end of the map, or None. A process can close the fd and keep
     writing through the mapping, which the fd walk cannot see. Private mappings
     count too: telling them from shared ones gains little, and the only cost is
     leaving a file that is in use out of this run."""
     address = 0
-    while (
-        libsystem.proc_pidinfo(
-            pid, PROC_PIDREGIONPATHINFO, address, _region_buf, _REGION_SIZE
-        )
-        == _REGION_SIZE
-    ):
+    while True:
+        ctypes.set_errno(0)
+        if (
+            libsystem.proc_pidinfo(
+                pid, PROC_PIDREGIONPATHINFO, address, _region_buf, _REGION_SIZE
+            )
+            != _REGION_SIZE
+        ):
+            # EINVAL is the kernel's answer past the last region, and ESRCH a
+            # process that has exited, which maps nothing.
+            error = ctypes.get_errno()
+            if error in (errno.EINVAL, errno.ESRCH):
+                return None
+            return f"cannot read its memory map: {os.strerror(error)}"
         if _REGION_PROT.unpack_from(_region_buf, 0)[0] & VM_PROT_WRITE:
             dev, ino = _REGION_ID.unpack_from(_region_buf, _REGION_ID_OFFSET)
+            # No inode: anonymous memory, or a file this process may not stat,
+            # which scan_writers explains is never one the run swaps.
             if ino:
                 files.add((dev, ino))
         start, size = _REGION_SPAN.unpack_from(_region_buf, _REGION_SPAN_OFFSET)
         if start + size <= address:
-            break
+            return "its memory map did not advance"
         address = start + size
 
 
@@ -124,33 +188,31 @@ def scan_writers(maps: bool) -> WriterScan:
     The result lists unreadable processes as blind spots. Callers account
     for writers that may arrive after the scan visits a process.
     """
-    count = libsystem.proc_listallpids(_pid_buf, len(_pid_buf))
-    if count <= 0:
+    listed = _pids.read(libsystem.proc_listpids, PROC_ALL_PIDS, 0)
+    if listed <= 0:
         reason = f"could not list processes: {os.strerror(ctypes.get_errno())}"
         return WriterScan(set(), [BlindSpot(0, "the process list", reason)])
     files: set[tuple[int, int]] = set()
     blind: list[BlindSpot] = []
-    for pid in struct.unpack_from(f"={count}i", _pid_buf):
+    for pid in struct.unpack_from(f"={listed // 4}i", _pids.buf):
         # kernel_task holds no file descriptors, and refuses a non-root caller, so
         # reporting it would flag a blind spot that is not one.
         if pid == 0:
             continue
-        ctypes.set_errno(0)
-        used = libsystem.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, _fd_buf, len(_fd_buf))
-        if used <= 0:
-            # ESRCH, or no error at all, is a process that has since exited, so it
-            # holds nothing.
-            error = ctypes.get_errno()
-            if error not in (0, errno.ESRCH):
+        used = _fds.read(libsystem.proc_pidinfo, pid, PROC_PIDLISTFDS, 0)
+        error = ctypes.get_errno()
+        # An empty list with no error is a live process with every descriptor
+        # closed, which can still write through a mapping.
+        if used <= 0 and error:
+            # ESRCH is a process that has since exited, so it holds nothing.
+            if error != errno.ESRCH:
                 blind.append(BlindSpot(pid, _process_name(pid), os.strerror(error)))
             continue
-        if used >= len(_fd_buf):
-            blind.append(
-                BlindSpot(
-                    pid, _process_name(pid), "more open files than the scan can read"
-                )
-            )
-        for fd, kind in _FDINFO.iter_unpack(memoryview(_fd_buf)[:used]):
+        # A lookup fails for a descriptor closed or reused since the list, or
+        # for a file this process may not stat: the kernel stats it with this
+        # process's credentials, the same check as the run's own lstat of each
+        # duplicate before its swap, so the run never swaps such a file.
+        for fd, kind in _FDINFO.iter_unpack(memoryview(_fds.buf)[:used]):
             if (
                 kind == PROX_FDTYPE_VNODE
                 and libsystem.proc_pidfdinfo(
@@ -161,8 +223,16 @@ def scan_writers(maps: bool) -> WriterScan:
             ):
                 files.add(_VNODE_ID.unpack_from(_vnode_buf, _VNODE_ID_OFFSET))
         if maps:
-            _add_writable_maps(pid, files)
+            unread = _add_writable_maps(pid, files)
+            if unread is not None:
+                blind.append(BlindSpot(pid, _process_name(pid), unread))
     return WriterScan(files, blind)
+
+
+def _unmap_probe(address: int | None, length: int) -> None:
+    if libsystem.munmap(address, length) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"cannot unmap the writer probe: {os.strerror(error)}")
 
 
 def writer_scan_works(work_fd: int) -> bool:
@@ -173,26 +243,38 @@ def writer_scan_works(work_fd: int) -> bool:
     opened = cast("Basename", ".apfsdedupe-" + secrets.token_hex(16))
     mapped = cast("Basename", ".apfsdedupe-" + secrets.token_hex(16))
     flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC
-    open_fd = os.open(opened, flags, 0o600, dir_fd=work_fd)
-    map_fd = os.open(mapped, flags, 0o600, dir_fd=work_fd)
-    try:
-        os.write(map_fd, b"x")
-        mapping = mmap.mmap(map_fd, 1)
+    with ExitStack() as cleanup:
+        open_fd = os.open(opened, flags, 0o600, dir_fd=work_fd)
+        cleanup.callback(os.unlink, opened, dir_fd=work_fd)
+        cleanup.callback(os.close, open_fd)
+        map_fd = os.open(mapped, flags, 0o600, dir_fd=work_fd)
+        cleanup.callback(os.unlink, mapped, dir_fd=work_fd)
         try:
-            os.close(map_fd)
-            map_fd = -1
-            st_opened = os.fstat(open_fd)
-            st_mapped = os.stat(mapped, dir_fd=work_fd)
-            files = scan_writers(maps=True).files
-            return (st_opened.st_dev, st_opened.st_ino) in files and (
-                st_mapped.st_dev,
-                st_mapped.st_ino,
-            ) in files
+            length = os.write(map_fd, b"x")
+            st_mapped = os.fstat(map_fd)
+            address: int | None = libsystem.mmap(
+                None,
+                length,
+                mmap.PROT_READ | mmap.PROT_WRITE,
+                mmap.MAP_SHARED,
+                map_fd,
+                0,
+            )
+            if address == _MAP_FAILED:
+                error = ctypes.get_errno()
+                raise OSError(
+                    error, f"cannot map the writer probe: {os.strerror(error)}"
+                )
+            cleanup.callback(_unmap_probe, address, length)
         finally:
-            mapping.close()
-    finally:
-        os.close(open_fd)
-        if map_fd >= 0:
             os.close(map_fd)
-        os.unlink(opened, dir_fd=work_fd)
-        os.unlink(mapped, dir_fd=work_fd)
+
+        st_opened = os.fstat(open_fd)
+        opened_id = (st_opened.st_dev, st_opened.st_ino)
+        mapped_id = (st_mapped.st_dev, st_mapped.st_ino)
+        fd_files = scan_writers(maps=False).files
+        return (
+            opened_id in fd_files
+            and mapped_id not in fd_files
+            and mapped_id in scan_writers(maps=True).files
+        )

@@ -7,10 +7,10 @@ bug fixes, safety hardening, and clearer docs are all welcome.
 ## Before a large change
 
 Open an issue describing the problem first. The apply path carries a lot of
-load-bearing safety invariants (symlink-safe fd-anchored steps, content
-re-verification against a frozen clone, crash-safety, ACL fidelity, and never
-deleting an original that has not been verified), so a short
-discussion up front saves rework.
+load-bearing safety invariants, including fd-anchored swaps and content
+re-verification against a frozen clone. The
+[architecture guide](docs/architecture.md#concurrent-writers) describes the
+settlement checks and their limits, so a short discussion up front saves rework.
 
 ## Running the checks
 

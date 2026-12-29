@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,7 +29,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apfs_syscalls
 import apply as engine
-from test_concurrent_writers import MAP_WRITABLE, Writer
+import writer_scan
+from test_concurrent_writers import (
+    MAP_WRITABLE,
+    Writer,
+    real_scan_writers,
+    scan_unlisted,
+    with_hooks,
+)
 
 BODY = b"same bytes\n" * 400
 failed = 0
@@ -159,7 +166,7 @@ def test_same_answers(root: Path) -> None:
         paths[2 : engine.INSPECT_CHUNK * 3],
         paths[engine.INSPECT_CHUNK * 3 :],
     ]
-    got = list(engine._inspect_groups(groups, 3))
+    got = list(engine._inspect_groups(groups, 3, lambda: None))
     check(
         "groups: each group comes back whole, in order",
         [files for files, _ in got] == groups and all(len(f) == len(i) for f, i in got),
@@ -257,6 +264,186 @@ def test_threaded_run(root: Path) -> None:
     check("output: nothing to do announces nothing", "checking" not in err, err)
 
 
+def apply_with_scan(
+    tree: Path, scan: Callable[[bool], Any], uid: int
+) -> tuple[int, str, str, bool]:
+    """engine.main --apply over two fresh pairs in tree, with the writer scan
+    replaced by scan and the run's user by uid once startup is over: the work
+    directory is checked against its real owner, and the startup probe, which
+    makes the first two scans, needs the real one. The last value is whether
+    both duplicates are still their own files."""
+    tree.mkdir()
+    for name in "abcd":
+        (tree / name).write_bytes(BODY + b"second pair" * (name in "cd"))
+    report = {
+        "groups": [
+            {"files": [str(tree / "a"), str(tree / "b")]},
+            {"files": [str(tree / "c"), str(tree / "d")]},
+        ]
+    }
+    before = [(tree / name).stat().st_ino for name in "bd"]
+    scans: list[bool] = []
+    real_euid = os.geteuid
+
+    def scanner(maps: bool) -> Any:
+        scans.append(maps)
+        if len(scans) <= 2:
+            return real_scan_writers(maps)
+        os.geteuid = lambda: uid
+        return scan(maps)
+
+    restore = with_hooks(scan=scanner)
+    try:
+        rc, out, err = run_main(
+            ["--apply", "--work-dir", str(tree / ".work")], report, 1
+        )
+    finally:
+        os.geteuid = real_euid
+        restore()
+    untouched = [(tree / name).stat().st_ino for name in "bd"] == before
+    return rc, out, err, untouched
+
+
+def test_stopped_runs(root: Path) -> None:
+    """A run that stopped replacing files because a scan could not be relied
+    on exits 71. A caller that reads only the status, as a wrapper script or a
+    job scheduler does, must not take it for a run that checked everything.
+    The number is the documented one: scripts branch on it."""
+    spot = writer_scan.BlindSpot(4242, "stubborn-daemon", "Operation not permitted")
+
+    # As root, a settlement scan that could not read a process: both swaps are
+    # put back, and each clone kept is named on stderr.
+    tree = root / "stopped-at-settlement"
+    rc, out, err, untouched = apply_with_scan(
+        tree,
+        lambda maps: writer_scan.WriterScan(
+            real_scan_writers(maps).files, [] if maps else [spot]
+        ),
+        0,
+    )
+    kept = os.listdir(tree / ".work")
+    check(
+        "stopped at settlement: exits 71, with both files as they were",
+        rc == 71 and untouched,
+        f"{rc} {out}",
+    )
+    check(
+        "stopped at settlement: the summary names the process, stderr each kept clone",
+        "pid 4242 (stubborn-daemon)" in out
+        and bool(kept)
+        and all(f"{tree / '.work'}/{name}" in err for name in kept),
+        out + err,
+    )
+
+    # As root, a look before a swap that could not read a process: nothing is
+    # swapped on the word of a later scan that reads descriptors alone.
+    tree = root / "stopped-at-look"
+    rc, out, err, untouched = apply_with_scan(
+        tree,
+        lambda maps: writer_scan.WriterScan(
+            real_scan_writers(maps).files, [spot] if maps else []
+        ),
+        0,
+    )
+    check(
+        "stopped at the look: exits 71, nothing swapped",
+        rc == 71 and untouched and os.listdir(tree / ".work") == [],
+        f"{rc} {out}",
+    )
+
+    # Without root, one failed process list stops the run for good: the
+    # second pair's look would succeed, and the run must not take it.
+    tree = root / "stopped-by-the-list"
+    lists: list[int] = []
+
+    def first_list_fails(maps: bool) -> Any:
+        lists.append(1)
+        return (scan_unlisted if len(lists) == 1 else real_scan_writers)(maps)
+
+    engine.WRITER_MAP_REFRESH_SECONDS, saved = 0.0, engine.WRITER_MAP_REFRESH_SECONDS
+    try:
+        rc, out, err, untouched = apply_with_scan(tree, first_list_fails, os.geteuid())
+    finally:
+        engine.WRITER_MAP_REFRESH_SECONDS = saved
+    check(
+        "stopped by a failed process list: exits 71, nothing swapped after it",
+        rc == 71 and untouched,
+        f"{rc} {out}",
+    )
+    check(
+        "stopped by a failed process list: the summary gives the reason, stderr the stop",
+        os.strerror(errno.ENOMEM) in out
+        and err.count("warning: a scan for open files could not be relied on") == 1,
+        out + err,
+    )
+
+
+def apply_timed(
+    tree: Path, expire_at: str, look_at: str
+) -> tuple[list[list[str]], int, str]:
+    """Apply two groups, a b x and c d, where x is hard-linked and passed over,
+    with the batch's time running out at expire_at: while the apply examines
+    x, or while c is inspected. Returns what the work directory held when
+    look_at was about to be inspected, and the run's status and output."""
+    tree.mkdir()
+    for name in "abxcd":
+        (tree / name).write_bytes(BODY + b"second pair" * (name in "cd"))
+    os.link(tree / "x", tree / "x-link")
+    report = {
+        "groups": [
+            {"files": [str(tree / "a"), str(tree / "b"), str(tree / "x")]},
+            {"files": [str(tree / "c"), str(tree / "d")]},
+        ]
+    }
+    waiting: list[list[str]] = []
+    real_candidate, real_inspect = engine._clone_candidate, engine._inspect
+
+    def candidate(dup: "engine.FullPath", *rest: Any) -> bool:
+        if dup == str(tree / expire_at) == str(tree / "x"):
+            engine.SETTLE_MAX_SECONDS = 0.0
+        return real_candidate(dup, *rest)
+
+    def inspect(path: "engine.FullPath") -> "engine._Inspected":
+        if path == str(tree / look_at):
+            waiting.append(os.listdir(tree / ".work"))
+        if path == str(tree / expire_at) == str(tree / "c"):
+            engine.SETTLE_MAX_SECONDS = 0.0
+        return real_inspect(path)
+
+    engine._clone_candidate, engine._inspect = candidate, inspect
+    engine.SETTLE_MAX_SECONDS, saved = 3600.0, engine.SETTLE_MAX_SECONDS
+    try:
+        rc, out, _ = run_main(["--apply", "--work-dir", str(tree / ".work")], report, 1)
+    finally:
+        engine.SETTLE_MAX_SECONDS = saved
+        engine._clone_candidate, engine._inspect = real_candidate, real_inspect
+    return waiting, rc, out
+
+
+def test_settled_while_groups_are_fetched(root: Path) -> None:
+    """A displaced original waits in the work directory, its clone at the live
+    path, until its batch settles. Gathering the next group's inspections can
+    take long on a large report, so a batch whose time has run out is settled
+    before each inspection is taken, not only between duplicates: here once
+    when the time ran out in the group before, and once when it runs out
+    partway through the fetch."""
+    for expire_at, look_at, when in [
+        ("x", "c", "at the end of a group"),
+        ("c", "d", "during the next group's fetch"),
+    ]:
+        waiting, rc, out = apply_timed(root / f"timed-{expire_at}", expire_at, look_at)
+        check(
+            f"time up {when}: settled before the next inspection",
+            waiting == [[]],
+            str(waiting),
+        )
+        check(
+            f"time up {when}: the run still clones and finishes clean",
+            rc == 0 and "across 2 files" in out,
+            f"{rc} {out}",
+        )
+
+
 class Stale:
     """A duplicate inspected before something else changes it, as a slow file
     ahead of it in the queue would allow."""
@@ -314,7 +501,7 @@ def test_stale_inspections(root: Path) -> None:
         s.skips.total() == 1 and s.swaps.cloned == 0 and not s.dup.exists(),
     )
 
-    # in_use goes by inode and is the only check that sees a writer whose fd is
+    # refuses goes by inode and is the only check that sees a writer whose fd is
     # closed, so the inode has to be the file's current one.
     s = Stale(root, "mapped")
     s.replace_dup()
@@ -542,6 +729,8 @@ def main() -> int:
         test_read_ahead_is_bounded()
         test_worker_failure_is_not_swallowed()
         test_threaded_run(root)
+        test_stopped_runs(root)
+        test_settled_while_groups_are_fetched(root)
         test_stale_inspections(root)
         test_progress()
     finally:

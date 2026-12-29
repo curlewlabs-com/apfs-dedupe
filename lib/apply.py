@@ -5,37 +5,32 @@ Reads an `fclones group --format json` report on stdin and replaces each
 duplicate with an APFS clone of the first file in its group, so identical
 files share storage (copy-on-write) until one of them is modified.
 
-This exists instead of `fclones dedupe` because the apply differs on three
-points that matter when running broadly, as root, against live data:
+This exists instead of `fclones dedupe` because several apply details matter
+when running broadly, as root, against live data:
 
-  1. Windowless, crash-safe, and symlink-safe. We clone canonical into an
+  1. Atomic and fd-anchored. We clone canonical into an
      unguessably named temp in a private work directory, then atomically swap it
      with the duplicate, *relative to a fd for the duplicate's parent directory*
-     (opened refusing a symlink in any path component). The path is never absent
-     and a crash loses nothing; resolving every step against those dir fds
+     (opened refusing a symlink in any path component). The swap keeps the path
+     present and the displaced name available for settlement. Using the dir fds
      (clonefileat/openat/renameatx_np) keeps a local user who owns an ancestor
      from swapping a path component to redirect a root clone elsewhere.
      (fclones moves the original aside first by path, so the path briefly has
      no file -- and stays that way across a crash.)
 
-  2. Metadata-complete, including ACLs. clonefile(2) gives the clone the
-     *source's* metadata, which is wrong -- we want the duplicate's own. A
-     single fcopyfile(3) with COPYFILE_METADATA replicates the duplicate's
-     mode, owner, timestamps, xattrs AND ACLs onto the clone. (fclones drops
-     ACLs.)
+  2. Copy metadata before the swap. clonefile(2) starts with the canonical's
+     metadata. fcopyfile(3) with COPYFILE_METADATA copies the duplicate's
+     metadata, including its ACLs, before swapping, and the creation time,
+     which that leaves out, is set from the duplicate after it.
 
   3. Fail-safe. A file we cannot modify -- immutable (uchg), locked by a
      deny ACL, or permission denied -- is skipped with a warning, never
      forced.
 
-  4. Never deletes what it has not verified. macOS has no kernel-verified
-     compare-and-replace, so a check before the swap always leaves a gap. The
-     order here closes it as far as the platform allows: swap first, then check
-     the displaced file. Once swapped it has no name in the user's tree, so no
-     new writer can reach it; any writer left is one that already held it, and
-     the process scan can see those. A displaced file is deleted only after that
-     scan and a byte compare both pass; otherwise it is swapped back. This is
-     not perfect: docs/architecture.md names what remains.
+  4. Settle after swapping. Checking the displaced inode reduces the race
+     after the pre-swap comparison. _Swaps states the rules for when an
+     original is deleted, put back or kept, and
+     docs/architecture.md#concurrent-writers explains them.
 
 clonefile(2) is not content-verified by the kernel (unlike Linux
 FIDEDUPERANGE), so after cloning we re-compare the clone against the
@@ -47,6 +42,7 @@ macOS / APFS only. See docs/architecture.md for the full rationale.
 """
 
 import argparse
+import binascii
 import collections
 import concurrent.futures
 import enum
@@ -57,6 +53,7 @@ import itertools
 import json
 import os
 import platform
+import re
 import secrets
 import stat
 import struct
@@ -104,14 +101,19 @@ finally:
 
 # A path that resolves on its own -- absolute, or relative to the process cwd --
 # so it is safe to hand to a path-based syscall and to name a file in a
-# diagnostic. fclones reports absolute paths; the JSON boundary in main() is the
-# one place external strings are branded FullPath.
+# diagnostic. The JSON boundary in main() turns scanner strings into FullPath.
 FullPath = NewType("FullPath", str)
 # A single trailing path component, meaningful ONLY relative to a directory fd.
 # Branding it apart from FullPath turns the ambiguous-basename mistake -- logging
 # a basename as if it named the file, or opening it by path instead of relative
 # to the fd -- into a type error rather than a latent diagnostic regression.
 Basename = NewType("Basename", str)
+
+
+def _display_path(path: FullPath) -> str:
+    # A literal backslash must stay distinct from an escaped control character.
+    return path if path.isprintable() and "\\" not in path else repr(path)[1:-1]
+
 
 # Output sinks (see dedupe_group/main): log -> stderr (progress, and per-file skip
 # lines only under --verbose -- otherwise skips are summarized by reason, see
@@ -152,13 +154,14 @@ SF_DATALESS = 0x40000000
 # settles many swaps. A scan costs tens of milliseconds, and a first run over a
 # large tree can swap millions of files, so one scan per file could add a day.
 # The file bound stays well under launchd's default 256 open-file limit, since
-# every pending swap holds a dir fd. The time bound caps how long a slow file can
-# leave an unverified swap waiting.
+# every pending swap holds a dir fd. The time bound caps how long a swap waits
+# before its batch's settlement starts, give or take one step in progress (see
+# _Swaps.settle_due).
 SETTLE_MAX_PENDING = 128
 SETTLE_MAX_SECONDS = 0.25
 # How often to redo the full scan that also walks every process's memory map. It
-# takes seconds, so it cannot run per batch; it only needs to catch long-lived
-# holders, because the per-batch scan covers every holder with an open fd.
+# takes seconds, so it cannot run per batch, and a file mapped writable since
+# the last one, with its descriptor closed, goes unseen until the next.
 WRITER_MAP_REFRESH_SECONDS = 300.0
 # Enough to identify a pattern. A failure hitting every process would otherwise
 # print the whole process table into a nightly log.
@@ -369,14 +372,22 @@ def _inspect_stream(paths: Iterable[FullPath], workers: int) -> Iterator[_Inspec
 
 
 def _inspect_groups(
-    groups: Sequence[list[FullPath]], workers: int
+    groups: Sequence[list[FullPath]],
+    workers: int,
+    before_each: Callable[[], None],
 ) -> Iterator[tuple[list[FullPath], list[_Inspected]]]:
     """Each group with its files' inspections, in report order. The stream is by
     file rather than by group because one group can hold most of a report, and
-    per-group tasks would leave that group on a single thread."""
+    per-group tasks would leave that group on a single thread. before_each runs
+    before each inspection is taken, since gathering a large group can take
+    long and each take is at most one wait on a worker."""
     stream = _inspect_stream(itertools.chain.from_iterable(groups), workers)
     for files in groups:
-        yield files, list(itertools.islice(stream, len(files)))
+        inspected: list[_Inspected] = []
+        for _ in files:
+            before_each()
+            inspected.append(next(stream))
+        yield files, inspected
 
 
 class SkipKind(enum.Enum):
@@ -405,11 +416,11 @@ _SKIP_LABEL: dict[SkipKind, str] = {
     SkipKind.HARD_LINKED: "hard-linked elsewhere (a clone would break the link)",
     SkipKind.CHANGED: "changed between the scan and the clone",
     SkipKind.IN_USE: "open for writing by another process",
-    SkipKind.UNVERIFIED: "restored: a process could not be checked (see the warning below)",
+    SkipKind.UNVERIFIED: "not tried: the run stopped replacing files (see the warning below)",
     SkipKind.DATALESS: "cloud-evicted (a clone would re-download them)",
-    SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them, they or their canonical (left as they are)",
+    SkipKind.PROTECTED: "protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)",
     SkipKind.UNREADABLE: "could not be examined",
-    SkipKind.KEPT: "changed by two writers at once (kept, see the warnings above)",
+    SkipKind.KEPT: "could not be settled or cleaned up (kept in the work directory, see the warnings above)",
 }
 
 
@@ -444,7 +455,7 @@ class _Skips:
     def add(self, kind: SkipKind, path: FullPath, detail: str) -> None:
         self.counts[kind] = self.counts.get(kind, 0) + 1
         if self._verbose:
-            self._log(f"skip {path}: {detail}")
+            self._log(f"skip {_display_path(path)}: {detail}")
 
     def total(self) -> int:
         return sum(self.counts.values())
@@ -488,8 +499,10 @@ class _Progress:
 
 
 class _FileId(NamedTuple):
-    """Enough to tell that a file is the one we looked at and has not been written
-    since. ctime is left out on purpose: the swap itself changes it."""
+    """A sampled identity that lets settlement recognize many changes.
+
+    The swap itself changes ctime, so it cannot be part of this comparison.
+    """
 
     ino: int
     mtime_ns: int
@@ -508,9 +521,19 @@ def _file_id_at(name: Basename, dirfd: int) -> _FileId | None:
         return None
 
 
+def _doubt(held: bool, reliable: bool, name: str) -> str:
+    """Why name, which failed its settlement checks, may hold a write."""
+    if held:
+        return f"a process had {name} open for writing"
+    if not reliable:
+        return f"processes could not be checked for writers to {name}"
+    return f"{name} changed"
+
+
 class _Swap(NamedTuple):
     """One swap waiting for the writer scan. The clone is at dup and the original
-    is displaced to tmp in the work directory. It owns dirfd."""
+    is displaced to tmp in the work directory. It owns dirfd. at is when it was
+    made, on the monotonic clock."""
 
     canonical: FullPath
     dup: FullPath
@@ -523,15 +546,34 @@ class _Swap(NamedTuple):
     logical: int
     allocated: int
     space: str
+    at: float
 
 
 class _Swaps:
-    """The apply: swaps duplicates in, then settles them in batches against one
-    writer scan. It owns the rule the tool's safety rests on: a displaced file is
-    deleted only once nothing can still be writing it and its bytes are proven to
-    match. Failing that it goes back where it was, or, if the path has also moved
-    on, it stays in the work directory and the run says so. Totals live here
-    because a batch outlives the group that started it."""
+    """The apply: swaps duplicates in and settles them against scans for
+    writers. Totals live here because a batch outlives the group that started
+    it. The rules, which docs/architecture.md#concurrent-writers explains:
+
+    1. A swap puts a clone at the duplicate's path and moves the original into
+       the work directory, where it is pending until its batch is scanned.
+    2. A scan is reliable unless it could not list processes or, as root,
+       could not read one (writer_scan.WriterScan.reliable).
+    3. The first unreliable scan ends swapping for the run, which exits 71.
+    4. A batch is settled against one scan of descriptors made after its
+       swaps. The look before a swap, which also walks memory maps and is
+       redone every WRITER_MAP_REFRESH_SECONDS, is made with nothing pending
+       and only decides what may be swapped.
+    5. An original is deleted only if the scan was reliable, saw no writer on
+       it, and it is unchanged, its bytes compared while the path holds the
+       clone.
+    6. Otherwise, while the path holds the clone, the original is put back,
+       and the clone is deleted only if the scan was reliable, saw no writer
+       on it, and it is unchanged. Whatever is neither deleted nor put back
+       stays in the work directory, with a warning that says why and names it.
+    7. A batch is scanned once it holds SETTLE_MAX_PENDING swaps or its oldest
+       has waited SETTLE_MAX_SECONDS (settle_due), which the run checks before
+       each duplicate and before it takes each file's inspection.
+    """
 
     def __init__(
         self,
@@ -549,24 +591,40 @@ class _Swaps:
         self._log = log
         self._emit = emit
         self._pending: list[_Swap] = []
-        self._oldest = 0.0
-        self._known_writers: set[tuple[int, int]] = set()
-        self._next_map_scan = 0.0
+        self._writers: set[tuple[int, int]] = set()
+        self._next_look = 0.0
         self.cloned = 0
         self.reclaimed_logical = 0
         self.reclaimed_allocated = 0
-        self.blind: dict[int, writer_scan.BlindSpot] = {}
+        # Other users' processes, which a run without root cannot read.
+        self.unread: dict[int, writer_scan.BlindSpot] = {}
+        # What the scan that ended swapping could not read; empty until then.
+        self.stopped: list[writer_scan.BlindSpot] = []
 
-    def in_use(self, st: os.stat_result) -> bool:
-        """True if a process already holds st for writing. Checking before the
-        swap cannot be the guarantee, since a writer can arrive just after it,
-        but it spares a held file the swap and catches the mapping whose fd is
-        closed, which the settle scan does not walk maps to find."""
+    def refuses(self, dup: FullPath, st: os.stat_result) -> bool:
+        """True, with the skip recorded, if dup must not be swapped: the run
+        has stopped swapping, or the last look saw a process holding st's
+        inode for writing. Checking before the swap cannot be the guarantee,
+        since a writer can arrive just after it, but it spares a held file the
+        swap and catches a mapping whose descriptor is closed, which only the
+        look walks memory maps to find."""
         now = time.monotonic()
-        if now >= self._next_map_scan:
-            self._known_writers = writer_scan.scan_writers(maps=True).files
-            self._next_map_scan = now + WRITER_MAP_REFRESH_SECONDS
-        return (st.st_dev, st.st_ino) in self._known_writers
+        if now >= self._next_look:
+            # The look takes seconds, and pending swaps would wait it out, so
+            # it is made with nothing pending (rule 4).
+            self.flush()
+            if not self.stopped:
+                self._writers = self._scan(maps=True)
+            self._next_look = now + WRITER_MAP_REFRESH_SECONDS
+        if self.stopped:
+            self._skips.add(
+                SkipKind.UNVERIFIED, dup, "not swapped: the run stopped replacing files"
+            )
+            return True
+        if (st.st_dev, st.st_ino) in self._writers:
+            self._skips.add(SkipKind.IN_USE, dup, "open for writing by another process")
+            return True
+        return False
 
     def swap_in(
         self,
@@ -602,9 +660,7 @@ class _Swaps:
                     os.stat(canonical, follow_symlinks=False).st_flags
                     & apfs_syscalls.LOCKED_FLAGS
                 ):
-                    locked = (
-                        f"its canonical {canonical} is now immutable or undeletable"
-                    )
+                    locked = f"its canonical {_display_path(canonical)} is now immutable or undeletable"
             except OSError as e:
                 self._skips.add(_oserror_kind(e), dup, str(e))
                 return
@@ -627,6 +683,15 @@ class _Swaps:
                     apfs_syscalls.open_fd(dup_name, os.O_RDONLY, dirfd) as src_fd,
                     apfs_syscalls.open_fd(tmp_name, os.O_RDWR, self._work_fd) as dst_fd,
                 ):
+                    # dst is what the checks before this judged, refuses among
+                    # them, and the path may hold another file by now.
+                    if not os.path.samestat(os.fstat(src_fd), dst):
+                        self._skips.add(
+                            SkipKind.CHANGED,
+                            dup,
+                            "replaced since it was checked; left as it is",
+                        )
+                        return
                     # Re-compare the exact bytes we are about to install (tmp)
                     # against the duplicate's *current* bytes, right before the
                     # swap -- the check that closes the scan-to-apply window.
@@ -635,7 +700,7 @@ class _Swaps:
                         self._skips.add(
                             SkipKind.CHANGED,
                             dup,
-                            f"changed since scan, no longer identical to {canonical}",
+                            f"changed since scan, no longer identical to {_display_path(canonical)}",
                         )
                         return
                     # Last look, on the very file whose metadata the clone takes.
@@ -652,6 +717,11 @@ class _Swaps:
                     clone = _file_id(os.fstat(dst_fd))
                 apfs_syscalls.swap(self._work_fd, tmp_name, dirfd, dup_name)  # atomic
                 swapped = True
+            except apfs_syscalls.TimesNotSet as e:
+                # An ACL entry copied onto the clone denies changing its
+                # attributes, which no grant of disk access would change.
+                self._skips.add(SkipKind.PROTECTED, dup, f"{e}; left as it is")
+                return
             except OSError as e:
                 # Immutable, deny-ACL, permission, cross-device, ... -- fail safe.
                 self._skips.add(_oserror_kind(e), dup, str(e))
@@ -669,12 +739,10 @@ class _Swaps:
                         pass
                     except OSError as e:
                         self._log(
-                            f"warning: {dup}: could not remove the unused clone "
-                            f"{self._work_dir}/{tmp_name}: {e}"
+                            f"warning: {_display_path(dup)}: could not remove the unused clone "
+                            f"{_display_path(self._work_dir)}/{tmp_name}: {e}"
                         )
                 os.close(dirfd)
-        if not self._pending:
-            self._oldest = time.monotonic()
         self._pending.append(
             _Swap(
                 canonical,
@@ -688,137 +756,180 @@ class _Swaps:
                 dst.st_size,
                 _allocated_bytes(dst),
                 space,
+                time.monotonic(),
             )
         )
-        if (
+
+    def settle_due(self) -> None:
+        """Scan and settle the batch if it is full or its oldest swap has waited
+        SETTLE_MAX_SECONDS. The run asks before each duplicate and before it
+        takes each file's inspection, so a batch's settlement starts at most
+        that long after its oldest swap plus the one step in progress: a
+        duplicate's own steps, of which its clone and byte compares take
+        longest for a large file, or a wait for an inspection result. With
+        threaded inspection, the first result waits for the whole worker chunk.
+        The settlement itself then compares each swap's bytes in turn, so a
+        swap also waits for the compares before it. A look adds nothing, since
+        the batch is settled before it."""
+        if self._pending and (
             len(self._pending) >= SETTLE_MAX_PENDING
-            or time.monotonic() - self._oldest >= SETTLE_MAX_SECONDS
+            or time.monotonic() - self._pending[0].at >= SETTLE_MAX_SECONDS
         ):
             self.flush()
 
     def flush(self) -> None:
         """Settle every pending swap against one writer scan after all swaps.
 
-        The displaced files have lost their names in the user tree, so a new
-        open there reaches the clone. A reader that already held a displaced
-        inode can keep reading the identical bytes. Without root, blind spots
-        are reported so per-user runs can proceed. A root run that cannot see
-        a process undoes the batch, and blind_report says which process and why.
+        A new open at the swapped path reaches the clone. A late hard link
+        can still reach the displaced inode.
         """
-        if not self._pending:
-            return
-        scan = writer_scan.scan_writers(maps=False)
-        self.blind.update((spot.pid, spot) for spot in scan.blind)
-        unsure = bool(scan.blind) and os.geteuid() == 0
+        if self._pending:
+            self._scan(maps=False)
+
+    def _scan(self, maps: bool) -> set[tuple[int, int]]:
+        """Scan for writers, settle every pending swap against the result, and
+        return the files it found held. Only a batch's scan has swaps to
+        settle, since the look is made after the batch is settled."""
+        scan = writer_scan.scan_writers(maps=maps)
+        reliable = scan.reliable
+        if reliable:
+            self.unread.update((spot.pid, spot) for spot in scan.blind)
+        else:
+            # Whatever made the scan unusable is likely to last, so a later
+            # swap could only be put back, and each swap and undo is a window
+            # in which a write to the file can be lost. The next run tries
+            # again; a retry within this one would be a policy for a fault
+            # that should not happen at all.
+            self.stopped = sorted(scan.blind)
+            self._log(
+                "warning: a scan for open files could not be relied on, so this run "
+                "replaces no more files. Each file it swapped and cannot verify is "
+                "put back or kept, with a warning naming what to check, and the "
+                "summary says what could not be checked."
+            )
         for s in self._pending:
             try:
-                self._settle(s, scan.files, unsure)
+                self._settle(s, scan.files, reliable)
             except OSError as e:
                 self._keep(s, f"could not settle it: {e}")
             finally:
                 os.close(s.dirfd)
         self._pending.clear()
+        return scan.files
 
-    def _settle(self, s: _Swap, writers: set[tuple[int, int]], unsure: bool) -> None:
-        held = (s.dev, s.displaced.ino) in writers
-        original_unchanged = (
-            not unsure
-            and not held
+    def _settle(self, s: _Swap, writers: set[tuple[int, int]], reliable: bool) -> None:
+        original_held = (s.dev, s.displaced.ino) in writers
+        clone_held = (s.dev, s.clone.ino) in writers
+        original_clean = (
+            reliable
+            and not original_held
             and _file_id_at(s.tmp_name, self._work_fd) == s.displaced
         )
         path_is_clone = _file_id_at(s.dup_name, s.dirfd) == s.clone
-        if original_unchanged and path_is_clone:
+        compared = original_clean and path_is_clone
+        if compared:
             # The ids cannot see a write through a mapping, which reaches mtime
             # late, so the bytes get the last word.
             with (
                 apfs_syscalls.open_fd(s.tmp_name, os.O_RDONLY, self._work_fd) as tmp_fd,
                 apfs_syscalls.open_fd(s.dup_name, os.O_RDONLY, s.dirfd) as dup_fd,
             ):
-                original_unchanged = _same_content_fd(tmp_fd, dup_fd)
-        if original_unchanged:
+                original_clean = _same_content_fd(tmp_fd, dup_fd)
+        if original_clean:
             os.unlink(s.tmp_name, dir_fd=self._work_fd)
             if path_is_clone:
                 if self._verbose:
-                    self._emit(f"cloned {s.canonical} -> {s.dup}  ({s.space})")
+                    self._emit(
+                        f"cloned {_display_path(s.canonical)} -> {_display_path(s.dup)}  ({s.space})"
+                    )
                 self.cloned += 1
                 self.reclaimed_logical += s.logical
                 self.reclaimed_allocated += s.allocated
             else:
-                # Someone wrote the path after the swap. Theirs is the newest
-                # version, so it stands and the old original is not needed.
+                # The saved clone state no longer describes the live path.
                 self._skips.add(
                     SkipKind.CHANGED, s.dup, "written after the swap; left as written"
                 )
-        elif path_is_clone:
-            kind = (
-                SkipKind.IN_USE
-                if held
-                else SkipKind.UNVERIFIED
-                if unsure
-                else SkipKind.CHANGED
+        elif not path_is_clone:
+            why = _doubt(original_held, reliable, "the original")
+            self._keep(s, f"the path changed during the swap, and {why}")
+        # Sampled again before a rollback: a file saved over the path since the
+        # first sample is what the compare read, and rolling back would move
+        # that save off its path. A compare that read it shows nothing about
+        # the original.
+        elif _file_id_at(s.dup_name, s.dirfd) != s.clone:
+            why = (
+                "the original was kept"
+                if compared
+                else _doubt(original_held, reliable, "the original")
             )
-            self._undo(s, kind)
+            self._keep(s, f"the path changed during settlement, and {why}")
         else:
-            self._keep(s, "the path and the original both changed during the swap")
-
-    def _undo(self, s: _Swap, kind: SkipKind) -> None:
-        apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
-        if _file_id_at(s.tmp_name, self._work_fd) == s.clone:
-            os.unlink(s.tmp_name, dir_fd=self._work_fd)
-            self._skips.add(
-                kind, s.dup, "changed or held open during the swap; restored"
-            )
-        else:
-            self._keep(s, "the path changed while the original was being restored")
+            apfs_syscalls.swap(self._work_fd, s.tmp_name, s.dirfd, s.dup_name)
+            # The id shows only writes already made. A descriptor opened on the
+            # clone while it was at the path can write after this, and an
+            # unlinked clone would take those writes with it.
+            if (
+                reliable
+                and not clone_held
+                and _file_id_at(s.tmp_name, self._work_fd) == s.clone
+            ):
+                os.unlink(s.tmp_name, dir_fd=self._work_fd)
+                self._skips.add(
+                    SkipKind.IN_USE if original_held else SkipKind.CHANGED,
+                    s.dup,
+                    "changed or held open during the swap; restored",
+                )
+            else:
+                why = _doubt(clone_held, reliable, "the clone")
+                self._keep(s, f"the original was put back, and {why}")
 
     def _keep(self, s: _Swap, why: str) -> None:
-        """The one outcome that needs a person: two versions exist and nothing can
-        say which matters, so neither is deleted. Logged whatever the verbosity."""
+        """Point the operator to the work path when settlement cannot finish."""
         self._log(
-            f"warning: {s.dup}: {why}. Check {self._work_dir}/{s.tmp_name}; "
+            f"warning: {_display_path(s.dup)}: {why}. "
+            f"Check {_display_path(self._work_dir)}/{s.tmp_name}; "
             f"it may hold data that is not at that path."
         )
         self._skips.add(SkipKind.KEPT, s.dup, why)
 
-    def blind_report(self, is_root: bool, skipped: int) -> list[str]:
+    def blind_report(self, skipped: int) -> list[str]:
         """What the run could not check, for the summary, in terms of what it
-        means. Root is expected to see everything, so there this is a fault worth
-        reading: it names each process. Without root it is normal, so one note
-        says what it costs."""
-        if not self.blind:
-            return []
-        if not is_root:
-            return [
-                (
-                    f"note: not running as root, so {len(self.blind)} processes owned by other "
-                    "users or the system could not be checked for open files."
-                ),
-                (
-                    "      A file one of them is writing could lose data. Run with sudo for "
-                    "the full check."
-                ),
-            ]
-        lines = [
-            (
-                f"warning: running as root, but {len(self.blind)} process(es) could not be "
-                "checked for open files:"
+        means: why it stopped replacing files, if it did, which is a fault
+        worth reading for anyone, and the cost of the processes a run without
+        root could not read, which is expected."""
+        lines: list[str] = []
+        if self.stopped:
+            lines.append(
+                "warning: a scan for open files could not be relied on, so this run "
+                "stopped replacing files:"
             )
-        ]
-        spots = sorted(self.blind.values())
-        lines += [
-            f"  pid {spot.pid} ({spot.name}): {spot.reason}"
-            for spot in spots[:BLIND_REPORT_MAX]
-        ]
-        if len(spots) > BLIND_REPORT_MAX:
-            lines.append(f"  ...and {len(spots) - BLIND_REPORT_MAX} more")
-        lines.append(
-            "  Nothing was lost: any file swapped while that was true was put back as "
-            f"it was ({skipped} files), so this run may have reclaimed less."
-        )
-        lines.append(
-            "  This is unexpected as root. A process that keeps failing here is worth "
-            "investigating: please report it with the lines above."
-        )
+            lines += [
+                f"  pid {spot.pid} ({spot.name}): {spot.reason}"
+                if spot.pid
+                else f"  {spot.reason}"
+                for spot in self.stopped[:BLIND_REPORT_MAX]
+            ]
+            if len(self.stopped) > BLIND_REPORT_MAX:
+                lines.append(f"  ...and {len(self.stopped) - BLIND_REPORT_MAX} more")
+            lines.append(
+                "  Each swap it could not verify has a warning above naming a file in "
+                f"the work directory to check, and {skipped} more files were left as "
+                "they were, so this run may have reclaimed less."
+            )
+            lines.append(
+                "  This should not happen. A failure that keeps happening is worth "
+                "investigating: please report it with the lines above."
+            )
+        if self.unread:
+            lines.append(
+                f"note: not running as root, so {len(self.unread)} processes could not "
+                "be read to check for open files."
+            )
+            lines.append(
+                "      A file one of them is writing could lose data. A run with sudo is "
+                "expected to read every process, and stops and says so if it cannot."
+            )
         return lines
 
 
@@ -914,7 +1025,7 @@ def _protected(
         skips.add(
             SkipKind.PROTECTED,
             dup,
-            f"its canonical {canonical} is immutable or undeletable; "
+            f"its canonical {_display_path(canonical)} is immutable or undeletable; "
             "skipped without cloning",
         )
         return True
@@ -1002,6 +1113,8 @@ def dedupe_group(
     already_shared_logical = 0
     already_shared_allocated = 0
     for dup, seen in zip(files[1:], inspected[1:], strict=True):
+        if swaps is not None:
+            swaps.settle_due()
         dst = seen.st
         if dst is None:
             e = cast("OSError", seen.error)
@@ -1025,13 +1138,15 @@ def dedupe_group(
 
         space = _space_detail(dst.st_size, _allocated_bytes(dst))
         if swaps is None:
-            emit(f"would clone {canonical} -> {dup}  ({space})")
+            emit(
+                f"would clone {_display_path(canonical)} -> {_display_path(dup)}  ({space})"
+            )
             cloned += 1
             reclaimed_logical += dst.st_size
             reclaimed_allocated += _allocated_bytes(dst)
             continue
         # This file is about to be changed, and the inspection could be seconds
-        # old. in_use goes by inode, and only it catches a writer that mapped a
+        # old. refuses goes by inode, and only it catches a writer that mapped a
         # file and closed the fd, so the look has to be current; the cost is small
         # because most duplicates never reach this line.
         try:
@@ -1044,8 +1159,7 @@ def dedupe_group(
         # Protection is checked again inside swap_in, on the opened duplicate
         # and the canonical, just before the clone; a path check here would
         # close no window that one leaves open.
-        if swaps.in_use(dst):
-            skips.add(SkipKind.IN_USE, dup, "open for writing by another process")
+        if swaps.refuses(dup, dst):
             continue
 
         # Anchor the apply on a fd for the duplicate's parent directory.
@@ -1091,14 +1205,32 @@ def _supports_symlink_safe_clone(mac_ver: str) -> bool:
     return major >= 15
 
 
-# Shape of the `fclones group --format json` report we read on stdin. Only the
-# fields we consume are declared; fclones emits more (file_len, file_hash, ...)
-# which the cast at the boundary lets ride along untyped. Paths arrive as the
-# absolute strings fclones resolved, so the report's `files` are branded FullPath
-# here -- this TypedDict + the cast in main() are the single trusted point where
-# external strings become FullPath.
+# Missing the scanner's second layer of escaping changes which path we inspect.
+_PATH_ESCAPE = re.compile(rb"\\(?:[\\tnr]|x[0-9A-Fa-f]{2})?")
+_ESCAPED_BYTES = {b"\\\\": b"\\", b"\\t": b"\t", b"\\n": b"\n", b"\\r": b"\r"}
+
+
+def _path_byte(match: re.Match[bytes]) -> bytes:
+    token = match[0]
+    if token == b"\\":
+        raise ValueError("invalid fclones path escape")
+    if token.startswith(b"\\x"):
+        return binascii.unhexlify(token[2:])
+    return _ESCAPED_BYTES[token]
+
+
+def _decode_fclones_path(path: str) -> FullPath:
+    # Unix fclones uses STFU-8's byte encoder, so hex escapes represent bytes
+    # even when they are outside ASCII. JSON has already been decoded.
+    if "\\" in path:
+        path = os.fsdecode(_PATH_ESCAPE.sub(_path_byte, os.fsencode(path)))
+    if "\0" in path:
+        raise ValueError("NUL in fclones path")
+    return FullPath(path)
+
+
 class _FclonesGroup(TypedDict):
-    files: list[FullPath]
+    files: list[str]
 
 
 class _FclonesStats(TypedDict, total=False):
@@ -1106,9 +1238,13 @@ class _FclonesStats(TypedDict, total=False):
     redundant_file_count: int
 
 
+class _SharedGroup(TypedDict):
+    files: list[FullPath]
+
+
 class _SharedReport(TypedDict):
     withheld: int
-    groups: list[_FclonesGroup]
+    groups: list[_SharedGroup]
 
 
 def merge_shared(
@@ -1134,6 +1270,11 @@ def merge_shared(
 
 # EX_TEMPFAIL, from <sysexits.h>: the exit status --report-busy asks for.
 BUSY_STATUS = 75
+# EX_OSERR, from <sysexits.h>: an apply that stopped replacing files because a
+# scan for open files could not be relied on. Nothing is wrong with what it
+# did, but it is not the run a status of 0 promises, and a caller that sees
+# only the status has no warning to read.
+UNVERIFIED_STATUS = 71
 
 
 def main() -> int:
@@ -1203,6 +1344,7 @@ def _main(held: list[int]) -> int:
         if args.work_dir is None:
             print("error: --apply requires --work-dir.", file=sys.stderr)
             return 1
+        work_display = _display_path(args.work_dir)
         try:
             swaps_work_fd = apfs_syscalls.open_work_dir(args.work_dir)
             held.append(swaps_work_fd)
@@ -1217,44 +1359,47 @@ def _main(held: list[int]) -> int:
             except BlockingIOError:
                 print(
                     "note: another apfs-dedupe run is applying in this scope (it holds "
-                    f"{args.work_dir}); this run did nothing.",
+                    f"{work_display}); this run did nothing.",
                     file=sys.stderr,
                 )
                 return BUSY_STATUS if args.report_busy else 0
             if not writer_scan.writer_scan_works(swaps_work_fd):
                 print(
-                    "error: cannot detect open files on this macOS version, so a swap "
-                    "could lose a writer's data; refusing to apply.",
+                    "error: the writer probe could not verify open file and writable mapping "
+                    "detection. Refusing to apply because a swap could lose a writer's data.",
                     file=sys.stderr,
                 )
                 return 1
             leftovers = os.listdir(swaps_work_fd)
         except OSError as e:
             print(
-                f"error: cannot use work directory {args.work_dir}: {e}",
+                f"error: cannot use work directory {work_display}: {e}",
                 file=sys.stderr,
             )
             return 1
         if leftovers:
             print(
-                f"note: {len(leftovers)} file(s) in {args.work_dir} were left by an interrupted "
+                f"note: {len(leftovers)} file(s) in {work_display} were left by an interrupted "
                 "run or a warning, or belong to a run still in progress. They are not "
                 "deleted automatically: once no apfs-dedupe run is using this directory, "
-                "check them, then remove them.",
+                "check them, then remove them. A process that was writing one may still "
+                "hold it open and write more, so leave such a file until that process has "
+                "released it (lsof on the file is one way to look for holders).",
                 file=sys.stderr,
             )
 
     try:
         report = json.load(sys.stdin)
-    except json.JSONDecodeError as e:
+        groups = [
+            [_decode_fclones_path(path) for path in g.get("files", [])]
+            for g in cast("list[_FclonesGroup]", report.get("groups", []))
+        ]
+    except (ValueError, TypeError) as e:
         print(f"error: could not parse fclones JSON report: {e}", file=sys.stderr)
         return 1
 
-    # report is Any off json.load; the casts pin the two slices we read to their
-    # typed shapes (and brand the paths FullPath) at this one trusted boundary.
-    groups = cast("list[_FclonesGroup]", report.get("groups", []))
     stats = cast("_FclonesStats", report.get("header", {}).get("stats", {}))
-    shared: list[_FclonesGroup] = []
+    shared: list[_SharedGroup] = []
     withheld = 0
     if args.shared is not None:
         try:
@@ -1264,7 +1409,7 @@ def _main(held: list[int]) -> int:
             withheld = shared_report["withheld"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             print(
-                f"error: could not read prefilter report {args.shared}: {e}",
+                f"error: could not read prefilter report {_display_path(args.shared)}: {e}",
                 file=sys.stderr,
             )
             return 1
@@ -1295,8 +1440,7 @@ def _main(held: list[int]) -> int:
     total_already_shared_logical = 0
     total_already_shared_allocated = 0
     file_groups = merge_shared(
-        [g["files"] for g in groups if len(g.get("files", [])) >= 2],
-        [g["files"] for g in shared],
+        [group for group in groups if len(group) >= 2], [g["files"] for g in shared]
     )
     file_count = sum(map(len, file_groups))
     workers = _inspect_workers()
@@ -1308,7 +1452,8 @@ def _main(held: list[int]) -> int:
             f"on {workers} thread{'s' if workers != 1 else ''}..."
         )
     progress = _Progress(file_count, swaps, skips, log)
-    for files, inspected in _inspect_groups(file_groups, workers):
+    settle_due = swaps.settle_due if swaps is not None else lambda: None
+    for files, inspected in _inspect_groups(file_groups, workers, settle_due):
         gr = dedupe_group(files, inspected, swaps, skips, emit)
         total_cloned += gr.cloned
         total_reclaimed_logical += gr.reclaimed_logical
@@ -1379,10 +1524,10 @@ def _main(held: list[int]) -> int:
         if not args.verbose:
             print("  re-run with --verbose to list every skipped file")
     if swaps is not None:
-        for line in swaps.blind_report(
-            os.geteuid() == 0, skips.counts.get(SkipKind.UNVERIFIED, 0)
-        ):
+        for line in swaps.blind_report(skips.counts.get(SkipKind.UNVERIFIED, 0)):
             print(line)
+        if swaps.stopped:
+            return UNVERIFIED_STATUS
     return 0
 
 
