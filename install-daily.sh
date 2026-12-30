@@ -11,8 +11,8 @@
 #   ./install-daily.sh --scope DIR                # per-user agent, custom scope (repeatable)
 #   ./install-daily.sh --print                    # preview what would be installed; install nothing
 #   ./install-daily.sh --uninstall                # remove the per-user agent
-#   --system installs over /Users by default. For required environment settings
-#   and preview/install commands, see "Schedule a daily run" in the README.
+#   ./install-daily.sh --system --print           # preview the all-users daemon
+#   sudo ./install-daily.sh --system              # all-users daemon; scope defaults to /Users
 #   sudo ./install-daily.sh --system --uninstall  # remove the all-users daemon
 #
 # Both use the CLI's safe defaults: cloud-backed roots (so nothing is faulted
@@ -384,6 +384,11 @@ if [ "$ACTION" != uninstall ]; then
     fi
 fi
 
+# A refusal must leave the loaded job and its on-disk plist in agreement.
+if [ "$MODE" = system ]; then
+    check_runtime_parent || exit 1
+fi
+
 gen_plist() {
     cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -510,13 +515,10 @@ stop_job() {
 
 if [ "$ACTION" = "uninstall" ]; then
     stop_job || exit 1
-    if [ "$MODE" = system ]; then
-        check_runtime_parent || exit 1
-    fi
     rm -f "$PLIST"
     if [ "$MODE" = "system" ]; then
         rm -f "$NEWSYSLOG_CONF"
-        rm -rfx "$RUNTIME"
+        rm -rf "$RUNTIME"
         echo "Removed the all-users apfs-dedupe daemon ($LABEL)."
     else
         echo "Removed the daily apfs-dedupe agent ($LABEL)."
@@ -535,22 +537,18 @@ if [ "$ACTION" = "uninstall" ]; then
 fi
 
 install_runtime() {
-    # A fresh directory keeps stale helpers out. Its parent is checked before
-    # deletion or creation so only root can change where those operations land.
-    check_runtime_parent
-    rm -rfx "$RUNTIME"
+    # A fresh directory keeps stale helpers out.
+    rm -rf "$RUNTIME"
     /usr/bin/install -d -o root -g wheel -m 0755 "$RUNTIME" "$RUNTIME/lib" "$RUNTIME/bin"
     /usr/bin/install -o root -g wheel -m 0755 "$HERE/apfs-dedupe.sh" "$RUNTIME/apfs-dedupe.sh"
     /usr/bin/install -o root -g wheel -m 0755 "$ENGINE" "$RUNTIME/lib/apfs-dedupe-engine"
     /usr/bin/install -o root -g wheel -m 0755 "$FCLONES_SOURCE" "$RUNTIME/bin/fclones"
-    # Keep this list in step with the files sourced by the wrapper.
-    for helper in apply_requirements.sh cache_scope.sh engine.sh protected_scopes.sh; do
-        /usr/bin/install -o root -g wheel -m 0644 "$HERE/lib/$helper" "$RUNTIME/lib/$helper"
-        trusted_path "$RUNTIME/lib/$helper"
+    /usr/bin/install -o root -g wheel -m 0644 "$HERE"/lib/*.sh "$RUNTIME/lib/"
+    # install preserves source ACLs and extended attributes. Check the copies
+    # for ACL entries that could grant write access despite the explicit mode.
+    for installed in "$RUNTIME/apfs-dedupe.sh" "$RUNTIME"/lib/* "$RUNTIME/bin/fclones"; do
+        trusted_path "$installed"
     done
-    trusted_path "$RUNTIME/apfs-dedupe.sh"
-    trusted_path "$RUNTIME/bin/fclones"
-    trusted_path "$RUNTIME/lib/apfs-dedupe-engine"
     "$RUNTIME/lib/apfs-dedupe-engine" require-apfs "$FIRST_SCOPE"
 }
 
@@ -581,6 +579,9 @@ fi
 mkdir -p "$(dirname -- "$PLIST")" "$(dirname -- "$LOG")"
 gen_plist >"$PLIST"
 if [ "$MODE" = system ]; then
+    # launchd refuses a LaunchDaemon plist that is group/world-writable or
+    # has an owner other than root:wheel. Set ownership and mode explicitly
+    # so loading the job is independent of the installer's umask.
     chown root:wheel "$PLIST"
     chmod 644 "$PLIST"
     # The daemon log contains full paths across every user's home. Create it

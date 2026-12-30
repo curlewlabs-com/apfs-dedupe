@@ -736,8 +736,7 @@ if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
 else
     fail "install excludes: the rendered job is not a valid plist"
 fi
-# User jobs need their log setting and scanner PATH even on a machine with
-# no Python installation for the engine.
+# An unexpected key changes the job's environment regardless of its value.
 assert_eq "user preview: PATH and the log are the only environment settings" \
     "$(plutil -extract EnvironmentVariables raw -expect dictionary -o - "$d/job.plist" | LC_ALL=C sort)" \
     "APFS_DEDUPE_LOGFILE
