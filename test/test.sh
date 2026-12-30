@@ -893,6 +893,15 @@ print"
 esac
 assert_plist_preserved "failed unload"
 
+# The caller's PATH can put GNU mv ahead of the system mv that supports -h.
+cat >"$d/bin/mv" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' "mv: invalid option -- 'h'" >&2
+exit 1
+EOF
+chmod +x "$d/bin/mv"
+
 rc=0
 out=$(install_replacement delayed 2>&1) || rc=$?
 if [ "$rc" -eq 0 ] && [ -f "$plist" ] && ! cmp -s "$d/old.plist" "$plist" \

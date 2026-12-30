@@ -666,7 +666,7 @@ plutil -lint "$STAGED_PLIST" >/dev/null || {
 if [ "$MODE" = user ]; then
     stop_job || exit 1
 fi
-mv -fh "$STAGED_PLIST" "$PLIST"
+/bin/mv -fh "$STAGED_PLIST" "$PLIST"
 STAGED_PLIST=""
 
 # A user bootstrap outside a GUI login can wait for the next login. A
