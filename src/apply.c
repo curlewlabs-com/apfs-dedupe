@@ -35,12 +35,15 @@
  * replacing files: nothing is wrong with what it did, but it is not the run a
  * status of 0 promises, and a caller that sees only the status has no
  * warning to read. A write to standard output that failed is reported last,
- * with status 1, or 71 if the run stopped.
+ * with status 1, or 71 if the run stopped. So, in an apply, is one to
+ * standard error, where the warnings naming the files a swap kept went: on
+ * standard output, if it still works, with the work directory to look in.
  *
  * An apply ignores SIGPIPE, the one signal any subcommand of the engine
- * sets aside: a reader that closes stdout (an apply piped into head) would
- * otherwise end the run with swaps unsettled. With the signal ignored the
- * write fails, and the run settles every swap before it reports that.
+ * sets aside: a reader that closes stdout or stderr (an apply piped into
+ * head) would otherwise end the run with swaps unsettled. With the signal
+ * ignored the write fails, and the run settles every swap before it reports
+ * that.
  */
 #include <errno.h>
 #include <inttypes.h>
@@ -334,6 +337,13 @@ int apply(int argc, char **argv) {
     if (fflush(stdout) != 0 || ferror(stdout)) {
         fprintf(stderr, "error: could not write the %s to standard output\n",
                 o.apply ? "summary" : "plan");
+        return stopped ? EX_OSERR : 1;
+    }
+    if (o.apply && ferror(stderr)) {
+        fputs("error: could not write warnings to standard error; check ", stdout);
+        print_path(stdout, o.work_dir, strlen(o.work_dir));
+        fputs(" for files a swap kept\n", stdout);
+        fflush(stdout);
         return stopped ? EX_OSERR : 1;
     }
     return stopped ? EX_OSERR : 0;

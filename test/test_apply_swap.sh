@@ -1019,6 +1019,18 @@ assert_eq "unreliable: a look that fails after a clean batch keeps that batch's 
 skip R/tree/c: not swapped: the run stopped replacing files
 progress: 3 of 3 files checked (100%), 1 cloned, 1 skipped, 5m00s elapsed::1 files"
 
+# ---- standard error that cannot be written ----
+
+# The warnings that name the files a swap kept go to standard error. One
+# that cannot be written, here a descriptor open only for reading, fails the
+# run, which says on standard output where to look.
+fresh
+RC=0
+"$ENGINE" apply --apply --work-dir "$W" <"$IN" >"$OUT.raw" 2<"$WORK/new" || RC=$?
+assert_eq "stderr: an apply that cannot write to standard error fails, and says where to look" \
+    "$RC:$(tail -n 1 "$OUT.raw" | sed "s|$R|R|g")" \
+    "1:error: could not write warnings to standard error; check R/work for files a swap kept"
+
 # ---- the swap's anchor ----
 
 # The duplicate's directory renamed, and a symlink to another put at its
