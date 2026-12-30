@@ -10,12 +10,13 @@ compressed() { [ $(($(stat -f %f "$1") & 32)) -ne 0 ]; }
 # compressed_files DIR: compressed files on DIR's volume, one per line. The
 # first is DIR/compressed-text, a compressed copy of generated text, where
 # ditto makes one: --noclone, since ditto otherwise clones the copy and a
-# clone of a plain file is plain. Then each application's first compressed
-# file on that volume, as installers compress them, for a Mac where ditto
-# does not compress.
+# clone of a plain file is plain, and without it for a ditto that refuses
+# the option. Then each application's first compressed file on that volume,
+# as installers compress them, for a Mac where ditto does not compress.
 compressed_files() {
     awk 'BEGIN { for (i = 0; i < 50000; i++) printf "compress me " }' >"$1/text"
-    if ditto --noclone --hfsCompression "$1/text" "$1/compressed-text" \
+    if { ditto --noclone --hfsCompression "$1/text" "$1/compressed-text" 2>/dev/null \
+        || ditto --hfsCompression "$1/text" "$1/compressed-text"; } \
         && compressed "$1/compressed-text"; then
         echo "$1/compressed-text"
     fi

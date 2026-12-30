@@ -410,6 +410,19 @@ skipped: 1 files
   re-run with --verbose to list every skipped file"
 rm "$STATE/dataless" "$STATE/compressed"
 
+# No clone is made from a compressed canonical (dedupe.c says why), and a dry
+# run plans as an apply does: the duplicate is a skip, named and counted.
+printf '%s\n' "$d/c" >"$STATE/compressed"
+report "$d/c" "$d/d" >"$IN"
+injected files --verbose
+assert_eq "compressed: a dry run plans no clone from a compressed canonical, and counts its duplicate" \
+    "$RC|$(cat "$ERR")|$(cat "$OUT")" \
+    "0|checking 2 files in 1 groups...
+skip $d/d: its canonical is compressed; skipped without cloning|would reclaim: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 1 files
+  1  their canonical is compressed (a clone of it would be made again on every run, and one given a plain file's flags would read as empty)"
+rm "$STATE/compressed"
+
 # ---- an ACL that cannot be read ----
 
 # A deny of readsecurity to the owner fails lstat as well as the ACL read, so

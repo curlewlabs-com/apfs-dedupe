@@ -467,7 +467,12 @@ z="$WORK/compressed"
 mkdir -p "$z"
 compressed_files "$z" >"$z/files"
 zsource=$(head -n 1 "$z/files")
-if [ -n "$zsource" ] && cp -c "$zsource" "$z/source"; then
+# The first field of each case on one pair is the flags the pair was built
+# with, canonical then duplicate, read before the engine runs: the cases act
+# on copies of the file the finder checked. With no compressed file, the
+# cases fail.
+if [ -n "$zsource" ]; then
+    cp -c "$zsource" "$z/source"
     t="$z/tree"
     mkdir -p "$t"
     cp -c "$z/source" "$t/mixed-canonical"
@@ -476,6 +481,12 @@ if [ -n "$zsource" ] && cp -c "$zsource" "$z/source"; then
     cp -c "$z/source" "$t/both-duplicate"
     cat "$z/source" >"$t/plain-canonical"
     cp -c "$z/source" "$t/plain-duplicate"
+    # inode_now NAME: "kept" if NAME is the file it was, "replaced" if not.
+    inode_now() { if [ "$(stat -f %i "$t/$1")" = "$(cat "$z/$1.ino")" ]; then echo kept; else echo replaced; fi; }
+    is_compressed() { if compressed "$t/$1"; then echo compressed; else echo plain; fi; }
+    for kind in mixed both plain; do
+        echo "$(is_compressed "$kind-canonical")/$(is_compressed "$kind-duplicate")" >"$z/$kind.built"
+    done
     report "$t/mixed-canonical $t/mixed-duplicate" "$t/both-canonical $t/both-duplicate" \
         "$t/plain-canonical $t/plain-duplicate" >"$z/in"
     for f in mixed-duplicate both-duplicate plain-duplicate; do
@@ -483,18 +494,15 @@ if [ -n "$zsource" ] && cp -c "$zsource" "$z/source"; then
     done
     rc=0
     "$ENGINE" apply --apply --verbose --work-dir "$z/work" <"$z/in" >"$z/out" 2>"$z/err" || rc=$?
-    # inode_now NAME: "kept" if NAME is the file it was, "replaced" if not.
-    inode_now() { if [ "$(stat -f %i "$t/$1")" = "$(cat "$z/$1.ino")" ]; then echo kept; else echo replaced; fi; }
-    is_compressed() { if compressed "$t/$1"; then echo compressed; else echo plain; fi; }
     assert_eq "compressed: a plain duplicate of a compressed canonical is left as it is, and why said" \
-        "$rc:$(inode_now mixed-duplicate):$(is_compressed mixed-duplicate):$(cmp -s "$z/source" "$t/mixed-duplicate" && echo same):$(ls -A "$z/work"):$(grep -c "^skip $t/mixed-duplicate: its canonical is compressed; skipped without cloning\$" "$z/err"):$(grep -c '^  2  their canonical is compressed' "$z/out")" \
-        "0:kept:plain:same::1:1"
+        "$(cat "$z/mixed.built"):$rc:$(inode_now mixed-duplicate):$(is_compressed mixed-duplicate):$(cmp -s "$z/source" "$t/mixed-duplicate" && echo same):$(ls -A "$z/work"):$(grep -c "^skip $t/mixed-duplicate: its canonical is compressed; skipped without cloning\$" "$z/err"):$(grep -c '^  2  their canonical is compressed' "$z/out")" \
+        "compressed/plain:0:kept:plain:same::1:1"
     assert_eq "compressed: a compressed duplicate of a compressed canonical is left as it is, and why said" \
-        "$(inode_now both-duplicate):$(is_compressed both-duplicate):$(cmp -s "$z/source" "$t/both-duplicate" && echo same):$(grep -c "^skip $t/both-duplicate: its canonical is compressed; skipped without cloning\$" "$z/err")" \
-        "kept:compressed:same:1"
+        "$(cat "$z/both.built"):$(inode_now both-duplicate):$(is_compressed both-duplicate):$(cmp -s "$z/source" "$t/both-duplicate" && echo same):$(grep -c "^skip $t/both-duplicate: its canonical is compressed; skipped without cloning\$" "$z/err")" \
+        "compressed/compressed:kept:compressed:same:1"
     assert_eq "compressed: a compressed duplicate of a plain canonical is cloned" \
-        "$(inode_now plain-duplicate):$(cmp -s "$z/source" "$t/plain-duplicate" && echo same)" \
-        "replaced:same"
+        "$(cat "$z/plain.built"):$(inode_now plain-duplicate):$(cmp -s "$z/source" "$t/plain-duplicate" && echo same)" \
+        "plain/compressed:replaced:same"
     # A second run changes nothing: the clone made is plain, with an extent
     # map, so it is counted as saved.
     for f in mixed-duplicate both-duplicate plain-duplicate; do
@@ -506,10 +514,10 @@ if [ -n "$zsource" ] && cp -c "$zsource" "$z/source"; then
         "$rc:$(inode_now mixed-duplicate):$(inode_now both-duplicate):$(inode_now plain-duplicate):$(grep -c '^reclaimed: .* across 0 files$' "$z/out"):$(grep -c '^already saved by earlier clones: .* across 1 files$' "$z/out")" \
         "0:kept:kept:kept:1:1"
 else
-    pass "compressed: a plain duplicate of a compressed canonical is left as it is, and why said (no compressed file here; skipped)"
-    pass "compressed: a compressed duplicate of a compressed canonical is left as it is, and why said (no compressed file here; skipped)"
-    pass "compressed: a compressed duplicate of a plain canonical is cloned (no compressed file here; skipped)"
-    pass "compressed: a second run over the pairs clones nothing, and counts the clone as saved (no compressed file here; skipped)"
+    fail "compressed: a plain duplicate of a compressed canonical is left as it is, and why said (no compressed file could be made or found)"
+    fail "compressed: a compressed duplicate of a compressed canonical is left as it is, and why said (no compressed file could be made or found)"
+    fail "compressed: a compressed duplicate of a plain canonical is cloned (no compressed file could be made or found)"
+    fail "compressed: a second run over the pairs clones nothing, and counts the clone as saved (no compressed file could be made or found)"
 fi
 
 # An empty quarantine record: its size is 0, and a read of capacity 0 is a

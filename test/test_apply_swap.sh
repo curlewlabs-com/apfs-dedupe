@@ -352,15 +352,23 @@ mkdir -p "$WORK/compressed"
 compressed_files "$WORK/compressed" >"$WORK/compressed/files"
 zsource=$(head -n 1 "$WORK/compressed/files")
 fresh
-if [ -n "$zsource" ] && rm -f "$T/a" "$T/b" && cp -c "$zsource" "$T/a" && cp -c "$zsource" "$T/b"; then
+if [ -n "$zsource" ]; then
+    rm "$T/a" "$T/b"
+    cp -c "$zsource" "$T/a"
+    cp -c "$zsource" "$T/b"
+    # The flags the pair was built with, read before the engine runs.
+    built=""
+    for f in a b; do
+        if compressed "$T/$f"; then built="$built/compressed"; else built="$built/plain"; fi
+    done
     ino=$(stat -f %i "$T/b")
     echo "$T/a" >"$STATE/plain"
     injected files
     assert_eq "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read" \
-        "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
-        "0:skip R/tree/b: its canonical is compressed; left as it is:$ino:"
+        "$built:$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
+        "/compressed/compressed:0:skip R/tree/b: its canonical is compressed; left as it is:$ino:"
 else
-    pass "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read (no compressed file here; skipped)"
+    fail "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read (no compressed file could be made or found)"
 fi
 
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
