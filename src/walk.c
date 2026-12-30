@@ -16,11 +16,12 @@
  * path read from stdin costs it two, serially); only the directories on the
  * way to a withheld file are split into their files and subdirectories.
  *
- * A directory that cannot be listed, or holds a name a line of stdin cannot
- * carry, is not recorded: nothing under it is withheld, so it is offered
- * whole and fclones lists it, and reports why it cannot. A directory on
- * another device or a mount point is left out, as fclones --one-fs leaves it,
- * as are symlinks and special files, which fclones skips without -L and -S.
+ * A directory that cannot be listed, holds a name a line of stdin cannot
+ * carry, or holds an entry the listing could not classify, is not recorded:
+ * nothing under it is withheld, so it is offered whole and fclones lists it,
+ * and reports why it cannot. A directory on another device or a mount point
+ * is left out, as fclones --one-fs leaves it, as are symlinks and special
+ * files, which fclones skips without -L and -S.
  *
  * The listing is one call from a directory to its entries or an errno
  * (list_dir), with all the bookkeeping here, between calls.
@@ -139,7 +140,8 @@ enum kind {
 /* What one listed directory adds to the walk. */
 static void visit(struct walk *w, struct dir *d, const struct listing *l) {
     for (size_t i = 0; i < l->count; i++) {
-        if (!describable(entry_name(l, &l->entries[i]), l->entries[i].name_len)) {
+        const struct entry *e = &l->entries[i];
+        if (e->objtype == ENTRY_UNKNOWN || !describable(entry_name(l, e), e->name_len)) {
             return;
         }
     }
@@ -152,10 +154,7 @@ static void visit(struct walk *w, struct dir *d, const struct listing *l) {
         size_t len = entry_path(w, d, name, e->name_len);
         kind[i] = LEFT_OUT;
         listed[i] = NULL;
-        if (e->objtype == ENTRY_UNKNOWN) {
-            /* fclones decides what it is. */
-            kind[i] = BY_NAME;
-        } else if (e->objtype == ENTRY_DIR) {
+        if (e->objtype == ENTRY_DIR) {
             if (e->mounted_on || e->dev != w->scope_dev || prune_matches(w->x, w->path, len)) {
                 continue;
             }

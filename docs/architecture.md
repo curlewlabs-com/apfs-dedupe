@@ -660,7 +660,11 @@ What the prefilter cannot list or describe it hands to `fclones` as a directory,
 which `fclones` walks itself as before: a directory it cannot open (so the
 permission note is unchanged), one holding a name a line of `--stdin` cannot carry
 (a newline or carriage return, or a name that is not UTF-8), one whose listing
-holds a record that does not fit the layout asked for, and a dataless one.
+holds a record that does not fit the layout asked for, one holding an entry the
+listing reports an error for or no type, and a dataless one. Such an entry,
+offered by its own path, would be a root of `fclones`' walk, which `fclones`
+treats unlike the same entry met inside one: it follows a symlink it is handed
+on `--stdin` and scans what is behind it.
 If it cannot run at all (status 3: an unreadable `--min` or scope, an `--exclude`
 in syntax it does not read, a scope whose own path a line of `--stdin` cannot
 carry, or scopes that overlap) or fails, the scan is the plain `fclones` walk.
