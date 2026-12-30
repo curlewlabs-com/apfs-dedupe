@@ -280,10 +280,13 @@ z="$WORK/compressed"
 mkdir -p "$z"
 # compressed FILE: UF_COMPRESSED, 0x20 in <sys/stat.h>, is set on it.
 compressed() { [ $(($(stat -f %f "$1") & 32)) -ne 0 ]; }
-# compressed_pair SOURCE: $z/z and $z/z2 are clones of SOURCE, compressed, with a clone count of 2 or more.
+# compressed_pair SOURCE: $z/z and $z/z2 are clones of SOURCE, both
+# compressed, reporting one clone id with a clone count of 2 or more, so the
+# compression check is all that keeps them from being withheld.
 compressed_pair() {
     rm -f "$z/z" "$z/z2"
-    cp -c "$1" "$z/z" 2>/dev/null && cp -c "$z/z" "$z/z2" && compressed "$z/z" || return 1
+    cp -c "$1" "$z/z" 2>/dev/null && cp -c "$z/z" "$z/z2" && compressed "$z/z" \
+        && compressed "$z/z2" && same_stream "$z/z" "$z/z2" || return 1
     _count=$(field "$z/z" 7)
     case "$_count" in
         "" | *[!0-9]*) return 1 ;;
