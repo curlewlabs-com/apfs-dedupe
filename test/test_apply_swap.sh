@@ -678,11 +678,13 @@ EOF
         "0:$2:1"
 }
 rollback "sampling the path again" 1 "fstatat b 2 5"
-assert_eq "put back: sampling the path again: the path still holds the clone" \
-    "$(cmp -s "$T/a" "$T/b" && echo clone)" clone
+assert_eq "put back: sampling the path again: the path still holds the clone, the work directory the written original" \
+    "$(cmp -s "$T/a" "$T/b" && echo clone):$(tail -c 1 "$W"/.apfsdedupe-*)" clone:X
+kept_named "put back: sampling the path again"
 rollback "the exchange back" 1 "renameatx_np * 2 5"
-assert_eq "put back: the exchange back: the path still holds the clone" \
-    "$(cmp -s "$T/a" "$T/b" && echo clone)" clone
+assert_eq "put back: the exchange back: the path still holds the clone, the work directory the written original" \
+    "$(cmp -s "$T/a" "$T/b" && echo clone):$(tail -c 1 "$W"/.apfsdedupe-*)" clone:X
+kept_named "put back: the exchange back"
 rollback "the clone's id" 1 "fstatat .apfsdedupe-* 2 5"
 assert_eq "put back: the clone's id: the original is back, and the clone kept" \
     "$(tail -c 1 "$T/b"):$(cmp -s "$T/a" "$W"/.apfsdedupe-* && echo clone)" "X:clone"
@@ -738,6 +740,7 @@ exec 8>>"$T/d"
 } >"$STATE/hook"
 printf '%s\n' flock lstat >"$STATE/hook-on"
 ino=$(stat -f %i "$T/b")
+ino_c=$(stat -f %i "$T/c")
 injected "files procs clock"
 exec 8>&-
 end_writers
@@ -756,8 +759,8 @@ assert_eq "unreliable: the report names the process and what was left" \
   Each swap it could not verify has a warning above naming a file in the work directory to check, and 1 more files were left as they were, so this run may have reclaimed less.
   This should not happen. A failure that keeps happening is worth investigating: please report it with the lines above."
 assert_eq "unreliable: the originals are back at their paths, the clones kept, d untouched" \
-    "$(stat -f %i "$T/b"):$(work_files | wc -w | tr -d ' '):$(meta d | cmp -s - "$R/before.d" && echo same)" \
-    "$ino:2:same"
+    "$(stat -f %i "$T/b") $(stat -f %i "$T/c"):$(for f in "$W"/.apfsdedupe-*; do content "$f"; done | tr '\n' ' '):$(meta d | cmp -s - "$R/before.d" && echo same)" \
+    "$ino $ino_c:a a :same"
 
 # A look as root that cannot read any process's memory map: nothing is
 # swapped, and the report lists the first processes and counts the rest.
