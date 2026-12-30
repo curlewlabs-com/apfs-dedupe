@@ -29,6 +29,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 /* Before sys/kauth.h, which defines the KAUTH_FILESEC constants only after it. */
 #include <sys/acl.h>
@@ -152,4 +154,13 @@ bool count_entries(int fd, size_t *count, struct failure *f) {
         return false;
     }
     return true;
+}
+
+void new_work_name(char name[WORK_NAME_SIZE]) {
+    unsigned char random[16];
+    arc4random_buf(random, sizeof random);
+    memcpy(name, ".apfsdedupe-", 12);
+    for (size_t i = 0; i < sizeof random; i++) {
+        snprintf(name + 12 + 2 * i, 3, "%02x", random[i]);
+    }
 }

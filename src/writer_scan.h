@@ -71,6 +71,12 @@ bool scan_holds(const struct writer_scan *s, struct file_key key);
 void print_blind_reason(FILE *out, const struct blind_spot *spot);
 
 /*
+ * Orders two blind spots by pid, then name bytes, then reason, the order
+ * lib/writer_scan.py's BlindSpot tuples sorted in; for qsort.
+ */
+int compare_blind_spots(const void *a, const void *b);
+
+/*
  * Proves, with this process as the subject, that a scan sees a file held open
  * for writing and a file mapped writable after its descriptor is closed, using
  * two files it makes in the directory open on WORK_FD and removes. Sets *WORKS

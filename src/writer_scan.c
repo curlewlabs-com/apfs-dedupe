@@ -48,6 +48,7 @@
 #include <unistd.h>
 
 #include "memory.h"
+#include "work_dir.h"
 
 struct list_buffer {
     char *bytes;
@@ -220,31 +221,46 @@ bool scan_holds(const struct writer_scan *s, struct file_key key) {
            bsearch(&key, s->files, s->file_count, sizeof key, compare_keys) != NULL;
 }
 
-void print_blind_reason(FILE *out, const struct blind_spot *spot) {
+static void blind_reason_text(char *buf, size_t size, const struct blind_spot *spot) {
     switch (spot->kind) {
     case BLIND_LIST:
-        fprintf(out, "could not list processes: %s", strerror(spot->error));
+        snprintf(buf, size, "could not list processes: %s", strerror(spot->error));
         break;
     case BLIND_FDS:
-        fputs(strerror(spot->error), out);
+        snprintf(buf, size, "%s", strerror(spot->error));
         break;
     case BLIND_MAP:
-        fprintf(out, "cannot read its memory map: %s", strerror(spot->error));
+        snprintf(buf, size, "cannot read its memory map: %s", strerror(spot->error));
         break;
     case BLIND_MAP_STUCK:
-        fputs("its memory map did not advance", out);
+        snprintf(buf, size, "its memory map did not advance");
         break;
     }
 }
 
-/* ".apfsdedupe-" and 32 random hex digits, the name of a file the apply makes. */
-static void probe_name(char name[45]) {
-    unsigned char random[16];
-    arc4random_buf(random, sizeof random);
-    memcpy(name, ".apfsdedupe-", 12);
-    for (size_t i = 0; i < sizeof random; i++) {
-        snprintf(name + 12 + 2 * i, 3, "%02x", random[i]);
+void print_blind_reason(FILE *out, const struct blind_spot *spot) {
+    char reason[128];
+    blind_reason_text(reason, sizeof reason, spot);
+    fputs(reason, out);
+}
+
+int compare_blind_spots(const void *a, const void *b) {
+    const struct blind_spot *x = a, *y = b;
+    if (x->pid != y->pid) {
+        return x->pid < y->pid ? -1 : 1;
     }
+    size_t shorter = x->name_len < y->name_len ? x->name_len : y->name_len;
+    int by_name = memcmp(x->name, y->name, shorter);
+    if (by_name != 0) {
+        return by_name;
+    }
+    if (x->name_len != y->name_len) {
+        return x->name_len < y->name_len ? -1 : 1;
+    }
+    char rx[128], ry[128];
+    blind_reason_text(rx, sizeof rx, x);
+    blind_reason_text(ry, sizeof ry, y);
+    return strcmp(rx, ry);
 }
 
 static struct file_key key_of(const struct stat *st) {
@@ -253,9 +269,9 @@ static struct file_key key_of(const struct stat *st) {
 
 bool writer_scan_works(int work_fd, bool *works, struct failure *f) {
     /* Static, since a failure can name either after this returns. */
-    static char opened[45], mapped[45];
-    probe_name(opened);
-    probe_name(mapped);
+    static char opened[WORK_NAME_SIZE], mapped[WORK_NAME_SIZE];
+    new_work_name(opened);
+    new_work_name(mapped);
     *works = false;
     const int flags = O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC;
 
