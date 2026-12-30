@@ -128,7 +128,9 @@ files can't be modified in any case (they would simply error and be skipped).
   skipped, never forced: the summary counts them by reason, and `--verbose`
   names each. A duplicate whose ACL denies changing attributes to the user
   running the apply is skipped as well and counted as protected, since its
-  clone could not be given the duplicate's own times.
+  clone could not be given the duplicate's own times, and so is a duplicate
+  whose owner, group or mode its clone did not take, as happens without root
+  for a file another account owns.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - Apply can lose a metadata edit (including changes to extended attributes,
   ACLs, and resource forks) made between the metadata copy and the swap, or

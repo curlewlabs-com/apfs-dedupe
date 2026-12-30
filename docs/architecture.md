@@ -203,6 +203,15 @@ is skipped instead of taking the canonical's times, and counted as protected,
 since no grant of disk access would change that. Root is not bound by the
 entry.
 
+`fcopyfile` reports success even when it could not set the clone's owner,
+group or mode: a run without root cannot give a file another account's
+ownership, or a group the user is not in. So after the copy the engine reads
+the owner, the group and the permission bits of both files back, and a clone
+that differs in any of them is not swapped in; the duplicate is skipped and
+counted as protected, and a run as root, which can set them, replaces it.
+Flags, ACL entries and extended attributes are not read back, since flags
+rightly differ between a duplicate and a clone of its canonical.
+
 ### 3. Fail-safe
 
 A file that cannot be modified - a deny-write ACL, or plain permission denied -

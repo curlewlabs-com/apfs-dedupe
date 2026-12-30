@@ -205,13 +205,43 @@ fault "setting the creation time, refused" 0 \
 # for a protection.
 assert_eq "fault: setting the creation time, refused: counted as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)"
 fault "setting the creation time" 0 \
     "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
     "fsetattrlist */.apfsdedupe-* 2 5"
 assert_eq "fault: setting the creation time: counted as not examined, not as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
   1  could not be examined"
+# fcopyfile reports success when it could not set the clone's owner or
+# group, as without root for a duplicate of another owner, or in a group the
+# user is not in. Here the duplicate is in another of the user's groups and
+# both calls that set them fail: the clone would be swapped in with the work
+# directory's group, so the duplicate is left as it is, counted as protected.
+fresh
+grp=$(id -Gn | tr ' ' '\n' | grep -vxF "$(stat -f %Sg "$R")" | head -n 1)
+chgrp "$grp" "$T/b"
+ino=$(stat -f %i "$T/b")
+echo 1 >"$STATE/fchown-errno"
+echo 1 >"$STATE/fchmodx_np-errno"
+injected files
+assert_eq "fault: the clone's group not set: counted as protected, and the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f '%i %Sg' "$T/b"):$(work_files):$(sed -n '/^skipped:/,$p' "$OUT")" \
+    "0:skip R/tree/b: its owner, group or mode could not be given to its clone (an apply run as root can); left as it is:$ino $grp::skipped: 1 files
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)"
+
+# The same for the mode: a duplicate whose mode is not its canonical's, with
+# the calls fcopyfile sets a mode through, fchmod and fchmodx_np, failing.
+fresh
+chmod 600 "$T/b"
+chmod 644 "$T/a"
+ino=$(stat -f %i "$T/b")
+echo 1 >"$STATE/fchmod-errno"
+echo 1 >"$STATE/fchmodx_np-errno"
+injected files
+assert_eq "fault: the clone's mode not set: counted as protected, and the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f '%i %Lp' "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: its owner, group or mode could not be given to its clone (an apply run as root can); left as it is:$ino 600:"
+
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
 warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \

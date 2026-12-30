@@ -26,9 +26,11 @@
  *
  * A failure at any step skips the duplicate under the kind its errno gives,
  * and a creation time refused by an ACL entry just copied onto the clone
- * skips it as protected. The skip is counted before the unused clone is
- * removed; a clone that cannot be removed gets a warning naming it, whatever
- * the verbosity, and one already gone is no failure.
+ * skips it as protected, as does a clone that did not take the duplicate's
+ * owner, group and permission bits, read back after the copy. The skip is
+ * counted before the unused clone is removed; a clone that cannot be removed
+ * gets a warning naming it, whatever the verbosity, and one already gone is
+ * no failure.
  *
  * Settling a swap against a scan made after it:
  *
@@ -71,10 +73,11 @@ static void print_work_file(FILE *out, const struct swap_run *run, const char *n
 
 /* How the steps with both files open ended. */
 enum open_outcome {
-    READY,       /* the exchange can go ahead */
-    SKIPPED,     /* a skip was counted */
-    FAILED,      /* a call failed */
-    TIMES_DENIED /* the creation time was refused */
+    READY,        /* the exchange can go ahead */
+    SKIPPED,      /* a skip was counted */
+    FAILED,       /* a call failed */
+    TIMES_DENIED, /* the creation time was refused */
+    OWNER_DENIED  /* the clone did not take the owner, group or mode */
 };
 
 static enum open_outcome check_and_copy(struct swap_run *run, const struct path *canonical,
@@ -119,6 +122,21 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
     bool times_denied;
     if (!copy_metadata(src_fd, dst_fd, &times_denied, f)) {
         return times_denied ? TIMES_DENIED : FAILED;
+    }
+    /*
+     * fcopyfile reports success when it could not set the owner, group or
+     * mode, as for a duplicate of another owner in a run without root. Flags,
+     * ACL entries and extended attributes are not read back: flags differ
+     * rightly between a duplicate and a clone of its canonical.
+     */
+    struct stat from, to;
+    if (fstat(src_fd, &from) != 0 || fstat(dst_fd, &to) != 0) {
+        *f = failure_of(errno);
+        return FAILED;
+    }
+    if (from.st_uid != to.st_uid || from.st_gid != to.st_gid ||
+        (from.st_mode & ALLPERMS) != (to.st_mode & ALLPERMS)) {
+        return OWNER_DENIED;
     }
     if (!file_id_of(dst_fd, &out->clone, f)) {
         return FAILED;
@@ -200,6 +218,13 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
         if (skip(run->skips, SKIP_PROTECTED, dup)) {
             print_failure(stderr, &f);
             fputs("; left as it is\n", stderr);
+        }
+        return false;
+    case OWNER_DENIED:
+        if (skip(run->skips, SKIP_PROTECTED, dup)) {
+            fputs("its owner, group or mode could not be given to its clone (an apply run as root "
+                  "can); left as it is\n",
+                  stderr);
         }
         return false;
     case FAILED:

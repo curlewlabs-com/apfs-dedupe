@@ -136,7 +136,7 @@ assert_eq "apply: an ACL denying attribute changes leaves the file, counted as p
     "$ino_before| 0: group:everyone deny writeattr|duplicates found by fclones: 1.0 MiB logical in 1 files
 reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
 skipped: 1 files
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)"
 # Full Disk Access cannot lift an ACL entry, so advising it would send the
 # operator after a grant that changes nothing.
 case "$out$(cat "$d/err")" in
@@ -197,7 +197,7 @@ case "$err" in
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
 # The default summary counts it as protected, with that reason.
-protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
+protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)"
 summary_has_protected() { # summary_has_protected FILE  ->  one protected skip, with its reason
     grep -qxF "skipped: 1 files" "$1" && grep -qxF -- "$protected_label" "$1"
 }

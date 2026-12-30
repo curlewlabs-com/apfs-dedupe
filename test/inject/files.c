@@ -4,8 +4,11 @@
  * failures no test can make on demand.
  *
  * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
- * readdir, fgetattrlist, fsetattrlist, fcopyfile, clonefileat,
- * renameatx_np, acl_get_fd_np.
+ * readdir, fgetattrlist, fsetattrlist, fcopyfile, fchown, fchmodx_np,
+ * fchmod, clonefileat, renameatx_np, acl_get_fd_np. fchown, fchmodx_np and
+ * fchmod are the calls fcopyfile makes to set a file's owner, group and
+ * mode (fchmodx_np sets the group and the mode as well as the ACL), and it
+ * reports success whether or not they worked.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -314,6 +317,45 @@ static int fcopyfile_as_set(int from, int to, copyfile_state_t state, copyfile_f
     return end(&c, result);
 }
 
+static unsigned long fchown_calls;
+static int fchown_as_set(int fd, uid_t owner, gid_t group) {
+    if (passing()) {
+        return fchown(fd, owner, group);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fchown", fd_name(fd, name), &fchown_calls, &error), error,
+                         fchown(fd, owner, group));
+    return end(&c, result);
+}
+
+static unsigned long fchmodx_np_calls;
+static int fchmodx_np_as_set(int fd, filesec_t sec) {
+    if (passing()) {
+        return fchmodx_np(fd, sec);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fchmodx_np", fd_name(fd, name), &fchmodx_np_calls, &error),
+                         error, fchmodx_np(fd, sec));
+    return end(&c, result);
+}
+
+static unsigned long fchmod_calls;
+static int fchmod_as_set(int fd, mode_t mode) {
+    if (passing()) {
+        return fchmod(fd, mode);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fchmod", fd_name(fd, name), &fchmod_calls, &error), error,
+                         fchmod(fd, mode));
+    return end(&c, result);
+}
+
 static unsigned long clonefileat_calls;
 static int clonefileat_as_set(int src_dirfd, const char *src, int dst_dirfd, const char *dst,
                               uint32_t flags) {
@@ -378,6 +420,9 @@ INTERPOSE(readdir_as_set, readdir);
 INTERPOSE(fgetattrlist_as_set, fgetattrlist);
 INTERPOSE(fsetattrlist_as_set, fsetattrlist);
 INTERPOSE(fcopyfile_as_set, fcopyfile);
+INTERPOSE(fchown_as_set, fchown);
+INTERPOSE(fchmodx_np_as_set, fchmodx_np);
+INTERPOSE(fchmod_as_set, fchmod);
 INTERPOSE(clonefileat_as_set, clonefileat);
 INTERPOSE(renameatx_np_as_set, renameatx_np);
 INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);

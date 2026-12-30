@@ -305,7 +305,7 @@ skipped: 10 files
   1  reached through a symlinked path component
   1  hard-linked elsewhere (a clone would break the link)
   2  changed between the scan and the clone
-  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
   1  could not be examined
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
 note: not running as root, so N processes could not be read to check for open files.
@@ -355,7 +355,7 @@ skipped: 10 files
   1  reached through a symlinked path component
   1  hard-linked elsewhere (a clone would break the link)
   2  changed between the scan and the clone
-  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
   1  could not be examined
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
   re-run with --verbose to list every skipped file
@@ -371,7 +371,7 @@ cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/s1 -> ROOT/tree/s2  (8.0 KiB allocated (4.9 KiB logical))
 reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
 skipped: 1 files
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
 note: not running as root, so N processes could not be read to check for open files.
       A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
 EOF
@@ -414,7 +414,7 @@ cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
 reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
 skipped: 2 files
   1  reached through a symlinked path component
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
 note: not running as root, so N processes could not be read to check for open files.
       A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
 EOF
