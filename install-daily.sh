@@ -238,6 +238,20 @@ trusted_path() (
     done
 )
 
+require_checkout_outside_runtime() (
+    # Physical ancestors and inode identity also catch aliases of the runtime.
+    directory=$(cd -- "$HERE" && pwd -P) || return 1
+    while [ "$directory" != / ]; do
+        if [ "$directory" -ef "$RUNTIME" ]; then
+            printf 'error: the checkout is at or inside %s.\n' "$RUNTIME" >&2
+            echo '       Keep the checkout somewhere else and run again.' >&2
+            return 1
+        fi
+        directory=${directory%/*}
+        directory=${directory:-/}
+    done
+)
+
 check_runtime_parent() {
     SYSTEM_DEVICE=$(startup_device /) && DATA_DEVICE=$(startup_device /System/Volumes/Data) \
         && trusted_path "${RUNTIME%/*}"
@@ -304,6 +318,7 @@ if [ "$MODE" = "system" ]; then
     LOG_ENV_XML=""
     DOMAIN="system"
     RUNTIME="/Library/Application Support/apfs-dedupe"
+    require_checkout_outside_runtime || exit 1
     TOOL="$RUNTIME/apfs-dedupe.sh"
     SYSTEM_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>' \
         "$(xml_escape "$RUNTIME/bin/fclones")")

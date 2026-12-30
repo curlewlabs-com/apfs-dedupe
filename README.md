@@ -487,9 +487,10 @@ non-empty file daily. If a [writer scan cannot be relied on](#concurrent-writers
 launchd records 71 as the daemon's exit status for that run.
 
 The installer copies the wrapper, built engine, shell helpers, and `fclones`
-to `/Library/Application Support/apfs-dedupe`. It uses the first scanner in
-`/opt/homebrew/bin` or `/usr/local/bin` by default. To use a different native
-binary, pass its path as `APFS_DEDUPE_FCLONES`, for example
+to `/Library/Application Support/apfs-dedupe`. Keep the checkout elsewhere.
+Install replaces this directory, and uninstall removes it. The installer uses
+the first scanner in `/opt/homebrew/bin` or `/usr/local/bin` by default. To use a
+different native binary, pass its path as `APFS_DEDUPE_FCLONES`, for example
 `sudo APFS_DEDUPE_FCLONES=/path/to/fclones ./install-daily.sh --system`.
 The installer follows a Homebrew symlink and copies the executable it points to.
 
