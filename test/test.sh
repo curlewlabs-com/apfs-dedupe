@@ -822,6 +822,89 @@ else
     fail "install preflight: a PATH-provided sw_vers affected the macOS check"
 fi
 
+# The old scope must survive a refused replacement, including at the next login.
+d="$WORK/install-replacement"
+plist_dir="$d/home/Library/LaunchAgents"
+plist="$plist_dir/com.curlewlabs.apfs-dedupe.daily.plist"
+mkdir -p "$d/bin" "$d/scope" "$d/old-scope" "$plist_dir"
+HOME="$d/home" "$TREE/install-daily.sh" --print --scope "$d/old-scope" >"$d/old.plist"
+cat >"$d/bin/launchctl" <<EOF
+#!/bin/sh
+set -eu
+printf '%s\n' "\$1" >>"$d/launchctl.log"
+case "\$1:\$AGENT_STATE" in
+    bootout:loaded | bootstrap:loaded)
+        echo 'Agent is still loaded' >&2
+        exit 5
+        ;;
+    print:invalid) exit 113 ;;
+    print:delayed)
+        [ ! -e "$d/printed" ] || exit 113
+        : >"$d/printed"
+        ;;
+esac
+EOF
+cat >"$d/bin/plutil" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$AGENT_STATE" != invalid ] || exit 1
+exec /usr/bin/plutil "$@"
+EOF
+chmod +x "$d/bin/launchctl" "$d/bin/plutil"
+install_replacement() {
+    : >"$d/launchctl.log"
+    AGENT_STATE=$1 HOME="$d/home" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --scope "$d/scope"
+}
+assert_plist_preserved() {
+    if cmp -s "$d/old.plist" "$plist"; then
+        pass "install replacement: $1 preserves the installed plist"
+    else
+        fail "install replacement: $1 changed the installed plist"
+    fi
+    assert_eq "install replacement: $1 leaves no staged file" \
+        "$(ls -A "$plist_dir")" "${plist##*/}"
+}
+
+cp "$d/old.plist" "$plist"
+rc=0
+out=$(install_replacement invalid 2>&1) || rc=$?
+case "$rc:$out" in
+    1:*"generated plist is invalid"*)
+        if [ ! -s "$d/launchctl.log" ]; then
+            pass "install replacement: a failed plist check leaves the job loaded"
+        else
+            fail "install replacement: failed plist check reached launchctl ($(cat "$d/launchctl.log"))"
+        fi
+        ;;
+    *) fail "install replacement: expected a plist error (rc=$rc, got: $out)" ;;
+esac
+assert_plist_preserved "failed lint"
+
+cp "$d/old.plist" "$plist"
+rc=0
+out=$(install_replacement loaded 2>&1) || rc=$?
+case "$rc:$out" in
+    1:*"could not unload "*": Agent is still loaded"*)
+        assert_eq "install replacement: a failed unload does not reach bootstrap" \
+            "$(cat "$d/launchctl.log")" "bootout
+print"
+        ;;
+    *) fail "install replacement: expected an unload error (rc=$rc, got: $out)" ;;
+esac
+assert_plist_preserved "failed unload"
+
+rc=0
+out=$(install_replacement delayed 2>&1) || rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$plist" ] && ! cmp -s "$d/old.plist" "$plist" \
+    && [ "$(cat "$d/launchctl.log")" = "bootout
+print
+print
+bootstrap" ]; then
+    pass "install replacement: waits for the agent to disappear before bootstrap"
+else
+    fail "install replacement: did not wait for unload (rc=$rc, got: $out, calls: $(cat "$d/launchctl.log"))"
+fi
+
 # ---- the dry-run plan and the --apply audit trail go to STDOUT (so '> file'
 # keeps them), and per-file --apply lines are opt-in. The dry-run plan is its
 # primary output and is always on stdout. An --apply run prints only the summary
@@ -890,6 +973,34 @@ if cmp -s "$d/canon" "$d/dup" \
 else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
+
+# Repoint opt during the AC check so an upgrade races startup itself.
+d="$WORK/retargeted-wrapper"
+mkdir -p "$d/bin" "$d/empty" "$d/scope"
+printf 'duplicate contents\n' >"$d/scope/canon"
+cp "$d/scope/canon" "$d/scope/dup"
+ln -s "$TREE" "$d/opt"
+ln -s "$d/empty" "$d/next"
+cat >"$d/bin/pmset" <<EOF
+#!/bin/sh
+set -eu
+mv -fh "$d/next" "$d/opt"
+printf '%s\n' "Now drawing from 'AC Power'"
+EOF
+chmod +x "$d/bin/pmset"
+rc=0
+dry=$(APFS_DEDUPE_FCLONES=fclones PATH="$d/bin:$PATH" \
+    "$d/opt/apfs-dedupe.sh" --require-ac --scope "$d/scope" --min 1 --no-cache 2>&1) || rc=$?
+case "$rc:$dry" in
+    0:*"would clone "*)
+        if [ "$d/opt" -ef "$d/empty" ]; then
+            pass "wrapper: a scan finishes on its original engine after opt moves"
+        else
+            fail "wrapper: the AC check did not move opt"
+        fi
+        ;;
+    *) fail "wrapper: a scan lost its engine after opt moved (rc=$rc, got: $dry)" ;;
+esac
 
 # The scanner, plan, and applied replacement must agree on each path's identity.
 # escaped ROOT PREFILTERED NAME DISPLAY...: the wrapper's verbose dry-run and

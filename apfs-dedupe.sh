@@ -14,6 +14,12 @@
 # keeps its own owner/mode/ACL and only storage is shared -- see README.md.
 set -eu
 
+# Keep using the same files if an upgrade repoints the entry symlink mid-run.
+HERE=$(
+    unset CDPATH
+    cd -- "$(dirname -- "$0")" && pwd -P
+)
+
 SCOPE_COUNT=0
 MIN="1M"
 MIN_SET=""
@@ -303,10 +309,6 @@ if [ -n "${APFS_DEDUPE_LOGFILE:-}" ]; then
     rotate_log "$APFS_DEDUPE_LOGFILE"
 fi
 
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
 if [ -n "$APPLY" ]; then
     # shellcheck source=lib/apply_requirements.sh
     . "$HERE/lib/apply_requirements.sh"

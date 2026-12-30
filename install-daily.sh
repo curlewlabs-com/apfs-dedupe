@@ -597,28 +597,53 @@ system_install_failed() {
     echo "       Run the install command again." >&2
 }
 
+cleanup_install() {
+    if [ -n "$STAGED_PLIST" ]; then
+        rm -f "$STAGED_PLIST" || echo "error: could not remove the staged plist: $STAGED_PLIST" >&2
+    fi
+    if [ "$MODE" = system ]; then
+        system_install_failed
+    fi
+}
+
 [ -x "$HERE/apfs-dedupe.sh" ] || {
     echo "error: $HERE/apfs-dedupe.sh not found or not executable." >&2
     exit 1
 }
+# mv treats a directory target as a container instead of replacing it.
+if [ -d "$PLIST" ]; then
+    echo "error: cannot replace a plist directory: $PLIST" >&2
+    exit 1
+fi
 
 if [ "$MODE" = system ]; then
     stop_job || exit 1
-    trap 'system_install_failed' EXIT
+fi
+STAGED_PLIST=""
+# After a set -u abort, macOS /bin/sh can enter the EXIT trap with a stale $?,
+# so RUN_COMPLETE keeps an interrupted install from reporting success.
+RUN_COMPLETE=0
+# shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; cleanup_install; exit "$_trap_rc"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ "$MODE" = system ]; then
     rm -f "$PLIST"
     install_runtime
-elif launchctl bootout "$service" 2>/dev/null; then
-    wait_for_unload || exit 1
 fi
 
 mkdir -p "$(dirname -- "$PLIST")" "$(dirname -- "$LOG")"
-gen_plist >"$PLIST"
+# Keep the staging file off launchd's *.plist scan and on the same filesystem
+# as the installed plist so publishing it is a rename.
+STAGED_PLIST=$(mktemp "$PLIST.XXXXXX")
+gen_plist >"$STAGED_PLIST"
 if [ "$MODE" = system ]; then
     # launchd refuses a LaunchDaemon plist that is group/world-writable or
     # has an owner other than root:wheel. Set ownership and mode explicitly
     # so loading the job is independent of the installer's umask.
-    chown root:wheel "$PLIST"
-    chmod 644 "$PLIST"
+    chown root:wheel "$STAGED_PLIST"
+    chmod 644 "$STAGED_PLIST"
     # The daemon log contains full paths across every user's home. Create it
     # root-readable only before launchd opens StandardOutPath/StandardErrorPath.
     touch "$LOG"
@@ -634,15 +659,21 @@ if [ "$MODE" = system ]; then
     chmod 644 "$NEWSYSLOG_CONF"
 fi
 # Reject a malformed plist before asking launchd to load it.
-plutil -lint "$PLIST" >/dev/null || {
+plutil -lint "$STAGED_PLIST" >/dev/null || {
     echo "error: generated plist is invalid: $PLIST" >&2
     exit 1
 }
 
+if [ "$MODE" = user ]; then
+    stop_job || exit 1
+fi
+mv -fh "$STAGED_PLIST" "$PLIST"
+STAGED_PLIST=""
+
 # A user bootstrap outside a GUI login can wait for the next login. A
 # system bootstrap must succeed before the install is complete.
 if err=$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1); then
-    trap - EXIT
+    trap - EXIT INT TERM
     if [ "$MODE" = system ]; then who=root; else who=$(id -un); fi
     echo "Installed: apfs-dedupe will run daily at 02:00 over $SCOPES_DISPLAY (as $who), when on AC power."
 else
@@ -666,3 +697,4 @@ else
     echo "      Rotation: the daily run caps its own log by size, keeping gzipped archives."
     printf "Remove with: '%s' --uninstall\n" "${quoted_installer%.}"
 fi
+RUN_COMPLETE=1

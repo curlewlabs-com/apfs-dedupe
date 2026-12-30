@@ -19,6 +19,22 @@ you opt into changes with `--apply`.**
 
 ## Quick start
 
+### Homebrew
+
+```sh
+brew install curlewlabs-com/tap/apfs-dedupe
+apfs-dedupe --scope ~/Projects
+```
+
+Use `apfs-dedupe-install-daily` for [scheduled runs](#schedule-a-daily-run).
+Upgrade with `brew upgrade apfs-dedupe`. If an upgrade or cleanup removes the
+keg during a scan, that run can fail. The next run uses the active keg.
+
+`sudo apfs-dedupe` runs the tool as root from Homebrew's prefix, and
+`--system` is for installing a root job.
+
+### Source checkout
+
 ```sh
 xcode-select --install                    # Apple's Command Line Tools: clang and make
 brew install fclones
@@ -266,6 +282,8 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 
 ## Requirements
 
+The Homebrew package requires macOS 15 or newer on Apple silicon.
+
 Requires macOS on Apple silicon (APFS), `fclones`, and Apple's Command Line
 Tools to build the engine with `make` (`xcode-select --install`; Xcode includes
 them); every run uses the engine, dry-run included. The tool is built and tested
@@ -432,10 +450,11 @@ Run a per-user uninstall as the account that installed the agent. If launchd
 cannot inspect the agent from an SSH session, retry after logging in at the GUI.
 
 Installation and `--print` require macOS 15 or newer, APFS scopes, a built
-engine, and `fclones`. Run `make` in the checkout as your normal user.
+engine, and `fclones`. For a source checkout, run `make` as your normal user.
 
-`install-daily.sh` sets up a scheduled run so duplicates created since the last
-run are reclaimed automatically.
+With Homebrew, use `apfs-dedupe-install-daily` in the commands below. For a
+system install, use the absolute path:
+`sudo "$(brew --prefix apfs-dedupe)/bin/apfs-dedupe-install-daily" --system`.
 
 Both modes are **AC-gated**: a scheduled run that lands on battery - e.g. a laptop
 during a power outage - skips and defers to the next run on AC, so this best-effort
@@ -466,8 +485,9 @@ bound (it self-rotates because a `newsyslog` rule would need root, which this
 install doesn't use).
 
 A LaunchAgent runs only while you're logged in, so if the Mac is asleep at 02:00
-the run happens at the next wake. The job uses the checkout and a PATH that
-includes Homebrew. Run `make` again after pulling engine source changes.
+the run happens at the next wake. A Homebrew job follows the active keg. A job
+installed from source uses its checkout, so run `make` again after pulling
+engine source changes.
 
 **All users (`--system`)** - a root **LaunchDaemon** that runs every day at 02:00
 over all of `/Users`, covering every account:
@@ -500,11 +520,11 @@ The installer follows a Homebrew symlink and copies the executable it points to.
 
 Trust the checkout and the scanner you supply when you invoke the installer
 with `sudo`, including any libraries the scanner loads. The nightly job uses
-the checked root-owned copy on the startup disk. To update the job after
-rebuilding the checkout or updating `fclones`, run the same install command
-again. A preflight refusal leaves the existing job in place. If installation
-fails after stopping the old job, the installer removes the plist and the
-incomplete copy; retry the install command.
+the checked root-owned copy on the startup disk. After rebuilding the checkout,
+upgrading the Homebrew package, or updating `fclones`, run the same system
+install command again. A preflight refusal leaves the existing job in place.
+If installation fails after stopping the old job, the installer removes the
+plist and the incomplete copy; retry the install command.
 
 System uninstall removes the job and its installed copy. It uses the engine
 beside the installer to clear root's hash cache. If that engine is missing or
