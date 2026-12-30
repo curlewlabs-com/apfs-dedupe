@@ -36,9 +36,15 @@
  * status of 0 promises, and a caller that sees only the status has no
  * warning to read. A write to standard output that failed is reported last,
  * with status 1, or 71 if the run stopped.
+ *
+ * An apply ignores SIGPIPE, the one signal any subcommand of the engine
+ * sets aside: a reader that closes stdout (an apply piped into head) would
+ * otherwise end the run with swaps unsettled. With the signal ignored the
+ * write fails, and the run settles every swap before it reports that.
  */
 #include <errno.h>
 #include <inttypes.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -286,6 +292,7 @@ int apply(int argc, char **argv) {
     struct skips skips = {.verbose = o.verbose};
     struct swaps *swaps = NULL;
     if (o.apply) {
+        signal(SIGPIPE, SIG_IGN);
         swaps = alloc_array(1, sizeof *swaps);
         swaps_start(swaps, work_fd, o.work_dir, o.verbose, &skips);
     }

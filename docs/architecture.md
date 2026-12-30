@@ -35,7 +35,12 @@ build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
 messages is written by `src/quote.c`, which says how, escaped whenever it holds
 a backslash or a character that is not printable, so a name any account can
-create cannot add a line to a log or reach a terminal raw.
+create cannot add a line to a log or reach a terminal raw. Every subcommand
+keeps the signal dispositions it was started with but one: an apply ignores
+`SIGPIPE`, so a reader that closes its standard output (an apply piped into
+`head`) makes the write fail instead of ending the run with swaps unsettled;
+the run settles every swap, then reports the failed write with status 1, or 71
+if it had stopped replacing files.
 
 `make` builds it into `lib/` with a warning set that includes `-Wconversion`,
 since the engine reads input any account can shape and a silent narrowing of a

@@ -2170,6 +2170,44 @@ case "$rc:$err" in
     *) fail "work dir: the wrapper did not end cleanly on a stopped apply (rc=$rc, got: $err)" ;;
 esac
 
+# ---- a reader gone from stdout does not stop the apply's settlement ----
+# A pipe whose reader has closed it (an apply piped into head) fails the
+# write; the run still settles every swap before it says so. Enough
+# duplicates that the plan's lines fill stdout's buffer while swaps wait.
+d="$WORK/stdout-gone"
+mkdir -p "$d/tree"
+printf same >"$d/tree/c"
+files="\"$d/tree/c\""
+i=0
+while [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    printf same >"$d/tree/d$i"
+    files="$files,\"$d/tree/d$i\""
+done
+printf '{"groups":[{"files":[%s]}]}' "$files" >"$d/in"
+mkfifo "$d/gone"
+# The reader closes its end, then says so through the fifo; only then does
+# the engine start, so its first write finds no reader.
+(
+    read -r _ <"$d/gone"
+    rc=0
+    "$ENGINE" apply --apply --verbose --work-dir "$d/work" <"$d/in" 2>"$d/err" || rc=$?
+    echo "$rc" >"$d/rc"
+) | {
+    exec 0<&-
+    echo gone >"$d/gone"
+}
+shared=0
+i=0
+while [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    [ "$("$INJECT/fileops" shares "$d/tree/c" "$d/tree/d$i")" = "ok shares" ] && shared=$((shared + 1))
+done
+# shellcheck disable=SC2012  # every name in the work directory is the run's own, plain ASCII
+assert_eq "output: a reader gone from stdout leaves every swap settled, and the run says it could not write" \
+    "$(cat "$d/rc"):$(tail -n 1 "$d/err"):$(ls -A "$d/work" | wc -l | tr -d ' '):$shared" \
+    "1:error: could not write the summary to standard output:0:600"
+
 # ---- the wrapper passes the apply's status on ----
 # 71 says a run stopped replacing files because a scan could not be relied
 # on; a wrapper that swallowed it would hide the stop from whoever watches
