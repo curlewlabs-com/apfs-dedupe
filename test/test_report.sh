@@ -262,7 +262,7 @@ else
     fail "fclones names: the names read differ from those on disk ($(cat "$d/groups.json"))"
 fi
 
-# ---- the writer is byte for byte what prefilter.py's json.dump wrote ----
+# ---- the writer is byte for byte what Python's json.dump writes with its defaults ----
 # The names hold every character JSON escapes, the ones it writes raw, both
 # sizes of \u escape, a surrogate pair, and bytes that are not UTF-8. The
 # report gives each name once in fclones' escaping with JSON's \u escapes and
