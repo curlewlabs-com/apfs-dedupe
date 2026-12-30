@@ -297,15 +297,17 @@ end_writers
 assert_eq "writer: one holding the duplicate open only for reading does not stop the swap" \
     "$RC:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files)" \
     "0::swapped:"
-# The run made two scans, the look and the batch's, and the note counts each
-# process it could not read once: no more than the processes there are, with
-# room for those started during the run.
+# The run made two scans, the look and the batch's, each blind to the same
+# processes of other users, and the note counts each of them once: about as
+# many as one scan by the writers helper finds, with room for processes that
+# came or went between the two, and well short of twice as many.
 if [ "$(id -u)" != 0 ]; then
     unread=$(sed -n 's/^note: not running as root, so \([0-9]*\) processes.*/\1/p' "$OUT.raw")
-    if [ -n "$unread" ] && [ "$unread" -le $(($(ps -A -o pid= | wc -l) + 20)) ]; then
-        pass "unread: the note counts each process it could not read once ($unread)"
+    one_scan=$("$BUILT/writers" | grep -c '^blind ' || true)
+    if [ -n "$unread" ] && [ "$unread" -le $((one_scan + 20)) ] && [ "$unread" -ge $((one_scan - 20)) ]; then
+        pass "unread: the note counts each process it could not read once"
     else
-        fail "unread: the note counts more processes than there are ($unread)"
+        fail "unread: the note counts $unread processes where one scan finds $one_scan"
     fi
 fi
 
@@ -427,6 +429,11 @@ changed "linked after inspection" '"before lstat 3") ln "$T/b" "$R/elsewhere"'
 assert_eq "change: a link made after inspection is found by the fresh look" \
     "$RC:$(cat "$ERR"):$(work_files)" \
     "0:skip R/tree/b: hard-linked (2 links); cloning would break the link and reclaim nothing:"
+
+changed "locked after inspection" '"before lstat 3") chflags uchg "$T/b"'
+assert_eq "change: a duplicate made immutable after inspection is found before the clone" \
+    "$RC:$(cat "$ERR"):$(work_files)" \
+    "0:skip R/tree/b: immutable or undeletable; skipped without cloning:"
 
 changed "the canonical locked" '"before lstat 4") chflags uchg "$T/a"'
 assert_eq "change: a canonical made immutable after inspection stops the swap before the clone" \

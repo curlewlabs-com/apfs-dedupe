@@ -45,7 +45,7 @@ fail() {
 }
 
 # Contents the trees' files are made from, the same for both trees.
-head -c 300000 /dev/urandom >"$WORK/big"
+head -c 1200000 /dev/urandom >"$WORK/big"
 head -c 5000 /dev/urandom >"$WORK/small"
 
 # stamp FILE [MODE]: FILE's modification and creation times, fixed so the two
@@ -120,7 +120,7 @@ scenario_skips() {
     # Changed since the scan: the same size, the last byte different, past
     # the first megabyte the compare reads.
     put "$t/changed" big
-    printf 'X' | dd of="$t/changed" bs=1 seek=299999 conv=notrunc 2>/dev/null
+    printf 'X' | dd of="$t/changed" bs=1 seek=1199999 conv=notrunc 2>/dev/null
     stamp "$t/changed"
     # A different size, and gone.
     put "$t/shorter" small
