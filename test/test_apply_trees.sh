@@ -449,6 +449,9 @@ as_they_were() {
 }
 
 as_they_were "read-only: a canonical 644 and a duplicate 444" 644 444
+as_they_were "read-only: a canonical 444 and a duplicate 444" 444 444
+as_they_were "read-only: a canonical 444 and a duplicate 644" 444 644
+as_they_were "read-only: a canonical 555 and a duplicate 555" 555 555
 
 cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))

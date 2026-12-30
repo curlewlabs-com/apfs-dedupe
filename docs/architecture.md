@@ -236,8 +236,9 @@ that step and its mode back after it.
 
 ### 3. Fail-safe
 
-A file that cannot be modified - a deny-write ACL, or plain permission denied -
-makes `fclonefileat`/`fcopyfile`/`renameatx_np` error. The engine catches per file,
+A file the run cannot read, or a duplicate in a directory it cannot write, makes
+the open, the clone or `renameatx_np` error; a read-only file of the user's own
+is not in the way. The engine catches per file,
 counts the skip by reason for the summary (`--verbose` adds a line per file),
 tries to remove any temp it made (a removal that fails is named in a warning
 whatever the verbosity, since it leaves a file behind), and moves on. It never clears a flag or overrides an ACL to force a

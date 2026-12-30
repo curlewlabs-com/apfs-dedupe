@@ -237,7 +237,12 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
         skip_failure(run->skips, dup, "", &f);
         return false;
     }
-    if (!open_in(run->work_fd, out->tmp_name, O_RDWR, &dst_fd, &f)) {
+    /*
+     * Read-only: nothing writes the clone's bytes, and the clone has its
+     * canonical's mode, so an ordinary user's write open of the clone of a
+     * read-only canonical is refused.
+     */
+    if (!open_in(run->work_fd, out->tmp_name, O_RDONLY, &dst_fd, &f)) {
         close(src_fd);
         skip_failure(run->skips, dup, "", &f);
         return false;
