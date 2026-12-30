@@ -229,7 +229,7 @@ int prefilter(int argc, char **argv) {
             return 2;
         }
     }
-    if (scope_count == 0 || min == NULL) {
+    if (scope_count == 0 || min == NULL || shared_out == NULL) {
         fputs(USAGE, stderr);
         return 2;
     }
@@ -238,10 +238,6 @@ int prefilter(int argc, char **argv) {
     int status = check(scopes, scope_count, min, &min_size, excludes, exclude_count, &accepted);
     if (status != 0) {
         return status;
-    }
-    if (shared_out == NULL) {
-        fputs(USAGE, stderr);
-        return 2;
     }
     struct excludes x;
     excludes_init(&x, excludes, exclude_count);

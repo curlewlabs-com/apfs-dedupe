@@ -510,8 +510,10 @@ done
 rc=0
 err=$("$ENGINE" prefilter --min 1 --shared-out "$SHARED" 2>&1) || rc=$?
 assert_eq "usage: no --scope is a usage error" "$rc" "2"
+# Checked before anything else: a scope that cannot be listed is not reported.
 rc=0
-err=$("$ENGINE" prefilter --scope "$k" --min 1 2>&1) || rc=$?
-assert_eq "usage: no --shared-out is a usage error" "$rc" "2"
+err=$("$ENGINE" prefilter --scope "$k/missing" --min 1 2>&1) || rc=$?
+assert_eq "usage: no --shared-out is a usage error, before any scope is examined" "$rc:$err" \
+    "2:usage: apfs-dedupe-engine prefilter --scope DIR [--scope DIR]... --min SIZE [--exclude GLOB]... --shared-out FILE"
 
 [ "$FAILED" -eq 0 ]
