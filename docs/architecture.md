@@ -228,11 +228,14 @@ entry denying delete (whoever it names, since resolving group membership is not
 worth the risk), is skipped before a clone is made, and so is a duplicate whose
 canonical carries one of those flags, since `clonefile` gives the clone the
 source's flags. The check runs on the inspection; again just before the clone, on
-the duplicate as opened and on the canonical's flags by path; and once more on
-the duplicate's open descriptor just before its metadata is copied. A protection
-set on the canonical between its check and the clone, or on the duplicate after
-that last look, can still reach the temp and refuse its removal; the run then
-names the temp in a warning. The summary counts
+the duplicate as opened and on the canonical's flags by path, where a canonical
+that is no longer a regular file (a directory would be cloned whole, past the
+cleanup's reach) skips the duplicate as changed; and once more on the
+duplicate's open descriptor just before its metadata is copied. A protection
+set on the canonical between its check and the clone, a canonical replaced in
+that instant, or a protection set on the duplicate after that last look, can
+still reach the temp and refuse its removal; the run then names the temp in a
+warning. The summary counts
 protected files and `--verbose` names each with its reason.
 
 ### 4. Symlink-safe, fd-anchored apply

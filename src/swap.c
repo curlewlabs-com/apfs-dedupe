@@ -9,9 +9,13 @@
  * component to redirect the clone, the metadata copy or the exchange:
  *
  *   1. The protection check again, on the duplicate as it is now, opened by
- *      name, and on the canonical: the inspection that passed it can be
- *      seconds old, and a clone made for a protected file could not be
- *      removed. A protected file gets "skipped without cloning".
+ *      name, and on the canonical, which must also still be a regular file:
+ *      the inspection that passed them can be seconds old, and a clone made
+ *      for a protected file, or of a canonical that has become a directory,
+ *      could not be removed. Either gets "skipped without cloning". The
+ *      canonical is still read by path, so one replaced between this check
+ *      and the clone can still leave a clone the run cannot remove, and the
+ *      warning names it.
  *   2. The clone of the canonical into the work directory. From here on the
  *      clone is the swap's to remove if the swap is not made, and only it.
  *   3. With the duplicate and the clone open: the duplicate must still be
@@ -160,7 +164,7 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
     const char *locked = NULL;
     bool ok = fd_protection(look_fd, &locked, &f);
     close(look_fd);
-    bool canonical_locked = false;
+    bool canonical_locked = false, canonical_irregular = false;
     if (ok && locked == NULL) {
         struct stat cst;
         if (lstat(canonical->bytes, &cst) != 0) {
@@ -168,10 +172,19 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
             ok = false;
         } else {
             canonical_locked = locked_flags(cst.st_flags);
+            canonical_irregular = !S_ISREG(cst.st_mode);
         }
     }
     if (!ok) {
         skip_failure(run->skips, dup, "", &f);
+        return false;
+    }
+    if (canonical_irregular) {
+        if (skip(run->skips, SKIP_CHANGED, dup)) {
+            fputs("its canonical ", stderr);
+            print_path(stderr, canonical->bytes, canonical->len);
+            fputs(" is no longer a regular file; skipped without cloning\n", stderr);
+        }
         return false;
     }
     if (locked != NULL || canonical_locked) {

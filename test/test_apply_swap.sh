@@ -511,6 +511,14 @@ assert_eq "change: a canonical made immutable after inspection stops the swap be
     "$RC:$(cat "$ERR"):$(work_files)" \
     "0:skip R/tree/b: its canonical R/tree/a is now immutable or undeletable; skipped without cloning:"
 
+# A canonical that has become a directory since inspection: cloned, it would
+# put a directory in the work directory that the cleanup cannot remove, so
+# the duplicate is skipped before the clone.
+changed "the canonical a directory" '"before lstat 4") rm "$T/a"; mkdir "$T/a"'
+assert_eq "change: a canonical that is no longer a regular file stops the swap before the clone" \
+    "$RC:$(cat "$ERR"):$(cmp -s "$WORK/content" "$T/b" && echo same):$(work_files)" \
+    "0:skip R/tree/b: its canonical R/tree/a is no longer a regular file; skipped without cloning:same:"
+
 # A duplicate that has become a fifo since its fresh look: the swap's opens
 # do not wait for a writer, and the device-and-inode check turns the fifo
 # away. Should an open wait, a guard the hook starts ends the engine after a
