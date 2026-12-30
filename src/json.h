@@ -73,10 +73,9 @@ struct shared_set {
 };
 
 /*
- * Writes the shared-groups file, byte for byte as Python's json.dump writes
- * the same document with its defaults (json.c), WITHHELD being the count of
- * files the prefilter withheld, and returns whether the stream took it
- * without an error.
+ * Writes the shared-groups file in the form json.c describes, WITHHELD
+ * being the count of files the prefilter withheld, and returns whether the
+ * stream took it without an error.
  */
 bool json_write_shared(FILE *out, uint64_t withheld, const struct shared_set *sets, size_t count);
 

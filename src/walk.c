@@ -160,7 +160,7 @@ static void visit(struct walk *w, struct dir *d, const struct listing *l) {
             }
             kind[i] = SUBDIR;
             d->subdir_count++;
-            /* A dataless directory is fclones' to list or not, as before. */
+            /* A dataless directory is not listed here: it is fclones' to list or not. */
             if ((e->flags & SF_DATALESS) == 0) {
                 listed[i] = new_dir(w, d, w->path, len);
             }

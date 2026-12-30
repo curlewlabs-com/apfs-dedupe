@@ -16,9 +16,9 @@
  *                   fclones would have kept; flagging more only means hashing
  *                   a file the prefilter could have skipped.
  *
- * Characters are Unicode code points, as in the Python prefilter these
- * replace: ? matches one code point, and a byte that is not part of a
- * well-formed UTF-8 sequence counts as one character of its own.
+ * Characters are Unicode code points: ? matches one code point, and a byte
+ * that is not part of a well-formed UTF-8 sequence counts as one character of
+ * its own.
  */
 #include "exclude.h"
 
@@ -32,8 +32,8 @@
 static size_t char_at(const char *s, size_t len, uint32_t *code) {
     size_t n = utf8_sequence((const unsigned char *)s, len, code);
     if (n == 0) {
-        /* A lone surrogate, as Python decodes a byte that is not UTF-8: no
-         * well-formed sequence decodes to one. */
+        /* A lone surrogate, U+DC00 plus the byte: no well-formed sequence
+         * decodes to one. */
         *code = 0xdc00u | (unsigned char)s[0];
         return 1;
     }
@@ -115,7 +115,7 @@ static void add_prune_rule(struct excludes *x, size_t *segment_count, const char
     if (len < 3 || memcmp(glob, "**/", 3) != 0 || memcmp(glob + len - 3, "/**", 3) != 0) {
         return;
     }
-    /* What is between the two, as Python's glob[3:-3] gives it: nothing when they overlap. */
+    /* What is between the two, which is nothing when they overlap. */
     const char *middle = glob + 3;
     size_t middle_len = len >= 6 ? len - 6 : 0;
     size_t first = *segment_count;

@@ -1,6 +1,6 @@
 /*
- * The apply's swaps as a run, in lib/apply.py's order (_Swaps), whose rules
- * docs/architecture.md explains under "Concurrent writers":
+ * The apply's swaps as a run, whose rules docs/architecture.md explains under
+ * "Concurrent writers":
  *
  *   1. A swap puts a clone at the duplicate's path and moves the original
  *      into the work directory, where it waits for its batch's scan.
@@ -15,15 +15,15 @@
  *   5. A batch is scanned once it holds SETTLE_MAX_PENDING swaps or its
  *      oldest has waited a quarter of a second.
  *
- * The bounds: a scan costs tens of milliseconds and a first run can swap
- * millions of files, so one scan per file could add a day; each pending swap
- * holds a directory descriptor, and the batch stays well under launchd's
- * default limit of 256 open files. The look takes seconds, so it cannot run
- * per batch, and a file mapped writable since the last one, with its
- * descriptor closed, goes unseen until the next. The blind report lists at
- * most BLIND_REPORT_MAX processes, enough to see a pattern, where a failure
- * hitting every process would otherwise print the whole process table into
- * a nightly log.
+ * The bounds: a scan reads the descriptors of every process and a first run
+ * can swap millions of files, so a scan is made per batch, not per file; each
+ * pending swap holds a directory descriptor, and the batch stays well under
+ * launchd's default limit of 256 open files. The look takes seconds, so it
+ * cannot run per batch, and a file mapped writable since the last one, with
+ * its descriptor closed, goes unseen until the next. The blind report lists
+ * at most BLIND_REPORT_MAX processes, enough to see a pattern, where a
+ * failure hitting every process would otherwise print the whole process
+ * table into a nightly log.
  */
 #include "swaps.h"
 

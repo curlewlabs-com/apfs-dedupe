@@ -8,9 +8,8 @@
 #include <stdio.h>
 
 /*
- * What failed, kept until whoever decides what the failure means names it.
- * The text is Python's str() of the OSError its engine raised for the same
- * call, so messages read the same as before:
+ * What failed, kept until whoever decides what the failure means names it,
+ * in the form failure.c writes:
  *
  *   [Errno 13] Permission denied: 'f'
  *   [Errno 13] cannot set the creation time: Permission denied

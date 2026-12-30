@@ -9,8 +9,7 @@
  * whether it covers the account running the apply would mean resolving group
  * membership, and an entry covering anyone makes the file one to leave alone.
  * A file with no extended ACL reads as ENOENT, which is not a failure. An
- * entry whose tag or permission set cannot be read is passed over, as
- * lib/apfs_syscalls.py passed it over.
+ * entry whose tag or permission set cannot be read is passed over.
  */
 #include "protect.h"
 

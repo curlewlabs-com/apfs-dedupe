@@ -24,11 +24,11 @@
  * from every other file on the volume.
  *
  * For each set of such files only the first is given to fclones, which hashes
- * it as before (walk.c says which files can be in a set). The rest are
- * withheld and written to the --shared-out file, and the apply adds them back
- * to that file's group, or makes them a group of their own, where its own
- * extent-map check and, before any change, its byte compare still run on
- * every one of them.
+ * it (walk.c says which files can be in a set). The rest are withheld and
+ * written to the --shared-out file, and the apply adds them back to that
+ * file's group, or makes them a group of their own, where its own extent-map
+ * check and, before any change, its byte compare still run on every one of
+ * them.
  *
  * fclones still applies every filter itself: it reads the same --exclude,
  * --min, --one-fs, --hidden and --no-ignore options on its --stdin input.

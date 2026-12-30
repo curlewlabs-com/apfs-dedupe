@@ -7,10 +7,10 @@
  * The apply refuses a release before 15, where clonefile ignores
  * CLONE_NOFOLLOW_ANY, so a version that cannot be read counts as too old.
  *
- * The clock: CLOCK_UPTIME_RAW is mach_absolute_time, the clock Python's
- * time.monotonic reads on macOS, so an interval the engine measures means what
- * it meant in lib/apply.py. Reading it in one place leaves a test one call,
- * clock_gettime_nsec_np, to replace to move time.
+ * The clock: CLOCK_UPTIME_RAW, which is mach_absolute_time and monotonic,
+ * so a change to the wall clock cannot move an interval the engine measures.
+ * Reading it in one place leaves a test one call, clock_gettime_nsec_np, to
+ * replace to move time.
  */
 #include "machine.h"
 

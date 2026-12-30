@@ -10,8 +10,9 @@
 #define NAME(e) [e] = #e
 
 /*
- * Every name in <sys/errno.h>, as Python's errno.errorcode has them, so a
- * message reads as it did. EWOULDBLOCK is EAGAIN here, and goes by that name.
+ * Every name in <sys/errno.h>, each as earlier releases printed it, kept so
+ * that a log reads the same across releases. EWOULDBLOCK is EAGAIN here, and
+ * goes by that name.
  */
 static const char *const names[] = {
     NAME(EPERM),         NAME(ENOENT),       NAME(ESRCH),           NAME(EINTR),

@@ -1,7 +1,7 @@
 /*
- * One group: the checks that leave a duplicate as it is, in lib/apply.py's
- * order, and the plan line for the rest. Each skip is counted under its
- * reason, and its --verbose line says which check made it.
+ * One group: the checks that leave a duplicate as it is, and the plan line
+ * for the rest. Each skip is counted under its reason, and its --verbose line
+ * says which check made it.
  *
  * The canonical is the group's first file, and the group ends at once if it
  * cannot be inspected, is not a regular file, or is dataless: a cloud file's

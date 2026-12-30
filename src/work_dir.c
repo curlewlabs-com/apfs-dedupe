@@ -11,10 +11,10 @@
  * entry is refused and left as it is; the apply does not clear ACLs.
  *
  * The owner, the mode and the ACL come from one fgetattrlist, so the three
- * describe the same moment. The record is read as lib/apfs_syscalls.py read
- * it, nothing past what the kernel says it filled: the length; the returned
- * attribute set (five words), which must include the owner and the mode; the
- * owner and the mode; and, if the set includes the security record, its
+ * describe the same moment. The record is read no further than the kernel
+ * says it filled: the length; the returned attribute set (five words), which
+ * must include the owner and the mode; the owner and the mode; and, if the
+ * set includes the security record, its
  * reference, then the record, a kauth_filesec whose ACL entry count follows a
  * magic number and two GUIDs. A record whose header does not lie whole within
  * what was filled cannot be read as complete, and is refused. A record with

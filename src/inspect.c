@@ -19,14 +19,14 @@
  * run of zero, or a walk that does not end exactly at the size fstat gave.
  * The map is read with fcntl alone and never read(), so it cannot pull a
  * cloud file's bytes down. The open refuses only a symlink as the last
- * component: the dry-run must work on every release, and a symlinked
- * directory here can only make a map unreadable, which fails safe. It does
- * not wait, so a name that has become a fifo since the lstat cannot hold the
- * run, and a descriptor that is not a regular file gives no map.
+ * component: a symlinked directory here can only make a map unreadable,
+ * which fails safe. It does not wait, so a name that has become a fifo since
+ * the lstat cannot hold the run, and a descriptor that is not a regular file
+ * gives no map.
  *
  * A dataless file is never opened, since the apply skips it whatever its map
- * is. An fstat failure on the descriptor just opened, which lib/apply.py let
- * end the run, also leaves the file without a map.
+ * is. An fstat failure on the descriptor just opened also leaves the file
+ * without a map.
  */
 #include "inspect.h"
 

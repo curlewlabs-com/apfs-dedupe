@@ -13,16 +13,15 @@
  * A string is decoded over its own bytes, which an escape can only shorten,
  * so a file name read from a report is a pointer into the report and nothing
  * is copied. A \u escape of a lone surrogate from U+DC80 to U+DCFF stands for
- * the byte that is its low eight bits, which is how Python's json.dump writes
+ * the byte that is its low eight bits, which is how the writer below writes
  * a byte of a file name that is not UTF-8; any other lone surrogate is
  * refused, since it names no file. Skipped values nest at most MAX_DEPTH
  * deep, so a hostile document cannot exhaust the stack.
  *
- * The writer's output is what Python's json.dump writes with its defaults:
- * ", " between items and ": " after a name, every character outside printable
- * ASCII as a \u escape in lowercase hex (a pair of them past U+FFFF), the
- * escapes \", \\, \b, \f, \n, \r and \t, and a byte that is not part of
- * well-formed UTF-8 as the lone surrogate the reader takes back.
+ * The writer writes ", " between items and ": " after a name, every character
+ * outside printable ASCII as a \u escape in lowercase hex (a pair of them past
+ * U+FFFF), the escapes \", \\, \b, \f, \n, \r and \t, and a byte that is not
+ * part of well-formed UTF-8 as the lone surrogate the reader takes back.
  */
 #include "json.h"
 

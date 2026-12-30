@@ -1,13 +1,14 @@
 /*
- * Sizes and durations as the run's messages give them, in the forms the
- * Python engine wrote, since scripts and people read them.
+ * Sizes and durations as the run's messages give them. The forms are the
+ * ones earlier releases printed, kept so that a log reads the same across
+ * releases.
  *
  * A size is converted to a double and divided by 1024 until it is below 1024
- * or reaches TiB, the last unit, then printed with one decimal; printf rounds
- * the double exactly as Python's format did. A duration is whole seconds, the
+ * or reaches TiB, the last unit, then printed with one decimal, which printf
+ * rounds from the double's exact value. A duration is whole seconds, the
  * resolution the wrapper's scan timing has: bare seconds under a minute, then
  * minutes and seconds, then hours and minutes. A negative duration, which only
- * a hand-written --scan-seconds can give, prints as bare seconds, as before.
+ * a hand-written --scan-seconds can give, prints as bare seconds.
  */
 #include "human.h"
 

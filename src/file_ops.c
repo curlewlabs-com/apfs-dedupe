@@ -1,6 +1,5 @@
 /*
- * The file-system calls a swap is made of, ported from lib/apfs_syscalls.py
- * and lib/apply.py's helpers with the same arguments and the same failures.
+ * The file-system calls a swap is made of.
  *
  * Every descriptor is opened close-on-exec, and every name opened in a
  * directory descriptor with O_NOFOLLOW and O_NONBLOCK: a name that has
@@ -11,9 +10,9 @@
  * O_NOFOLLOW_ANY, and the clone's source path read with CLONE_NOFOLLOW_ANY,
  * so neither follows a symlink in any component.
  *
- * Which failures name a file follows Python's: a call os.open, os.stat or
- * os.unlink made names the name it was given; a call on a descriptor, and
- * every call made through ctypes, names nothing.
+ * A failed open, openat or fstatat names the name it was given; a failed
+ * call on a descriptor, clonefileat, fcopyfile, the creation time's get and
+ * set, and renameatx_np name nothing.
  *
  * The metadata copy: fcopyfile carries the mode, owner, flags, the access and
  * modification times, the extended attributes and the ACL, but not the
@@ -27,7 +26,7 @@
  * Comparing bytes reads both files from the start, a MiB of each in turn,
  * into two buffers allocated once; a read the other file does not match in
  * length or bytes ends it, as two empty reads do. A read interrupted by a
- * signal is retried, as Python's os.read retries it.
+ * signal is retried.
  */
 #include "file_ops.h"
 

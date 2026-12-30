@@ -3,10 +3,9 @@
  * hold a newline that would forge a second line in a log, a terminal escape,
  * or bytes that are not UTF-8.
  *
- * Each form is one the Python engine wrote, so logs read the same whichever
- * version of the tool wrote them, and each takes the name decoded as UTF-8
- * with invalid bytes kept. print_quoted is Python's repr(), the form an error
- * message names a file in:
+ * Each form is the one earlier releases printed, kept so that a log reads the
+ * same across releases, and each takes the name decoded as UTF-8 with invalid
+ * bytes kept. print_quoted is the form an error message names a file in:
  *
  *   - in single quotes, or in double quotes if the name holds a single quote
  *     and no double quote;
@@ -19,15 +18,14 @@
  *
  * print_path is the form a plan line, a skip line or a warning names a file
  * in: the name as it is when every character is printable and none is a
- * backslash, so the common case reads plainly, and otherwise what repr()
- * writes between its quotes, so a backslash in the output always starts an
- * escape.
+ * backslash, so the common case reads plainly, and otherwise what
+ * print_quoted writes between its quotes, so a backslash in the output always
+ * starts an escape.
  *
  * Printable means not a control, format, private-use, surrogate or separator
- * character, other than the space, and not a noncharacter. Python also counts
- * a code point unassigned in its Unicode version as not printable; that set
- * changes with each Unicode release, so here an unassigned code point is
- * printed as it is.
+ * character, other than the space, and not a noncharacter. An unassigned code
+ * point is printed as it is, since which code points are unassigned changes
+ * with each Unicode release.
  */
 #include "quote.h"
 #include "utf8.h"
@@ -79,8 +77,8 @@ static void print_code_point(FILE *out, uint32_t c) {
 }
 
 /*
- * The quote Python's repr() would put around the LEN bytes at S: a double
- * quote if they hold a single quote and no double quote, else a single one.
+ * The quote print_quoted puts around the LEN bytes at S: a double quote if
+ * they hold a single quote and no double quote, else a single one.
  */
 static int repr_quote(const unsigned char *s, size_t len) {
     bool single = memchr(s, '\'', len) != NULL;
@@ -88,7 +86,7 @@ static int repr_quote(const unsigned char *s, size_t len) {
     return single && !dbl ? '"' : '\'';
 }
 
-/* What repr() writes between its quotes, with QUOTE the one it chose. */
+/* What print_quoted writes between its quotes, with QUOTE the one it chose. */
 static void print_escaped(FILE *out, const unsigned char *s, size_t len, int quote) {
     size_t i = 0;
     while (i < len) {

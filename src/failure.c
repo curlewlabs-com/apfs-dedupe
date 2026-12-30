@@ -1,7 +1,8 @@
 /*
  * The text of a failed system call: "[Errno N] ", the errno's text with its
- * context, and the file name the call was given, quoted as Python's repr()
- * quotes it.
+ * context, and the file name the call was given, as print_quoted (quote.c)
+ * writes it. The form is the one earlier releases printed, kept so that a log
+ * reads the same across releases.
  */
 #include "failure.h"
 

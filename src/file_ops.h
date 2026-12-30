@@ -2,8 +2,7 @@
  * The file-system calls a swap is made of. Each one after the parent
  * directory's open is anchored on a directory descriptor and a name in it,
  * never a path resolved again, so a component swapped for a symlink cannot
- * redirect it. Each fails with the failure lib/apfs_syscalls.py's OSError
- * gave for the same call, naming what that one named.
+ * redirect it. Which failures name a file is in file_ops.c.
  */
 #ifndef FILE_OPS_H
 #define FILE_OPS_H
@@ -29,9 +28,8 @@ struct file_id {
 
 /*
  * Opens FILE's parent directory into *FD, refusing a symlink in any
- * component. The parent is os.path.dirname's: FILE up to its last slash,
- * without the slashes before it unless it is all slashes, and "." if FILE has
- * no slash.
+ * component. The parent is FILE up to its last slash, without the slashes
+ * before it unless it is all slashes, and "." if FILE has no slash.
  */
 bool open_parent_dir(const struct path *file, int *fd, struct failure *f);
 

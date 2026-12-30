@@ -493,12 +493,11 @@ static void check_size(int dir, const char *path, const char *note) {
 }
 
 /*
- * Create PATH and each missing directory above it, with the result
- * os.makedirs(path, exist_ok=True) had, so that the --why reason names the
- * same error: a directory above that exists, as anything, is passed over and
- * the next mkdir reports what is wrong with it, and PATH may already exist as
- * a directory, which stat decides rather than mkdir's errno. -1 with errno
- * set on failure.
+ * Create PATH and each missing directory above it. A directory above that
+ * exists, as anything, is passed over and the next mkdir reports what is
+ * wrong with it, so the --why reason names the component that is wrong; PATH
+ * may already exist as a directory, which stat decides rather than mkdir's
+ * errno. -1 with errno set on failure.
  *
  * One mkdir per component, in a loop over PATH's own bytes, each separator
  * cut to a NUL in turn and put back: HOME comes from the environment and can

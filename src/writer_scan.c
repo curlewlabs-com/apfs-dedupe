@@ -15,23 +15,21 @@
  *
  * The kernel stops a list at the end of the buffer without saying so, so a
  * list that fills its buffer is read again into one twice the size; the
- * buffers are kept from scan to scan, as lib/writer_scan.py kept them. A
- * process that has exited (ESRCH) holds nothing; one that cannot be read
- * becomes a blind spot. An empty descriptor list with no error is a live
- * process with every descriptor closed, which can still write through a
- * mapping, so its map is still walked. kernel_task, pid 0, holds no
- * descriptors and refuses anyone but root, so it is passed over. The map walk
- * ends on EINVAL, the kernel's answer past the last region, or ESRCH; a walk
- * that does not move forward, or whose next address would pass 2^64, is a
- * blind spot rather than a loop.
+ * buffers are kept from scan to scan. A process that has exited (ESRCH) holds
+ * nothing; one that cannot be read becomes a blind spot. An empty descriptor
+ * list with no error is a live process with every descriptor closed, which
+ * can still write through a mapping, so its map is still walked. kernel_task,
+ * pid 0, holds no descriptors and refuses anyone but root, so it is passed
+ * over. The map walk ends on EINVAL, the kernel's answer past the last region,
+ * or ESRCH; a walk that does not move forward, or whose next address would
+ * pass 2^64, is a blind spot rather than a loop.
  *
  * The probe: the scan fails silently if a future macOS changes the structs it
  * reads, so every apply first makes a file it holds open for writing and one
  * it maps writable and closes, and requires a descriptor scan to find the
  * first and not the second and a scan with maps to find the second. What it
  * made it undoes in the reverse order, every step of it, and of several
- * failures the last is the one reported, as lib/writer_scan.py's ExitStack
- * reported it.
+ * failures the last is the one reported.
  */
 #include "writer_scan.h"
 
@@ -242,8 +240,7 @@ void print_blind_reason(FILE *out, const struct blind_spot *spot) {
  * The pid alone decides: a scan records at most one blind spot for a
  * process, since a failed descriptor list goes on to the next process and the
  * map walk records one and stops, and a failed process list is recorded
- * alone. So the name and the reason, which Python's tuples sorted by next,
- * never break a tie.
+ * alone. So the name and the reason never break a tie.
  */
 int compare_blind_spots(const void *a, const void *b) {
     const struct blind_spot *x = a, *y = b;

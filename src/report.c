@@ -78,10 +78,9 @@ static bool first_time(struct json *j, const struct path *key, bool *seen) {
 /*
  * Undoes fclones' escaping of a path, in place, or returns why it cannot.
  * fclones writes a name through STFU-8's byte encoder: \\, \t, \n and \r, and
- * \xHH for any other byte it escapes, which can be one outside ASCII. The
- * Python engine read the hex in either case, and so does this. Reading the
- * name without undoing this would inspect a different path from the one
- * fclones hashed.
+ * \xHH for any other byte it escapes, which can be one outside ASCII; the hex
+ * is read in either case. Reading the name without undoing this would inspect
+ * a different path from the one fclones hashed.
  */
 static const char *decode_fclones_path(struct path *p) {
     char *s = (char *)p->bytes;
@@ -166,8 +165,7 @@ static bool read_group(struct json *j, struct list *l, bool fclones) {
     if (j->error != NULL) {
         return false;
     }
-    /* The Python engine took a report group without files as empty, and failed on such a shared
-     * one. */
+    /* A report group without files is read as empty; the prefilter always writes them. */
     if (!fclones && !seen_files) {
         return json_fail(j, start, "a group has no \"files\"");
     }
@@ -455,7 +453,8 @@ bool read_report(struct report *r, const char *shared) {
     if (shared != NULL) {
         int fd = open(shared, O_RDONLY | O_CLOEXEC);
         if (fd < 0 || !read_all(fd, &text, &len)) {
-            /* A read error is named like an open error: Python's open() names a directory. */
+            /* A read error names the file, as an open error does: a directory opens, and
+             * fails when read. */
             struct failure f = failure_named(errno, shared, strlen(shared));
             say_shared_failed(shared);
             print_failure(stderr, &f);

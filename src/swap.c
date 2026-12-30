@@ -1,7 +1,6 @@
 /*
- * One swap and its settlement, in lib/apply.py's order (_Swaps.swap_in and
- * _Swaps._settle), which docs/architecture.md explains under "Concurrent
- * writers".
+ * One swap and its settlement, in the order docs/architecture.md explains
+ * under "Concurrent writers".
  *
  * Making a swap. Every step after the parent directory's open is anchored on
  * that directory's descriptor and the work directory's, never a path
