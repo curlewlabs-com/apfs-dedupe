@@ -232,10 +232,10 @@ or leaves as the canonical's when the duplicate has none, so the engine then
 sets the duplicate's on the clone as its bytes are, or removes the clone's. By
 then the clone has the duplicate's mode, and macOS refuses an attribute's set
 or removal on a file without owner-write, so a clone without it has it for
-that step and its mode back after it. In a run without root, `com.apple.provenance`
-is another attribute it cannot carry: where the system puts one on a file, by
-the process that made it, the clone has the engine's whatever the duplicate
-had, and it can be neither removed nor set.
+that step and its mode back after it. An attribute the system keeps to itself is
+not the engine's to carry: the clone has whatever the system gave it, and
+`fcopyfile` reports success all the same, as for `com.apple.provenance` in a
+run without root, which can be neither removed nor set.
 
 ### 3. Fail-safe
 
