@@ -569,8 +569,9 @@ under `--no-cache`, which apply the same checks and order as the clear. No user 
 design. The same cache serves that person, whose next run is cold too:
 lost hashing time, never a file. `install-daily.sh --uninstall` removes the
 same files under the same lock (the engine's `clear-cache`) and leaves the
-emptied directory: the user's `~/Library/Caches/fclones` or, with trusted tools, root's
-`/var/root/Library/Caches/fclones`. The wrapper and the
+emptied directory: the user's `~/Library/Caches/fclones` or root's
+`/var/root/Library/Caches/fclones`. The installer uses the engine beside it
+for cleanup even when it removes the daemon's own copy. The wrapper and the
 installer refuse a first scope at or inside a cache (`lib/cache_scope.sh`): by
 path, any account's `Library/Caches/fclones`, case ignored; by device and inode
 of the scope and every directory above it, the cache of `$HOME`, of the running
@@ -842,6 +843,23 @@ Documents`), third-party File Providers (`~/Library/CloudStorage`), and Photos
   aimed at user data. A scope is matched to them by device and inode, so a case
   variant such as `/system/volumes/data` is refused too. The system volume is a sealed read-only snapshot, so Apple's
   system files cannot be modified in any case - they would error and be skipped.
+
+## System job files
+
+The administrator trusts the sources when running the installer with `sudo`.
+The system job runs the copy under `/Library/Application Support/apfs-dedupe`,
+so edits to the checkout or Homebrew's replacement of a symlink do not change a
+scheduled run. Before loading the daemon, the installer checks the copy and its
+ancestors for root ownership, startup volume membership, and the absence of ACLs
+or group or other writes. The job uses the system PATH and the copied scanner's
+absolute path. The wrapper uses that path to start the scanner with or without
+the hash cache.
+
+Both install and uninstall confirm the previous system job is unloaded before
+changing its files. Install replaces the whole runtime directory so helpers
+removed by a new release do not survive. The new job is loaded after the copied
+engine runs and the plist passes lint. A failed install after unload can be
+retried with the same command.
 
 ## Bounding the scheduled-run log
 

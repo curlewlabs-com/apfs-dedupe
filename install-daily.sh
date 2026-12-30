@@ -11,8 +11,8 @@
 #   ./install-daily.sh --scope DIR                # per-user agent, custom scope (repeatable)
 #   ./install-daily.sh --print                    # preview what would be installed; install nothing
 #   ./install-daily.sh --uninstall                # remove the per-user agent
-#   --system installs over /Users by default. For required environment settings
-#   and preview/install commands, see "Schedule a daily run" in the README.
+#   ./install-daily.sh --system --print           # preview the all-users daemon
+#   sudo ./install-daily.sh --system              # all-users daemon; scope defaults to /Users
 #   sudo ./install-daily.sh --system --uninstall  # remove the all-users daemon
 #
 # Both use the CLI's safe defaults: cloud-backed roots (so nothing is faulted
@@ -52,6 +52,7 @@ set -eu
 
 SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 CALLER_PATH=${PATH:-$SYSTEM_PATH}
+APFS_DEDUPE_BREW_BINS=${APFS_DEDUPE_BREW_BINS:-/opt/homebrew/bin /usr/local/bin}
 # Option parsing also invokes commands before we know the final mode.
 export PATH="$SYSTEM_PATH"
 HERE=$(dirname -- "$0" && printf .)
@@ -127,8 +128,6 @@ add_scope() {
 }
 
 MODE="user"
-SYSTEM_PYTHON_ROOT=
-SYSTEM_ENV_XML=
 MIN=""
 ACTION="install"
 # Each option is taken off the front of the arguments as it is read; a scope's
@@ -226,104 +225,60 @@ startup_device() {
 }
 
 trusted_path() (
-    boundary=${2:-}
-    pending=${1#"$boundary"/}
-    [ "$pending" != "$1" ] || unsafe_path "$1" "expected an absolute path inside ${boundary:-/}" || return 1
-    resolved=$boundary
-    links=0
-    while [ -n "$pending" ]; do
-        part=${pending%%/*}
-        pending=${pending#"$part"}
-        pending=${pending#/}
-        [ -d "${resolved:-/}" ] || unsafe_path "$resolved" "expected a directory" || return 1
-        case "$part" in
-            "" | .) continue ;;
-            ..)
-                [ -z "$boundary" ] || [ "$resolved" != "$boundary" ] || unsafe_path "$1" "outside $boundary" || return 1
-                resolved=${resolved%/*}
-                continue
-                ;;
-            *[[:cntrl:]]*)
-                unsafe_path "$1" "control character in path"
-                return 1
-                ;;
-        esac
-        entry="$resolved/$part"
+    entry=$1
+    while [ "$entry" != / ]; do
         device=$(/usr/bin/stat -f %d "$entry") \
             && { [ "$device" = "$SYSTEM_DEVICE" ] || [ "$device" = "$DATA_DEVICE" ]; } \
+            && [ ! -L "$entry" ] \
             && bad=$(/usr/bin/find -P "$entry" -prune \( ! -uid 0 -o -acl -o -perm +022 \) -print) \
-            && [ -z "$bad" ] || unsafe_path "$entry" "expected a root-owned startup disk path without group/other writes or ACLs" || return 1
-        if [ ! -L "$entry" ]; then
-            resolved=$entry
-            continue
-        fi
-        links=$((links + 1))
-        [ "$links" -le 32 ] && target=$(/usr/bin/readlink -n "$entry" && printf .) \
-            || unsafe_path "$entry" "cannot resolve symlink" || return 1
-        target=${target%.}
-        case "$target" in
-            "$boundary" | "$boundary"/*)
-                resolved=$boundary
-                target=${target#"$boundary"}
-                ;;
-            /*)
-                unsafe_path "$entry" "link leaves $boundary"
-                return 1
-                ;;
-        esac
-        pending=${target#/}${pending:+/$pending}
+            && [ -z "$bad" ] \
+            || unsafe_path "$entry" "expected a root-owned startup disk path without symlinks, group/other writes or ACLs" || return 1
+        entry=${entry%/*}
+        entry=${entry:-/}
     done
-    printf '%s\n' "${resolved:-/}"
 )
 
-trusted_tree() {
-    # Inspect entries before descending. A mounted directory can change which
-    # ownership rules apply even when its ancestors are on the startup disk.
-    # Known limitation: If find reads a file's other metadata but the ACL read
-    # fails, find reports no ACL and the ACL check passes.
-    # shellcheck disable=SC2016
-    bad=$(/usr/bin/find -P "$1" \( ! -uid 0 -o -acl -o -perm +022 -o -name '*[[:cntrl:]]*' \
-        -o ! \( -type d -o -type f -o -type l \) \
-        -o \( -type d ! -exec /bin/sh -c '[ "$(/usr/bin/stat -f %d "$3")" = "$1" ] ||
-            [ "$(/usr/bin/stat -f %d "$3")" = "$2" ]' sh "$SYSTEM_DEVICE" "$DATA_DEVICE" {} \; \) \) -print -quit) \
-        && [ -z "$bad" ] || unsafe_path "${bad:-$1}" "cannot trust tree entry" || return 1
-    symlinks=$(/usr/bin/find -P "$1" -type l -print) || return 1
-    while IFS= read -r link; do
-        [ -z "$link" ] || trusted_path "$link" "$1" >/dev/null || return 1
-    done <<LINKS
-$symlinks
-LINKS
+require_checkout_outside_runtime() (
+    # Physical ancestors and inode identity also catch aliases of the runtime.
+    directory=$(cd -- "$HERE" && pwd -P) || return 1
+    while [ "$directory" != / ]; do
+        if [ "$directory" -ef "$RUNTIME" ]; then
+            printf 'error: the checkout is at or inside %s.\n' "$RUNTIME" >&2
+            echo '       Keep the checkout somewhere else and run again.' >&2
+            return 1
+        fi
+        directory=${directory%/*}
+        directory=${directory:-/}
+    done
+)
+
+check_runtime_parent() {
+    SYSTEM_DEVICE=$(startup_device /) && DATA_DEVICE=$(startup_device /System/Volumes/Data) \
+        && trusted_path "${RUNTIME%/*}"
 }
 
-system_preflight() {
-    SYSTEM_DEVICE=$(startup_device /) && DATA_DEVICE=$(startup_device /System/Volumes/Data) || return 1
-    HERE=$(trusted_path "$HERE") && lib=$(trusted_path "$HERE/lib" "$HERE") && trusted_tree "$lib" || return 1
-    [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
-        && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
-        || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
-    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_scope.sh engine.sh protected_scopes.sh python.sh writer_scan.py; do
-        [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
-    done
-    SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
-    # CPython uses a colon in PYTHONHOME to separate two prefixes.
-    case "$SYSTEM_PYTHON_ROOT" in
-        *:*) unsafe_path "$SYSTEM_PYTHON_ROOT" "Python root must not contain a colon" || return 1 ;;
-    esac
-    trusted_tree "$SYSTEM_PYTHON_ROOT" || return 1
-    PYTHON=$(trusted_path "$APFS_DEDUPE_PYTHON") || return 1
-    [ "${PYTHON#"$SYSTEM_PYTHON_ROOT"/}" != "$PYTHON" ] || unsafe_path "$PYTHON" "outside $SYSTEM_PYTHON_ROOT" || return 1
-    if [ "$ACTION" != uninstall ]; then
-        FCLONES=$(trusted_path "$APFS_DEDUPE_FCLONES") || return 1
-        [ -f "$FCLONES" ] && [ -x "$FCLONES" ] || unsafe_path "$FCLONES" "expected an executable file" || return 1
+system_fclones() (
+    if [ "${APFS_DEDUPE_FCLONES+x}" ]; then
+        candidate=$APFS_DEDUPE_FCLONES
+    else
+        candidate=
+        for dir in $APFS_DEDUPE_BREW_BINS; do
+            if [ -f "$dir/fclones" ] && [ -x "$dir/fclones" ]; then
+                candidate=$dir/fclones
+                break
+            fi
+        done
     fi
-    [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || unsafe_path "$PYTHON" "expected an executable file" || return 1
-    # shellcheck source=lib/python.sh
-    . "$HERE/lib/python.sh"
-    HOME='' run_python -c '
-import sys
-sys.exit(not (sys.version_info >= (3, 12) and sys.base_prefix == sys.base_exec_prefix == sys.argv[1]))
-' "$SYSTEM_PYTHON_ROOT" || unsafe_path "$PYTHON" "expected Python 3.12+ in $SYSTEM_PYTHON_ROOT"
-}
+    if [ ! -f "$candidate" ] || [ ! -x "$candidate" ]; then
+        printf 'error: fclones not found or not executable at %s.\n' "${APFS_DEDUPE_FCLONES-$APFS_DEDUPE_BREW_BINS}" >&2
+        echo '       Install fclones with Homebrew or set APFS_DEDUPE_FCLONES to its path.' >&2
+        return 1
+    fi
+    /usr/bin/readlink -fn -- "$candidate" || {
+        printf 'error: cannot resolve fclones at %s.\n' "$candidate" >&2
+        return 1
+    }
+)
 
 INSTALLER_UID=$(/usr/bin/id -u) || {
     echo "error: cannot determine the installer user ID." >&2
@@ -342,22 +297,10 @@ if [ "$MODE" = user ] && [ "$INSTALLER_UID" -eq 0 ]; then
     exit 1
 fi
 
+HERE=$(cd -- "$HERE" && pwd)
 if [ "$MODE" = user ]; then
     export PATH="$CALLER_PATH"
-    HERE=$(cd -- "$HERE" && pwd)
-    # shellcheck source=lib/python.sh
-    . "$HERE/lib/python.sh"
-elif [ "$ACTION" != uninstall ]; then
-    if [ -z "${APFS_DEDUPE_PYTHON_ROOT:-}" ] || [ -z "${APFS_DEDUPE_PYTHON:-}" ] || [ -z "${APFS_DEDUPE_FCLONES:-}" ]; then
-        printf '%s\n' 'error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.' \
-            '       See "Schedule a daily run" in README.md for the required paths.' >&2
-        exit 1
-    fi
-    system_preflight || exit 1
-    SYSTEM_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>\n        <key>APFS_DEDUPE_SYSTEM_PYTHON_ROOT</key>\n        <string>%s</string>' \
-        "$(xml_escape "$FCLONES")" "$(xml_escape "$SYSTEM_PYTHON_ROOT")")
 fi
-TOOL="$HERE/apfs-dedupe.sh"
 
 # Per-user agent (default) vs all-users daemon (--system) differ in launchd
 # domain, plist location, log path, default scope, default dedup work floor, and
@@ -374,10 +317,17 @@ if [ "$MODE" = "system" ]; then
     NEWSYSLOG_CONF="/etc/newsyslog.d/com.curlewlabs.apfs-dedupe.conf"
     LOG_ENV_XML=""
     DOMAIN="system"
+    RUNTIME="/Library/Application Support/apfs-dedupe"
+    require_checkout_outside_runtime || exit 1
+    TOOL="$RUNTIME/apfs-dedupe.sh"
+    SYSTEM_ENV_XML=$(printf '\n        <key>APFS_DEDUPE_FCLONES</key>\n        <string>%s</string>' \
+        "$(xml_escape "$RUNTIME/bin/fclones")")
     DEFAULT_SCOPE="/Users"
     : "${MIN:=1M}"
     WORK_FLAGS_XML=$(printf '        <string>--min</string>\n        <string>%s</string>' "$(xml_escape "$MIN")")
 else
+    TOOL="$HERE/apfs-dedupe.sh"
+    SYSTEM_ENV_XML=""
     LABEL="com.curlewlabs.apfs-dedupe.daily"
     PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
     LOG="$HOME/Library/Logs/apfs-dedupe.log"
@@ -406,45 +356,21 @@ if [ "$ACTION" != "uninstall" ]; then
     fi
 fi
 
-# The interpreter the scheduled job runs the engine with, recorded by absolute
-# path in APFS_DEDUPE_PYTHON: launchd starts the job with a PATH of its own, on
-# which python3 can be another, older interpreter than the one found here.
-# --uninstall writes no job, so it needs none.
-if [ "$MODE" = user ] && [ "$ACTION" != "uninstall" ]; then
-    find_python || exit 1
-    # The interpreter itself, as it names itself: what PATH found can be a
-    # relative path, or a launcher such as a pyenv shim that picks its Python
-    # from an environment and working directory launchd does not reproduce.
-    PYTHON=$(run_python -c 'import sys; print(sys.executable)')
-    case "$PYTHON" in
-        /*) ;;
-        *)
-            echo "error: python3 does not report an absolute path for itself (got '$PYTHON')." >&2
-            exit 1
-            ;;
-    esac
-fi
-
-# PATH for the LaunchAgent. launchd supplies a minimal PATH
-# that excludes Homebrew, where fclones is installed, so the job would fail
-# "fclones not found" without this. Prepend the dirs of the
-# fclones/python3 we can resolve now to the usual Homebrew (Apple-silicon and
-# Intel; APFS_DEDUPE_BREW_BINS) and system locations, so the job finds the same
-# tools the installing shell has.
+# launchd's default PATH leaves out Homebrew and any other scanner location
+# the installing user chose.
 job_path() {
     p=""
     for dir in $APFS_DEDUPE_BREW_BINS; do
         p="$p$dir:"
     done
-    p="${p}/usr/bin:/bin:/usr/sbin:/sbin"
-    for tool in fclones python3; do
-        dir=$(command -v "$tool" 2>/dev/null) || continue
-        dir=$(dirname -- "$dir")
+    p="$p$SYSTEM_PATH"
+    if scanner=$(command -v fclones 2>/dev/null); then
+        dir=$(dirname -- "$scanner")
         case ":$p:" in
             *":$dir:"*) ;;
             *) p="$dir:$p" ;;
         esac
-    done
+    fi
     printf '%s' "$p"
 }
 
@@ -458,14 +384,24 @@ if [ "$ACTION" != uninstall ]; then
     require_engine "$HERE" || exit 1
     "$ENGINE" require-apfs "$FIRST_SCOPE" || exit 1
 
-    JOB_PATH=$SYSTEM_PATH
-    [ "$MODE" = system ] || JOB_PATH=$(job_path)
-    # A relative PATH entry is evaluated from launchd's working directory,
-    # and functions from the installing shell are not available in the job.
-    if [ "$MODE" = user ] && ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
-        echo "error: fclones not found on the scheduled job's PATH ($JOB_PATH)." >&2
-        exit 1
+    if [ "$MODE" = system ]; then
+        JOB_PATH=$SYSTEM_PATH
+        FCLONES_SOURCE=$(system_fclones && printf .) || exit 1
+        FCLONES_SOURCE=${FCLONES_SOURCE%.}
+        printf 'fclones source: %s\n' "$FCLONES_SOURCE" >&2
+    else
+        JOB_PATH=$(job_path)
+        # Evaluate relative PATH entries from launchd's working directory.
+        if ! (cd / && /usr/bin/env -i PATH="$JOB_PATH" /bin/sh -c 'command -v fclones >/dev/null'); then
+            echo "error: fclones not found on the scheduled job's PATH ($JOB_PATH)." >&2
+            exit 1
+        fi
     fi
+fi
+
+# A refusal must leave the loaded job and its on-disk plist in agreement.
+if [ "$MODE" = system ]; then
+    check_runtime_parent || exit 1
 fi
 
 gen_plist() {
@@ -487,9 +423,7 @@ $WORK_FLAGS_XML$EXCLUDE_XML$SCOPE_XML
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>$(xml_escape "$JOB_PATH")</string>
-        <key>APFS_DEDUPE_PYTHON</key>
-        <string>$(xml_escape "$PYTHON")</string>$LOG_ENV_XML$SYSTEM_ENV_XML
+        <string>$(xml_escape "$JOB_PATH")</string>$LOG_ENV_XML$SYSTEM_ENV_XML
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -569,32 +503,54 @@ clear_fclones_cache() {
     fi
 }
 
-if [ "$ACTION" = "uninstall" ]; then
-    service="$DOMAIN/$LABEL"
-    if ! unload_error=$(launchctl bootout "$service" 2>&1); then
-        print_status=0
-        launchctl print "$service" >/dev/null 2>&1 || print_status=$?
-        # A LaunchAgent can be staged on disk while its GUI domain is absent.
-        # On headless Macs launchctl can report the service lookup as 125;
-        # allow cleanup only when the domain lookup also confirms it is absent.
-        if [ "$MODE:$print_status" = "user:125" ]; then
-            domain_status=0
-            launchctl print "$DOMAIN" >/dev/null 2>&1 || domain_status=$?
-            [ "$domain_status" -ne 112 ] || print_status=112
-        fi
-        # 113 means no such service. For a per-user agent, 112 also means
-        # no such domain. Anything else could leave a daily apply registered.
-        case "$MODE:$print_status" in
-            *:113 | user:112) ;;
-            *)
-                printf 'error: could not unload %s: %s\n' "$service" "$unload_error" >&2
-                exit 1
-                ;;
-        esac
+service="$DOMAIN/$LABEL"
+job_is_absent() {
+    print_status=0
+    launchctl print "$service" >/dev/null 2>&1 || print_status=$?
+    # A LaunchAgent can be staged on disk while its GUI domain is absent.
+    # On headless Macs launchctl can report the service lookup as 125;
+    # allow cleanup only when the domain lookup also confirms it is absent.
+    if [ "$MODE:$print_status" = "user:125" ]; then
+        domain_status=0
+        launchctl print "$DOMAIN" >/dev/null 2>&1 || domain_status=$?
+        [ "$domain_status" -ne 112 ] || print_status=112
     fi
+    # 113 means no such service. For a per-user agent, 112 also means
+    # no such domain. Anything else could leave a daily apply registered.
+    case "$MODE:$print_status" in
+        *:113 | user:112) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+wait_for_unload() {
+    # bootout can succeed before launchd releases the service label, which
+    # would make an immediate bootstrap fail. Allow for launchd's kill timeout.
+    seconds_left=30
+    until job_is_absent; do
+        if [ "$seconds_left" -eq 0 ] || ! /bin/sleep 1; then
+            printf 'error: could not unload %s: launchd did not confirm removal after bootout.\n' "$service" >&2
+            return 1
+        fi
+        seconds_left=$((seconds_left - 1))
+    done
+}
+
+stop_job() {
+    if unload_error=$(launchctl bootout "$service" 2>&1); then
+        wait_for_unload
+    elif ! job_is_absent; then
+        printf 'error: could not unload %s: %s\n' "$service" "$unload_error" >&2
+        return 1
+    fi
+}
+
+if [ "$ACTION" = "uninstall" ]; then
+    stop_job || exit 1
     rm -f "$PLIST"
     if [ "$MODE" = "system" ]; then
         rm -f "$NEWSYSLOG_CONF"
+        rm -rf "$RUNTIME"
         echo "Removed the all-users apfs-dedupe daemon ($LABEL)."
     else
         echo "Removed the daily apfs-dedupe agent ($LABEL)."
@@ -602,29 +558,65 @@ if [ "$ACTION" = "uninstall" ]; then
     # fclones' hash cache goes too: the engine's clear-cache removes the files a
     # run clears past 4 GiB, under the same lock, and says what became of it. It
     # finds the cache as a run does, from $HOME; for the daemon, from root's
-    # account with HOME empty, since sudo can pass on the caller's HOME. As root
-    # it runs only from a tree system_preflight has checked.
+    # account with HOME empty, since sudo can pass on the caller's HOME.
     if [ "$MODE" = user ]; then
         clear_fclones_cache "$HOME"
-    elif [ -n "${APFS_DEDUPE_PYTHON_ROOT:-}" ] && [ -n "${APFS_DEDUPE_PYTHON:-}" ] && system_preflight; then
-        clear_fclones_cache ''
     else
-        echo "Left the root fclones cache in place. Cache cleanup needs a trusted deployment and Python."
+        clear_fclones_cache ''
     fi
     echo "The log, $LOG, was left in place."
     exit 0
 fi
 
-[ -x "$TOOL" ] || {
-    echo "error: $TOOL not found or not executable." >&2
+install_runtime() {
+    # A fresh directory keeps stale helpers out.
+    rm -rf "$RUNTIME"
+    /usr/bin/install -d -o root -g wheel -m 0755 "$RUNTIME" "$RUNTIME/lib" "$RUNTIME/bin"
+    /usr/bin/install -o root -g wheel -m 0755 "$HERE/apfs-dedupe.sh" "$RUNTIME/apfs-dedupe.sh"
+    /usr/bin/install -o root -g wheel -m 0755 "$ENGINE" "$RUNTIME/lib/apfs-dedupe-engine"
+    /usr/bin/install -o root -g wheel -m 0755 "$FCLONES_SOURCE" "$RUNTIME/bin/fclones"
+    /usr/bin/install -o root -g wheel -m 0644 "$HERE"/lib/*.sh "$RUNTIME/lib/"
+    # install preserves source ACLs and extended attributes. Check the copies
+    # for ACL entries that could grant write access despite the explicit mode.
+    for installed in "$RUNTIME/apfs-dedupe.sh" "$RUNTIME"/lib/* "$RUNTIME/bin/fclones"; do
+        trusted_path "$installed"
+    done
+    "$RUNTIME/lib/apfs-dedupe-engine" require-apfs "$FIRST_SCOPE"
+}
+
+system_install_failed() {
+    # bootstrap can fail after contacting launchd. Confirm the job is gone and
+    # remove its on-disk description so a later boot cannot load this attempt.
+    if stop_job; then
+        echo "error: the system install failed; no apfs-dedupe job is loaded." >&2
+    else
+        echo "error: the system install failed; could not confirm the job is unloaded." >&2
+    fi
+    rm -f "$PLIST" || echo "error: could not remove the plist: $PLIST" >&2
+    rm -rf "$RUNTIME" || echo "error: could not remove the runtime directory: $RUNTIME" >&2
+    echo "       Run the install command again." >&2
+}
+
+[ -x "$HERE/apfs-dedupe.sh" ] || {
+    echo "error: $HERE/apfs-dedupe.sh not found or not executable." >&2
     exit 1
 }
+
+if [ "$MODE" = system ]; then
+    stop_job || exit 1
+    trap 'system_install_failed' EXIT
+    rm -f "$PLIST"
+    install_runtime
+elif launchctl bootout "$service" 2>/dev/null; then
+    wait_for_unload || exit 1
+fi
+
 mkdir -p "$(dirname -- "$PLIST")" "$(dirname -- "$LOG")"
 gen_plist >"$PLIST"
-# launchd refuses to load a LaunchDaemon plist that is group/world-writable or
-# not owned by root:wheel (a privilege-safety check). We create it as root in
-# system mode, so set ownership/mode explicitly rather than trust the umask.
-if [ "$MODE" = "system" ]; then
+if [ "$MODE" = system ]; then
+    # launchd refuses a LaunchDaemon plist that is group/world-writable or
+    # has an owner other than root:wheel. Set ownership and mode explicitly
+    # so loading the job is independent of the installer's umask.
     chown root:wheel "$PLIST"
     chmod 644 "$PLIST"
     # The daemon log contains full paths across every user's home. Create it
@@ -647,23 +639,21 @@ plutil -lint "$PLIST" >/dev/null || {
     exit 1
 }
 
-# Replace any previous instance, then load. A gui/ bootstrap can fail when run
-# outside a GUI login session; in that mode the plist is still in place and will
-# load at next login, so report the diagnostic without failing the install. A
-# system LaunchDaemon has no GUI-session excuse, so bootstrap failure is fatal.
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-rc=0
-err=$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1) || rc=$?
-if [ "$MODE" = "system" ]; then who=root; else who=$(id -un); fi
-if [ "$rc" -eq 0 ]; then
+# A user bootstrap outside a GUI login can wait for the next login. A
+# system bootstrap must succeed before the install is complete.
+if err=$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1); then
+    trap - EXIT
+    if [ "$MODE" = system ]; then who=root; else who=$(id -un); fi
     echo "Installed: apfs-dedupe will run daily at 02:00 over $SCOPES_DISPLAY (as $who), when on AC power."
 else
+    rc=$?
+    if [ "$MODE" = "system" ]; then
+        printf 'error: launchctl bootstrap failed (rc=%s): %s\n' "$rc" "$err" >&2
+        exit "$rc"
+    fi
     echo "Installed the plist at $PLIST, but launchctl could not load it from here" >&2
     echo "(rc=$rc)${err:+: $err}" >&2
     echo "Load it with: launchctl bootstrap $DOMAIN \"$PLIST\"" >&2
-    if [ "$MODE" = "system" ]; then
-        exit "$rc"
-    fi
 fi
 echo "Logs: $LOG"
 # The hint must survive a change of directory and another shell parse. The

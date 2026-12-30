@@ -430,8 +430,8 @@ reports the error so you can retry. An already absent job can still be cleaned u
 Run a per-user uninstall as the account that installed the agent. If launchd
 cannot inspect the agent from an SSH session, retry after logging in at the GUI.
 
-Installation and `--print` require macOS 15 or newer, APFS scopes, and
-`fclones` available to the scheduled job.
+Installation and `--print` require macOS 15 or newer, APFS scopes, a built
+engine, and `fclones`. Run `make` in the checkout as your normal user.
 
 `install-daily.sh` sets up a scheduled run so duplicates created since the last
 run are reclaimed automatically.
@@ -465,17 +465,15 @@ bound (it self-rotates because a `newsyslog` rule would need root, which this
 install doesn't use).
 
 A LaunchAgent runs only while you're logged in, so if the Mac is asleep at 02:00
-the run happens at the next wake.
+the run happens at the next wake. The job uses the checkout and a PATH that
+includes Homebrew. Run `make` again after pulling engine source changes.
 
 **All users (`--system`)** - a root **LaunchDaemon** that runs every day at 02:00
 over all of `/Users`, covering every account:
 
 ```sh
-# Example from a protected checkout with a versioned Python.org installation.
-export APFS_DEDUPE_PYTHON_ROOT=/Library/Frameworks/Python.framework/Versions/3.14
-export APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON_ROOT/bin/python3.14" APFS_DEDUPE_FCLONES=/Library/apfs-dedupe/bin/fclones
 ./install-daily.sh --system --print
-sudo APFS_DEDUPE_PYTHON_ROOT="$APFS_DEDUPE_PYTHON_ROOT" APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON" APFS_DEDUPE_FCLONES="$APFS_DEDUPE_FCLONES" ./install-daily.sh --system
+sudo ./install-daily.sh --system
 sudo ./install-daily.sh --system --uninstall
 ```
 
@@ -491,25 +489,24 @@ whole-machine recurring runs; pass `--min 1` if you want the daemon to scan ever
 non-empty file daily. If a [writer scan cannot be relied on](#concurrent-writers),
 launchd records 71 as the daemon's exit status for that run.
 
-Use absolute paths to CPython 3.12+ and native fclones. The Python installation
-directory cannot contain a colon.
+The installer copies the wrapper, built engine, shell helpers, and `fclones`
+to `/Library/Application Support/apfs-dedupe`. Keep the checkout elsewhere.
+Install replaces this directory, and uninstall removes it. The installer uses
+the first scanner in `/opt/homebrew/bin` or `/usr/local/bin` by default. To use a
+different native binary, pass its path as `APFS_DEDUPE_FCLONES`, for example
+`sudo APFS_DEDUPE_FCLONES=/path/to/fclones ./install-daily.sh --system`.
+The installer follows a Homebrew symlink and copies the executable it points to.
 
-Build the engine with `make` before protecting the checkout: it lives in `lib/`.
-The installer checks that the wrapper, its `lib/` tree with the engine, the
-Python installation, fclones, and their parent paths are root-owned on the
-startup disk, without
-group or other writes or ACLs. The system job sets Python's home to the checked
-installation and passes `-S` to skip automatic site processing. Trust the
-installer you invoke with `sudo` and the supplied binaries, including their build
-and path configuration and any dependencies they load outside the checked trees.
+Trust the checkout and the scanner you supply when you invoke the installer
+with `sudo`, including any libraries the scanner loads. The nightly job uses
+the checked root-owned copy on the startup disk. To update the job after
+rebuilding the checkout or updating `fclones`, run the same install command
+again. A preflight refusal leaves the existing job in place. If installation
+fails after stopping the old job, retry the install command.
 
-Before updating Python in place, successfully uninstall the job with
-`sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant
-group writes. Restore the protections and preview before reinstalling.
-
-A preflight refusal leaves the existing job in place. System removal works
-without the old tools. It clears the root cache only when supplied with a trusted
-deployment and Python.
+System uninstall removes the job and its installed copy. It uses the engine
+beside the installer to clear root's hash cache. If that engine is missing or
+stale, or the cache is busy, the cache stays in place.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
 into the job and passed to the CLI's own `--exclude`, on top of the defaults
