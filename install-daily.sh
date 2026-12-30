@@ -604,7 +604,11 @@ system_install_failed() {
 
 if [ "$MODE" = system ]; then
     stop_job || exit 1
-    trap 'system_install_failed' EXIT
+    # After a set -u abort, macOS /bin/sh can enter the EXIT trap with a stale $?,
+    # so RUN_COMPLETE keeps an interrupted install from reporting success.
+    RUN_COMPLETE=0
+    # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
+    trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; system_install_failed; exit "$_trap_rc"' EXIT
     rm -f "$PLIST"
     install_runtime
 fi
@@ -669,3 +673,4 @@ else
     echo "      Rotation: the daily run caps its own log by size, keeping gzipped archives."
     printf "Remove with: '%s' --uninstall\n" "${quoted_installer%.}"
 fi
+RUN_COMPLETE=1
