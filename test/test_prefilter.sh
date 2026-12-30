@@ -447,22 +447,18 @@ for pruned in "$g/a/target" "$g/Library/Mobile Documents" "$g/p/foo.photoslibrar
     assert_true "globs: the default exclude ${pruned#"$g"/} is pruned" not_offered "$pruned"
 done
 # fclones also reads extended groups and nested braces, which the walk's
-# reading of a pattern takes for literal text. Each must be refused, sending
-# the run to the plain walk, unless that reading has since been taught to hold
-# for it.
+# reading of a pattern takes for literal text. Each is refused, sending the
+# run to the plain walk. fclones keeps some files and drops some for each, so
+# each pattern is one the walk would have had to read the way fclones does.
 for glob in '**/@(target|brace)/**' '**/+(target|brace)/**' '**/?(a)target/**' \
     '**/{target,{brace,q}}/**'; do
     kept "$glob" >"$WORK/kept"
     dropped >"$WORK/dropped"
-    assert_true "globs: fclones drops a file for $glob" test -s "$WORK/dropped"
+    assert_true "globs: fclones keeps some and drops some for $glob" \
+        test -s "$WORK/kept" -a -s "$WORK/dropped"
     prefilter --scope "$g" --min 1 --exclude "$glob"
-    if [ "$rc" = 3 ]; then
-        assert_eq "globs: $glob is refused" "$err" \
-            "prefilter: cannot read --exclude '$glob' the way fclones does; hashing every file"
-    else
-        assert_eq "globs: $glob withholds nothing fclones drops" \
-            "$rc:$(withheld | comm -12 - "$WORK/dropped")" "0:"
-    fi
+    assert_eq "globs: $glob is refused" "$rc:$err" \
+        "3:prefilter: cannot read --exclude '$glob' the way fclones does; hashing every file"
 done
 
 # ---- what the prefilter declines to run on, leaving the scan to the plain walk ----
