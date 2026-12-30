@@ -24,6 +24,15 @@ body:
       render: shell
     validations:
       required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: How did you install apfs-dedupe?
+      options:
+        - Homebrew
+        - Source checkout
+    validations:
+      required: true
   - type: input
     id: macos
     attributes:
