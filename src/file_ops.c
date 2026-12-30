@@ -23,7 +23,8 @@
  * record with its time and agent rewritten, or nothing when the source has
  * none, which leaves the clone the canonical's. So the source's quarantine
  * bytes are set on the clone as they are, or the clone's removed when the
- * source has none. Of the ACL it carries only the entries not marked
+ * source has none, with owner-write added to the clone's mode for that step
+ * alone if the mode lacks it. Of the ACL it carries only the entries not marked
  * inherited, keeping the destination's inherited ones, and the clone, made in
  * the work directory, has none: so the source's ACL is then set on the clone
  * whole, inherited entries and their marks included. Whether that took is not
@@ -157,7 +158,25 @@ bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f
         *f = failure_of(errno);
         return false;
     }
+    /*
+     * The clone now has the duplicate's mode, and macOS refuses an attribute's
+     * set or removal on a file without owner-write.
+     */
+    struct stat st;
+    if (fstat(dst_fd, &st) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    bool lent = (st.st_mode & S_IWUSR) == 0;
+    if (lent && fchmod(dst_fd, (st.st_mode & ALLPERMS) | S_IWUSR) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
     if (!copy_quarantine(src_fd, dst_fd, f)) {
+        return false;
+    }
+    if (lent && fchmod(dst_fd, st.st_mode & ALLPERMS) != 0) {
+        *f = failure_of(errno);
         return false;
     }
     acl_t acl = acl_get_fd_np(src_fd, ACL_TYPE_EXTENDED);

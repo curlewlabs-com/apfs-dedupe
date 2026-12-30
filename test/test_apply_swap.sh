@@ -294,6 +294,20 @@ injected files
 assert_eq "fault: setting the clone's quarantine record: the duplicate left as it is" \
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
     "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:$qrec:"
+# The same for a duplicate without owner-write: its clone is given
+# owner-write for the set, so the set that fails leaves a clone of mode 600,
+# neither file's, which is removed with the duplicate left as it is.
+fresh
+xattr -w com.apple.quarantine "$qrec" "$T/b"
+chmod 400 "$T/b"
+ino=$(stat -f %i "$T/b")
+cp "$WORK/fault-hook" "$STATE/hook"
+echo "fsetxattr */.apfsdedupe-* 1 5" >"$STATE/fail-at"
+echo fsetxattr >"$STATE/hook-on"
+injected files
+assert_eq "fault: setting the quarantine record on a clone lent owner-write: the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f %i:%Lp "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:400:$qrec:"
 
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B

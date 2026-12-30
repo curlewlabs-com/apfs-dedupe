@@ -229,7 +229,10 @@ out by design, and the flags that protect a file are checked before the clone
 (see [Fail-safe](#3-fail-safe)). It replaces the clone's extended attributes
 with the duplicate's, all but `com.apple.quarantine`: that record it rewrites,
 or leaves as the canonical's when the duplicate has none, so the engine then
-sets the duplicate's on the clone as its bytes are, or removes the clone's.
+sets the duplicate's on the clone as its bytes are, or removes the clone's. By
+then the clone has the duplicate's mode, and macOS refuses an attribute's set
+or removal on a file without owner-write, so a clone without it has it for
+that step and its mode back after it.
 
 ### 3. Fail-safe
 

@@ -394,6 +394,62 @@ else
     fail "quarantine: each duplicate's record, byte for byte (got '$got')"
 fi
 
+# snap ROOT: the snapshot of ROOT, written as applied writes it.
+snap() {
+    "$BUILT/snapshot" "$1" | grep -v -e '^.in. ' -e '^.out' -e '^.err' \
+        | sed -e 's/ xattr:com\.apple\.provenance=[0-9a-f]*//' -e "s/ $UG / uid=U gid=G /"
+}
+
+# as_they_were LABEL CANON_MODE DUP_MODE: a run over pairs whose canonical
+# has CANON_MODE and whose duplicate has DUP_MODE, one pair for each place an
+# attribute can be: on neither file, on one, or a quarantine record on both.
+# The clone is made from the canonical and takes the duplicate's metadata,
+# so a mode without owner-write on either side is in the way of an attribute
+# set on the clone. Each duplicate is cloned, and every file is as it was
+# but for the storage its pair now shares.
+as_they_were() {
+    label=$1
+    N=$((N + 1))
+    STAMP=0
+    root="$WORK/$N"
+    t=$root/tree
+    for pair in plain note-dup note-canon q-canon q-dup q-both; do
+        put "$t/$pair/a" small
+        put "$t/$pair/b" small
+    done
+    xattr -w user.note "the duplicate's" "$t/note-dup/b"
+    xattr -w user.note "the canonical's" "$t/note-canon/a"
+    xattr -w com.apple.quarantine "$Q1" "$t/q-canon/a"
+    xattr -w com.apple.quarantine "$Q1" "$t/q-dup/b"
+    xattr -w com.apple.quarantine "$Q1" "$t/q-both/a"
+    xattr -w com.apple.quarantine "$Q2" "$t/q-both/b"
+    chmod "$2" "$t"/*/a
+    chmod "$3" "$t"/*/b
+    report "$t/plain/a $t/plain/b" "$t/note-dup/a $t/note-dup/b" \
+        "$t/note-canon/a $t/note-canon/b" "$t/q-canon/a $t/q-canon/b" \
+        "$t/q-dup/a $t/q-dup/b" "$t/q-both/a $t/q-both/b" >"$root/in"
+    snap "$root" | sed 's/ share=[^ ]*//' >"$root.before.n"
+    rc=0
+    "$ENGINE" apply --apply --verbose --work-dir "$root/work" <"$root/in" >"$root/out" 2>"$root/err" \
+        || rc=$?
+    snap "$root" | grep -v "^'work'" >"$root.after"
+    if [ "$rc" = 0 ] && [ "$(grep -c '^cloned ' "$root/out")" = 6 ] \
+        && [ "$(grep -c "^'tree/.*' f .* share=s" "$root.after")" = 12 ]; then
+        pass "$label: every duplicate cloned"
+    else
+        fail "$label: every duplicate cloned (status $rc)"
+        cat "$root/err"
+    fi
+    if sed 's/ share=[^ ]*//' "$root.after" | cmp -s "$root.before.n" -; then
+        pass "$label: every file as it was"
+    else
+        fail "$label: every file as it was"
+        sed 's/ share=[^ ]*//' "$root.after" | diff "$root.before.n" - || true
+    fi
+}
+
+as_they_were "read-only: a canonical 644 and a duplicate 444" 644 444
+
 cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
 reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
