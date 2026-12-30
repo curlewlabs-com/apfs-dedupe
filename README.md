@@ -148,11 +148,10 @@ files can't be modified in any case (they would simply error and be skipped).
   descriptor, so a local user can't swap a path component to
   redirect a root clone into an arbitrary location. The canonical is opened the
   same way, checked, and cloned from that descriptor with `fclonefileat`.
-- **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
-  skipped, never forced: the summary counts them by reason, and `--verbose`
-  names each. A duplicate whose ACL denies changing attributes to the user
-  running the apply is skipped as well and counted as protected, since its
-  clone could not be given the duplicate's own times, and so is a duplicate
+- **Fails safe.** Immutable, append-only or undeletable files, files whose ACL
+  denies deleting them or changing their attributes, and files the run cannot
+  read or whose directory it cannot write are skipped, never forced: the
+  summary counts them by reason, and `--verbose` names each. So is a duplicate
   whose owner, group, mode or ACL its clone did not take, as happens without
   root for a file another account owns.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
