@@ -15,6 +15,7 @@
 #include "protect.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <sys/acl.h>
 #include <sys/stat.h>
 
@@ -38,8 +39,8 @@ static bool acl_denies_delete(acl_t acl) {
     return false;
 }
 
-bool path_denies_delete(const struct path *file, bool *denied, struct failure *f) {
-    acl_t acl = acl_get_link_np(file->bytes, ACL_TYPE_EXTENDED);
+/* Sets *DENIED from ACL, which a call returned with errno set when it is NULL. */
+static bool acl_result(acl_t acl, bool *denied, struct failure *f) {
     if (acl == NULL) {
         if (errno == ENOENT) {
             *denied = false;
@@ -50,5 +51,27 @@ bool path_denies_delete(const struct path *file, bool *denied, struct failure *f
     }
     *denied = acl_denies_delete(acl);
     acl_free(acl);
+    return true;
+}
+
+bool path_denies_delete(const struct path *file, bool *denied, struct failure *f) {
+    return acl_result(acl_get_link_np(file->bytes, ACL_TYPE_EXTENDED), denied, f);
+}
+
+bool fd_protection(int fd, const char **why, struct failure *f) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    if (locked_flags(st.st_flags)) {
+        *why = "immutable or undeletable";
+        return true;
+    }
+    bool denied;
+    if (!acl_result(acl_get_fd_np(fd, ACL_TYPE_EXTENDED), &denied, f)) {
+        return false;
+    }
+    *why = denied ? "an ACL entry denies deleting it" : NULL;
     return true;
 }

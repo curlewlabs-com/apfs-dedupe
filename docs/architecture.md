@@ -69,8 +69,10 @@ would clone. `writers` runs one writer scan through `src/writer_scan.c` and
 writes every file and blind spot it found and whether the scan can be relied
 on, where the apply shows only what it decides from them, and `writer` is a
 second process that holds a file open for writing or only for reading, or maps
-one writable, for a scan to find or pass over. The helpers run on that build
-in both of the suite's runs. The engine itself carries no subcommand that only a test uses.
+one writable, for a scan to find or pass over. `fileops` runs one of the file
+operations a swap is made of (`src/file_ops.c`) on files a test names, for
+`test/test_file_ops.sh`. The helpers run on that build in both of the suite's
+runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
 from there. A sanitizer build is never installed: it is slower, and its runtime

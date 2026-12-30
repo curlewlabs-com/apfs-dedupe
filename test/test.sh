@@ -2286,6 +2286,9 @@ if ! sh "$HERE/test_apply.sh" "$TREE/lib/apfs-dedupe-engine" "$ENGINE" "$INJECT"
 # ---- the engine's apply refuses to start where a swap could not be made safely ----
 if ! sh "$HERE/test_apply_start.sh" "$TREE/lib/apfs-dedupe-engine" "$ENGINE" "$INJECT"; then FAILED=1; fi
 
+# ---- the file operations a swap is made of ----
+if ! sh "$HERE/test_file_ops.sh" "$INJECT"; then FAILED=1; fi
+
 # ---- a real run leaves no work files in the tree, and skips its own directory ----
 d="$WORK/workdir"
 mkdir -p "$d/tree/a" "$d/tree/b"

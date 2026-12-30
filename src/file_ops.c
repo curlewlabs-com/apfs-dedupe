@@ -1,0 +1,210 @@
+/*
+ * The file-system calls a swap is made of, ported from lib/apfs_syscalls.py
+ * and lib/apply.py's helpers with the same arguments and the same failures.
+ *
+ * Every descriptor is opened close-on-exec, and every name opened in a
+ * directory descriptor with O_NOFOLLOW. The parent directory is opened with
+ * O_NOFOLLOW_ANY, and the clone's source path read with CLONE_NOFOLLOW_ANY,
+ * so neither follows a symlink in any component.
+ *
+ * Which failures name a file follows Python's: a call os.open, os.stat or
+ * os.unlink made names the name it was given; a call on a descriptor, and
+ * every call made through ctypes, names nothing.
+ *
+ * The metadata copy: fcopyfile carries the mode, owner, flags, the access and
+ * modification times, the extended attributes and the ACL, but not the
+ * creation time, and a clone starts with its source's. So the creation time
+ * is read from the source and set on the clone afterwards: a modification
+ * time set earlier than the creation time moves the creation time back to
+ * it. The read returns a 32-bit length and then the timespec, which the set
+ * takes back as it is; a length other than the whole record fails with EIO.
+ * Only EACCES or EPERM from the set is a refusal to set times.
+ *
+ * Comparing bytes reads both files from the start, a MiB of each in turn,
+ * into two buffers allocated once; a read the other file does not match in
+ * length or bytes ends it, as two empty reads do. A read interrupted by a
+ * signal is retried, as Python's os.read retries it.
+ */
+#include "file_ops.h"
+
+#include <copyfile.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/attr.h>
+#include <sys/clonefile.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "memory.h"
+
+bool open_parent_dir(const struct path *file, int *fd, struct failure *f) {
+    size_t end = file->len;
+    while (end > 0 && file->bytes[end - 1] != '/') {
+        end--;
+    }
+    size_t head = end;
+    while (head > 0 && file->bytes[head - 1] == '/') {
+        head--;
+    }
+    /* A head of slashes alone is the root, kept whole. */
+    size_t len = head == 0 ? end : head;
+    const char *name = file->bytes;
+    if (len == 0) {
+        name = ".";
+        len = 1;
+    }
+    char *parent = alloc_array(len + 1, 1);
+    memcpy(parent, name, len);
+    parent[len] = '\0';
+    *fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    int error = errno;
+    free(parent);
+    if (*fd < 0) {
+        /* The parent is the start of FILE's bytes, or ".", either of which outlives the failure. */
+        *f = failure_named(error, name, len);
+        return false;
+    }
+    return true;
+}
+
+bool open_in(int dirfd, const char *name, int flags, int *fd, struct failure *f) {
+    *fd = openat(dirfd, name, flags | O_NOFOLLOW | O_CLOEXEC);
+    if (*fd < 0) {
+        *f = failure_named(errno, name, strlen(name));
+        return false;
+    }
+    return true;
+}
+
+bool clone_into(const struct path *canonical, int work_fd, const char *name, struct failure *f) {
+    if (clonefileat(AT_FDCWD, canonical->bytes, work_fd, name, CLONE_NOFOLLOW_ANY) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    return true;
+}
+
+/* The creation time as getattrlist returns it: the record's length, then the time. */
+struct crtime_record {
+    uint32_t length;
+    struct timespec crtime;
+} __attribute__((packed, aligned(4)));
+
+bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f) {
+    *times_denied = false;
+    if (fcopyfile(src_fd, dst_fd, NULL, COPYFILE_METADATA) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    struct attrlist attrs = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME};
+    struct crtime_record record;
+    if (fgetattrlist(src_fd, &attrs, &record, sizeof record, 0) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    if (record.length != sizeof record) {
+        *f = (struct failure){.error = EIO, .text = "cannot read the creation time"};
+        return false;
+    }
+    struct timespec crtime = record.crtime;
+    if (fsetattrlist(dst_fd, &attrs, &crtime, sizeof crtime, 0) != 0) {
+        *times_denied = errno == EACCES || errno == EPERM;
+        *f = (struct failure){.error = errno, .context = "cannot set the creation time"};
+        return false;
+    }
+    return true;
+}
+
+bool exchange(int from_dirfd, const char *from_name, int to_dirfd, const char *to_name,
+              struct failure *f) {
+    if (renameatx_np(from_dirfd, from_name, to_dirfd, to_name, RENAME_SWAP) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    return true;
+}
+
+enum { COMPARE_BYTES = 1 << 20 };
+
+static bool read_some(int fd, char *buf, ssize_t *got, struct failure *f) {
+    do {
+        *got = read(fd, buf, COMPARE_BYTES);
+    } while (*got < 0 && errno == EINTR);
+    if (*got < 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    return true;
+}
+
+bool same_content(int a, int b, bool *same, struct failure *f) {
+    static char *buf_a, *buf_b;
+    struct stat sa, sb;
+    if (fstat(a, &sa) != 0 || fstat(b, &sb) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    if (sa.st_size != sb.st_size) {
+        *same = false;
+        return true;
+    }
+    if (lseek(a, 0, SEEK_SET) < 0 || lseek(b, 0, SEEK_SET) < 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    if (buf_a == NULL) {
+        buf_a = alloc_array(COMPARE_BYTES, 1);
+        buf_b = alloc_array(COMPARE_BYTES, 1);
+    }
+    for (;;) {
+        ssize_t got_a, got_b;
+        if (!read_some(a, buf_a, &got_a, f) || !read_some(b, buf_b, &got_b, f)) {
+            return false;
+        }
+        if (got_a != got_b || memcmp(buf_a, buf_b, (size_t)got_a) != 0) {
+            *same = false;
+            return true;
+        }
+        if (got_a == 0) {
+            *same = true;
+            return true;
+        }
+    }
+}
+
+static void id_from(const struct stat *st, struct file_id *id) {
+    *id = (struct file_id){.ino = st->st_ino, .mtime = st->st_mtimespec, .size = st->st_size};
+}
+
+bool file_id_at(int dirfd, const char *name, bool *present, struct file_id *id, struct failure *f) {
+    struct stat st;
+    if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) {
+            *present = false;
+            return true;
+        }
+        *f = failure_named(errno, name, strlen(name));
+        return false;
+    }
+    *present = true;
+    id_from(&st, id);
+    return true;
+}
+
+bool file_id_of(int fd, struct file_id *id, struct failure *f) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    id_from(&st, id);
+    return true;
+}
+
+bool same_file_id(const struct file_id *a, const struct file_id *b) {
+    return a->ino == b->ino && a->mtime.tv_sec == b->mtime.tv_sec &&
+           a->mtime.tv_nsec == b->mtime.tv_nsec && a->size == b->size;
+}
