@@ -30,7 +30,11 @@ struct report {
     /* header.stats in fclones' report: what it counted as redundant. */
     bool has_found_size, has_found_count;
     uint64_t found_size, found_count;
-    /* How many files the prefilter withheld from fclones, from the shared file. */
+    /*
+     * How many files the prefilter withheld from fclones, from the shared
+     * file; at most 2^63 - 1, so that the summary can add it to the count of
+     * files fclones considered, which the wrapper gives in that range.
+     */
     uint64_t withheld;
 };
 

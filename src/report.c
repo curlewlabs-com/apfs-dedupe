@@ -26,6 +26,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,7 +270,9 @@ static bool read_shared(struct json *j, struct report *r, struct list *l) {
         }
         bool ok;
         if (json_key_is(&key, "withheld")) {
-            ok = first_time(j, &key, &seen_withheld) && json_uint(j, &r->withheld);
+            ok = first_time(j, &key, &seen_withheld) && json_uint(j, &r->withheld) &&
+                 (r->withheld <= INT64_MAX ||
+                  json_fail(j, offset_of(j, &key), "withheld is above 2^63 - 1"));
         } else if (json_key_is(&key, "groups")) {
             ok = first_time(j, &key, &seen_groups) && read_groups(j, l, false);
         } else {

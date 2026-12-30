@@ -399,6 +399,13 @@ shared_error "the repeated offer named is the first in the file when it also sor
 shared_error "a missing comma is refused" '{"withheld": 0 "groups": []}' "expected ',' or '}' at byte 15"
 shared_error "a negative withheld is refused" '{"withheld": -1, "groups": []}' \
     "expected a whole number at byte 13"
+shared_error "a withheld count above 2^63 - 1 is refused" \
+    '{"withheld": 9223372036854775808, "groups": []}' "withheld is above 2^63 - 1 at byte 1"
+printf '%s' '{"withheld": 9223372036854775807, "groups": []}' >"$d/most.json"
+rc=0
+out=$(printf '{}' | "$HELPER" --shared "$d/most.json" 2>&1) || rc=$?
+assert_eq "shared: a withheld count of 2^63 - 1 is read" "$rc:$out" \
+    '0:{"withheld": 9223372036854775807, "groups": []}'
 shared_error "a file that is not an object is refused" '[]' "expected an object at byte 0"
 shared_error "withheld given twice is refused" '{"withheld": 0, "withheld": 0, "groups": []}' \
     "duplicate member at byte 16"
