@@ -13,6 +13,9 @@
 # Runs as the invoking user (no sudo); scratch lives on the APFS data volume
 # so clonefile actually shares extents.
 set -eu
+# Cases here and in each test/test_*.sh compare the modes of files they make,
+# which the caller's umask would otherwise decide.
+umask 022
 
 HERE=$(
     unset CDPATH
