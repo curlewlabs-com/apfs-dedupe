@@ -145,28 +145,33 @@ cat "$a" >"$d/plain"
 assert_true "a plain copy has its own clone id" different_stream "$a" "$d/plain"
 rm "$d/plain"
 
+# No change goes on past a command that failed: moves runs it inside
+# assert_true's if, where set -e does not stop the script, so a failure
+# dropped there could leave the rest to move the clone id. rewrite_other's
+# dd writes nothing if body gives it nothing.
 rewrite_same() { dd if="$1" of="$1" bs=4096 skip=256 seek=256 count=1 conv=notrunc 2>/dev/null; }
 rewrite_other() { body 4096 | dd of="$1" bs=4096 seek=1 count=1 conv=notrunc 2>/dev/null; }
 append() { printf x >>"$1"; }
-truncate_and_regrow() {
-    "$PROBE" truncate "$1" 1048576
-    body 2097152 >>"$1"
-}
+truncate_and_regrow() { "$PROBE" truncate "$1" 1048576 && body 2097152 >>"$1"; }
 extend_with_hole() {
     _size=$((3145728 + 4096))
     "$PROBE" truncate "$1" "$_size"
 }
 mmap_write() { "$PROBE" mmap-write "$1" 5000; }
 punch_hole() { "$PROBE" punch "$1" 1048576 1048576; }
-# moves CHANGE FILE OTHER: a fresh pair shares one clone id, and once CHANGE
-# has changed FILE, FILE and OTHER have different ones. A pair that did not
-# share to begin with fails the case, whatever the change does.
-moves() { fresh && same_stream "$a" "$b" && "$1" "$2" && different_stream "$2" "$3"; }
+# moves CHANGE FILE OTHER: the pair shares one clone id, and once CHANGE has
+# changed FILE, FILE and OTHER have different ones. A pair that did not share
+# to begin with fails the case, whatever the change does. Each pair is made
+# by fresh at the loop's top level, where set -e stops the script if it
+# fails.
+moves() { same_stream "$a" "$b" && "$1" "$2" && different_stream "$2" "$3"; }
 for change in "rewriting a block with the same bytes:rewrite_same" \
     "rewriting a block with other bytes:rewrite_other" "appending:append" \
     "truncating then regrowing:truncate_and_regrow" "extending with a hole:extend_with_hole" \
     "a write through a mapping:mmap_write" "punching a hole:punch_hole"; do
+    fresh
     assert_true "${change%%:*} (clone) moves it to a new clone id" moves "${change#*:}" "$b" "$a"
+    fresh
     assert_true "${change%%:*} (source) moves it to a new clone id" moves "${change#*:}" "$a" "$b"
 done
 fresh
