@@ -2,20 +2,21 @@
  * One swap and its settlement, in the order docs/architecture.md explains
  * under "Concurrent writers".
  *
- * Making a swap. Every step after the parent directory's open is anchored on
- * that directory's descriptor and the work directory's, never a path
- * resolved again, so whoever owns a directory on the way cannot swap a
- * component to redirect the clone, the metadata copy or the exchange:
+ * Making a swap. Every step is anchored on the descriptors of the parent
+ * directory, the work directory and the canonical, each opened once with no
+ * symlink followed, never on a path resolved again, so whoever owns a
+ * directory on the way cannot swap a component to redirect the clone, the
+ * metadata copy or the exchange:
  *
  *   1. The protection check again, on the duplicate as it is now, opened by
- *      name, and on the canonical, which must also still be a regular file:
- *      the inspection that passed them can be seconds old, and a clone made
- *      for a protected file, or of a canonical that has become a directory,
- *      could not be removed. Either gets "skipped without cloning". The
- *      canonical is still read by path, so one replaced between this check
- *      and the clone can still leave a clone the run cannot remove, and the
- *      warning names it.
- *   2. The clone of the canonical into the work directory. From here on the
+ *      name, and on the canonical, opened by its path with no symlink in it,
+ *      which must also still be a regular file: the inspection that passed
+ *      them can be seconds old, and a clone made for a protected file, or of
+ *      a canonical that has become a directory, could not be removed.
+ *      Either gets "skipped without cloning".
+ *   2. The clone of the canonical into the work directory, from the
+ *      descriptor its check was made on, so it is of the file that was
+ *      checked whatever has been put at its name since. From here on the
  *      clone is the swap's to remove if the swap is not made, and only it.
  *   3. With the duplicate and the clone open: the duplicate must still be
  *      the file the checks judged (device and inode); its id is taken, then
@@ -158,6 +159,49 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
 }
 
 /*
+ * The canonical's check and its clone into the work directory as TMP_NAME,
+ * both on one descriptor: no lookup of its name comes between them. Returns
+ * true once the clone exists; otherwise DUP's skip is counted.
+ */
+static bool clone_canonical(struct swap_run *run, const struct path *canonical,
+                            const struct path *dup, const char *tmp_name) {
+    struct failure f;
+    int fd;
+    if (!open_canonical(canonical, &fd, &f)) {
+        skip_failure(run->skips, dup, "", &f);
+        return false;
+    }
+    struct stat st;
+    bool ok = fstat(fd, &st) == 0;
+    if (!ok) {
+        f = failure_of(errno);
+    } else if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        if (skip(run->skips, SKIP_CHANGED, dup)) {
+            fputs("its canonical ", stderr);
+            print_path(stderr, canonical->bytes, canonical->len);
+            fputs(" is no longer a regular file; skipped without cloning\n", stderr);
+        }
+        return false;
+    } else if (locked_flags(st.st_flags)) {
+        close(fd);
+        if (skip(run->skips, SKIP_PROTECTED, dup)) {
+            fputs("its canonical ", stderr);
+            print_path(stderr, canonical->bytes, canonical->len);
+            fputs(" is now immutable or undeletable; skipped without cloning\n", stderr);
+        }
+        return false;
+    } else {
+        ok = clone_into(fd, run->work_fd, tmp_name, &f);
+    }
+    close(fd);
+    if (!ok) {
+        skip_failure(run->skips, dup, "", &f);
+    }
+    return ok;
+}
+
+/*
  * The steps from the protection check to the exchange. Returns true when the
  * names were exchanged; sets *MADE once the clone exists.
  */
@@ -173,44 +217,17 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
     const char *locked = NULL;
     bool ok = fd_protection(look_fd, &locked, &f);
     close(look_fd);
-    bool canonical_locked = false, canonical_irregular = false;
-    if (ok && locked == NULL) {
-        struct stat cst;
-        if (lstat(canonical->bytes, &cst) != 0) {
-            f = failure_named(errno, canonical->bytes, canonical->len);
-            ok = false;
-        } else {
-            canonical_locked = locked_flags(cst.st_flags);
-            canonical_irregular = !S_ISREG(cst.st_mode);
-        }
-    }
     if (!ok) {
         skip_failure(run->skips, dup, "", &f);
         return false;
     }
-    if (canonical_irregular) {
-        if (skip(run->skips, SKIP_CHANGED, dup)) {
-            fputs("its canonical ", stderr);
-            print_path(stderr, canonical->bytes, canonical->len);
-            fputs(" is no longer a regular file; skipped without cloning\n", stderr);
-        }
-        return false;
-    }
-    if (locked != NULL || canonical_locked) {
+    if (locked != NULL) {
         if (skip(run->skips, SKIP_PROTECTED, dup)) {
-            if (locked != NULL) {
-                fputs(locked, stderr);
-            } else {
-                fputs("its canonical ", stderr);
-                print_path(stderr, canonical->bytes, canonical->len);
-                fputs(" is now immutable or undeletable", stderr);
-            }
-            fputs("; skipped without cloning\n", stderr);
+            fprintf(stderr, "%s; skipped without cloning\n", locked);
         }
         return false;
     }
-    if (!clone_into(canonical, run->work_fd, out->tmp_name, &f)) {
-        skip_failure(run->skips, dup, "", &f);
+    if (!clone_canonical(run, canonical, dup, out->tmp_name)) {
         return false;
     }
     *made = true;

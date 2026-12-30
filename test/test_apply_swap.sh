@@ -195,8 +195,9 @@ fault "opening the duplicate to look at it again" 0 "0:$EIO_B: 'b'" \
     "openat b 1 5"
 fault "its flags" 0 "0:$EIO_B" "fstat */tree/b 2 5"
 fault "its ACL" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 1 5"
-fault "the canonical's flags" 0 "0:$EIO_B: 'R/tree/a'" "lstat */tree/a 2 5"
-fault "the clone" 0 "0:$EIO_B" "clonefileat * 1 5"
+fault "opening the canonical" 0 "0:$EIO_B: 'R/tree/a'" "open */tree/a 2 5"
+fault "the canonical's flags" 0 "0:$EIO_B" "fstat */tree/a 2 5"
+fault "the clone" 0 "0:$EIO_B" "fclonefileat * 1 5"
 fault "opening the duplicate" 0 "0:$EIO_B: 'b'" "openat b 2 5"
 fault "opening the clone" 0 "0:$EIO_B: '.apfsdedupe-NAME'" "openat .apfsdedupe-* 3 5"
 fault "the duplicate's identity" 0 "0:$EIO_B" "fstat */tree/b 3 5"
@@ -276,8 +277,8 @@ warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [E
 # here, and be reported. The probe's two removals come first in the count.
 fresh
 cp "$WORK/fault-hook" "$STATE/hook"
-printf '%s\n' "clonefileat * 1 5" "unlinkat .apfsdedupe-* 3 1" >"$STATE/fail-at"
-printf '%s\n' clonefileat unlinkat >"$STATE/hook-on"
+printf '%s\n' "fclonefileat * 1 5" "unlinkat .apfsdedupe-* 3 1" >"$STATE/fail-at"
+printf '%s\n' fclonefileat unlinkat >"$STATE/hook-on"
 injected files
 assert_eq "fault: the clone: with no clone made, no removal is tried" \
     "$RC:$(cat "$ERR"):$(cat "$STATE/seen.2" 2>/dev/null || echo 0)" "0:$EIO_B:2"
@@ -494,7 +495,7 @@ changed() {
         for c in "$@"; do printf '%s ;;\n' "$c"; done
         printf 'esac\nexit 0\n'
     } >"$STATE/hook"
-    printf '%s\n' lstat openat clonefileat fcopyfile renameatx_np fstatat >"$STATE/hook-on"
+    printf '%s\n' lstat open openat fclonefileat fcopyfile renameatx_np fstatat >"$STATE/hook-on"
     injected files
 }
 
@@ -502,8 +503,10 @@ changed "the directory at the exchange" '"before renameatx_np 1") ls -A "$T" | t
 assert_eq "change: at the exchange, the duplicate's directory holds nothing of the run's" \
     "$RC:$(cat "$R/listing")" "0:a b "
 
-# The calls these cases count: lstat 1 and 2 inspect a and b, 3 is b's fresh
-# look and 4 the canonical's check in the swap; openat 1 is the work
+# The calls these cases count: lstat 1 and 2 inspect a and b, and 3 is b's
+# fresh look; open 5 is the canonical's in the swap, which its check and its
+# clone are made on, after open 1 of the work directory's parent, 2 and 3 of
+# a and b for their inspection, and 4 of b's directory; openat 1 is the work
 # directory's, opened in its parent, 2 and 3 are the probe's, 4 the look at b
 # in the swap and 5 the open of b the swap copies from.
 
@@ -538,7 +541,7 @@ assert_eq "change: linked after inspection and held, the link is the reason give
     "$RC:$(cat "$ERR")" \
     "0:skip R/tree/b: hard-linked (2 links); cloning would break the link and reclaim nothing"
 
-changed "the canonical locked" '"before lstat 4") chflags uchg "$T/a"'
+changed "the canonical locked" '"before open 5") chflags uchg "$T/a"'
 assert_eq "change: a canonical made immutable after inspection stops the swap before the clone" \
     "$RC:$(cat "$ERR"):$(work_files)" \
     "0:skip R/tree/b: its canonical R/tree/a is now immutable or undeletable; skipped without cloning:"
@@ -546,10 +549,20 @@ assert_eq "change: a canonical made immutable after inspection stops the swap be
 # A canonical that has become a directory since inspection: cloned, it would
 # put a directory in the work directory that the cleanup cannot remove, so
 # the duplicate is skipped before the clone.
-changed "the canonical a directory" '"before lstat 4") rm "$T/a"; mkdir "$T/a"'
+changed "the canonical a directory" '"before open 5") rm "$T/a"; mkdir "$T/a"'
 assert_eq "change: a canonical that is no longer a regular file stops the swap before the clone" \
     "$RC:$(cat "$ERR"):$(cmp -s "$WORK/content" "$T/b" && echo same):$(work_files)" \
     "0:skip R/tree/b: its canonical R/tree/a is no longer a regular file; skipped without cloning:same:"
+
+# The canonical's name replaced by a directory after its check, just before
+# the clone: the clone is made from the descriptor the check was made on, so
+# it is of the file that was checked, and no directory reaches the work
+# directory.
+changed "the canonical replaced after its check" \
+    '"before fclonefileat 1") mv "$T/a" "$R/checked"; mkdir "$T/a"'
+assert_eq "change: a canonical replaced after its check, the clone is of the file checked" \
+    "$RC:$(cat "$ERR"):$("$BUILT/fileops" shares "$R/checked" "$T/b"):$(work_files)" \
+    "0::ok shares:"
 
 # A duplicate that has become a fifo since its fresh look: the swap's opens
 # do not wait for a writer, and the device-and-inode check turns the fifo
@@ -585,7 +598,7 @@ assert_eq "change: a file saved over the duplicate after the swap's look is left
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
     "0:skip R/tree/b: replaced since it was checked; left as it is:a:"
 
-changed "locked after the look" '"before clonefileat 1") chflags uchg "$T/b"'
+changed "locked after the look" '"before fclonefileat 1") chflags uchg "$T/b"'
 assert_eq "change: a duplicate made immutable after the swap's look is left as it is" \
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
     "0:skip R/tree/b: immutable or undeletable; left as it is:a:"
@@ -593,7 +606,7 @@ assert_eq "change: a duplicate made immutable after the swap's look is left as i
 # A deny-delete entry added once the clone is made is found on the
 # duplicate's descriptor before its metadata, the entry with it, is copied
 # to the clone, so the clone can still be removed.
-changed "denied deletion after the clone" '"after clonefileat 1") chmod +a "everyone deny delete" "$T/b"'
+changed "denied deletion after the clone" '"after fclonefileat 1") chmod +a "everyone deny delete" "$T/b"'
 # shellcheck disable=SC2010  # ls -le is how the shell reads a file's ACL
 assert_eq "change: a deny-delete entry added after the clone stops the swap, and the clone is removed" \
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files):$(ls -le "$T/b" | grep -c 'deny delete')" \
@@ -852,11 +865,11 @@ done
 # look finds both pending.
 fresh b c d
 {
-    printf '[ "$1 $2 $3" = "after clonefileat 1" ] && echo 250000000 >"%s/clock"\n' "$STATE"
+    printf '[ "$1 $2 $3" = "after fclonefileat 1" ] && echo 250000000 >"%s/clock"\n' "$STATE"
     nth before "$T/d" 2 "ls -A '$W' | wc -l | tr -d ' ' >>'$R/counts'"
     echo "exit 0"
 } >"$STATE/hook"
-printf '%s\n' clonefileat lstat >"$STATE/hook-on"
+printf '%s\n' fclonefileat lstat >"$STATE/hook-on"
 injected "files clock"
 assert_eq "batch: a swap's wait starts at its exchange, not at its clone" \
     "$RC:$(cat "$STATE/clock"):$(cat "$R/counts"):$(work_files)" "0:250000000:2:"
@@ -905,11 +918,11 @@ while [ "$i" -lt 259 ]; do
 done
 printf '{"groups":[{"files":[%s]}]}' "$files" >"$IN"
 {
-    printf '[ "$1 $2" = "before clonefileat" ] && : >"%s/armed"\n' "$R"
+    printf '[ "$1 $2" = "before fclonefileat" ] && : >"%s/armed"\n' "$R"
     printf '[ "$1 $2" = "before proc_listpids" ] && [ -e "%s/armed" ] && ls -A "%s" | wc -l | tr -d " " >>"%s/counts"\n' "$R" "$W" "$R"
     echo "exit 0"
 } >"$STATE/hook"
-printf '%s\n' clonefileat proc_listpids >"$STATE/hook-on"
+printf '%s\n' fclonefileat proc_listpids >"$STATE/hook-on"
 injected "files procs clock"
 assert_eq "batch: full at 128 swaps, each batch is settled against a scan of its own" \
     "$RC:$(tr '\n' ' ' <"$R/counts"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \

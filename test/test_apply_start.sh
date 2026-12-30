@@ -85,11 +85,10 @@ EMPTY_APPLY="reclaimed: 0.0 B allocated (0.0 B logical) across 0 files"
 
 # ---- the macOS version and the options ----
 
-# The apply relies on CLONE_NOFOLLOW_ANY, which clonefile ignores before
-# macOS 15, so a version that is older, or cannot be read, refuses. 11 to 14
-# have O_NOFOLLOW_ANY but not CLONE_NOFOLLOW_ANY, so they look recent enough
-# and must still be refused.
-VERSION_ERROR="error: --apply requires macOS 15+ for symlink-safe cloning (CLONE_NOFOLLOW_ANY, absent before macOS 15)."
+# macOS 15 is the oldest release the tool is built and tested on, so a
+# version that is older, or cannot be read, refuses, 11 to 14 included,
+# which have every call the apply makes.
+VERSION_ERROR="error: --apply requires macOS 15+, the oldest release apfs-dedupe is tested on."
 for case in "10.15|1" "11.0|1" "12.6|1" "13.7|1" "14.7.1|1" "15|2" "15.0|2" "15.4.1|2" "26.1|2" \
     "abc|1" "15a|1" "|1"; do
     printf 'kern.osproductversion=%s\n' "${case%|*}" >"$STATE/sysctl"

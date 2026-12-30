@@ -18,13 +18,13 @@
  *   --report-busy      exit 75 rather than 0 when another run holds the work
  *                      directory; the wrapper's, so it knows nothing was done
  *
- * An apply starts, in this order: refusing a macOS before 15, where clonefile
- * ignores CLONE_NOFOLLOW_ANY and a symlink could redirect a clone; making and
- * checking the work directory; taking its lock, which keeps a second apply
- * out of the same scope for as long as this process lives, without waiting;
- * proving the writer scan works (writer_scan.c); and noting what an earlier
- * run left in the work directory, which is never removed automatically. Each
- * failure is one line and status 1. Then the report is read.
+ * An apply starts, in this order: refusing a macOS before 15, the oldest
+ * release the tool is built and tested on; making and checking the work
+ * directory; taking its lock, which keeps a second apply out of the same
+ * scope for as long as this process lives, without waiting; proving the
+ * writer scan works (writer_scan.c); and noting what an earlier run left in
+ * the work directory, which is never removed automatically. Each failure is
+ * one line and status 1. Then the report is read.
  *
  * Files are inspected in report order, a whole group before any of its
  * duplicates is planned, on the one thread (docs/architecture.md,
@@ -203,8 +203,7 @@ static int cannot_use_work_dir(const char *work, const struct failure *f) {
 static bool start_apply(const struct options *o, int *work_fd, int *status) {
     *status = 1;
     if (macos_major() < 15) {
-        fputs("error: --apply requires macOS 15+ for symlink-safe cloning (CLONE_NOFOLLOW_ANY, "
-              "absent before macOS 15).\n",
+        fputs("error: --apply requires macOS 15+, the oldest release apfs-dedupe is tested on.\n",
               stderr);
         return false;
     }

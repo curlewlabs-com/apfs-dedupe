@@ -12,7 +12,7 @@
  *   parent PATH                   the parent directory open_parent_dir
  *                                 opens, by device and inode
  *   open DIR NAME                 open_in, read-only
- *   clone CANONICAL DIR NAME      clone_into
+ *   clone CANONICAL DIR NAME      open_canonical, then clone_into
  *   metadata SRC DST              copy_metadata, and "times denied" when
  *                                 the creation time was refused
  *   exchange DIR NAME DIR2 NAME2  exchange
@@ -80,9 +80,12 @@ int main(int argc, char **argv) {
         return dir < 0 ? 1 : result(open_in(dir, argv[3], O_RDONLY, &fd, &f), &f);
     }
     if (strcmp(op, "clone") == 0 && argc == 5) {
-        int dir = open_dir(argv[3]);
+        int dir = open_dir(argv[3]), fd;
         struct path canonical = path_of(argv[2]);
-        return dir < 0 ? 1 : result(clone_into(&canonical, dir, argv[4], &f), &f);
+        return dir < 0
+                   ? 1
+                   : result(open_canonical(&canonical, &fd, &f) && clone_into(fd, dir, argv[4], &f),
+                            &f);
     }
     if (strcmp(op, "metadata") == 0 && argc == 4) {
         int src = open(argv[2], O_RDONLY), dst = open(argv[3], O_RDWR);

@@ -462,7 +462,7 @@ EOF
 cat >"$WORK/want.err" <<'EOF'
 checking 7 files in 3 groups...
 skip ROOT/tree/denies: [Errno 13] cannot set the creation time: Permission denied; left as it is
-skip ROOT/tree/d: [Errno 62] Too many levels of symbolic links
+skip ROOT/tree/d: [Errno 62] Too many levels of symbolic links: 'ROOT/tree/via/c'
 EOF
 cat >"$WORK/want.snap" <<'EOF'
 'tree' d mode=755 uid=U gid=G flags=0 links=10 size=320

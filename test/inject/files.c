@@ -5,7 +5,7 @@
  *
  * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
  * readdir, fgetattrlist, fsetattrlist, fcopyfile, fchown, fchmodx_np,
- * fchmod, clonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np. fchown,
+ * fchmod, fclonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np. fchown,
  * fchmodx_np and fchmod are the calls fcopyfile makes to set a file's owner,
  * group and mode (fchmodx_np sets the group and the mode as well as the
  * ACL), and it reports success whether or not they worked.
@@ -16,7 +16,8 @@
  *                      NAME is the path or name the call was given; for a
  *                      call given a descriptor, the path the descriptor is
  *                      open on (fcntl F_GETPATH), or "-" if it has none; for
- *                      fcopyfile, the destination's; for readdir, "-".
+ *                      fcopyfile, the destination's; for fclonefileat, the
+ *                      clone's name; for readdir, "-".
  *   FUNCTION-errno     an errno, for any FUNCTION above: while the file is
  *                      there, each call of FUNCTION fails with it and does
  *                      nothing. A hook that writes the file before the call
@@ -356,16 +357,15 @@ static int fchmod_as_set(int fd, mode_t mode) {
     return end(&c, result);
 }
 
-static unsigned long clonefileat_calls;
-static int clonefileat_as_set(int src_dirfd, const char *src, int dst_dirfd, const char *dst,
-                              uint32_t flags) {
+static unsigned long fclonefileat_calls;
+static int fclonefileat_as_set(int src_fd, int dst_dirfd, const char *dst, uint32_t flags) {
     if (passing()) {
-        return clonefileat(src_dirfd, src, dst_dirfd, dst, flags);
+        return fclonefileat(src_fd, dst_dirfd, dst, flags);
     }
     struct call c;
     int error;
-    int result = FAIL_OR(begin(&c, "clonefileat", dst, &clonefileat_calls, &error), error,
-                         clonefileat(src_dirfd, src, dst_dirfd, dst, flags));
+    int result = FAIL_OR(begin(&c, "fclonefileat", dst, &fclonefileat_calls, &error), error,
+                         fclonefileat(src_fd, dst_dirfd, dst, flags));
     return end(&c, result);
 }
 
@@ -437,7 +437,7 @@ INTERPOSE(fcopyfile_as_set, fcopyfile);
 INTERPOSE(fchown_as_set, fchown);
 INTERPOSE(fchmodx_np_as_set, fchmodx_np);
 INTERPOSE(fchmod_as_set, fchmod);
-INTERPOSE(clonefileat_as_set, clonefileat);
+INTERPOSE(fclonefileat_as_set, fclonefileat);
 INTERPOSE(renameatx_np_as_set, renameatx_np);
 INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);
 INTERPOSE(acl_set_fd_np_as_set, acl_set_fd_np);

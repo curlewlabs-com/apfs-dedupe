@@ -39,7 +39,8 @@ shellcheck, shfmt and prettier, with shfmt reading `.editorconfig`.
 
 `test/test.sh` also runs the `test/test_*.sh` scripts beside it, and each
 script's header says what it covers. The integration test needs **macOS 15+**
-(it exercises real `clonefile` / `CLONE_NOFOLLOW_ANY`), `fclones` on `PATH`
+(the oldest release the apply runs on; it exercises real `clonefile`),
+`fclones` on `PATH`
 (`brew install fclones`), and Apple's Command Line Tools
 (`xcode-select --install`).
 

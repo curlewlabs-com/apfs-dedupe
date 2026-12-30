@@ -7,11 +7,13 @@
  * and its pending swaps while it waits for a writer. The non-blocking flag
  * changes nothing for a regular file, and the checks on the opened
  * descriptor turn anything else away. The parent directory is opened with
- * O_NOFOLLOW_ANY, and the clone's source path read with CLONE_NOFOLLOW_ANY,
- * so neither follows a symlink in any component.
+ * O_NOFOLLOW_ANY, and so is the canonical, with O_NONBLOCK as well, so
+ * neither follows a symlink in any component. The clone is made from the
+ * canonical's descriptor, so it is of the file that was opened, whatever is
+ * at its name by then.
  *
  * A failed open, openat or fstatat names the name it was given; a failed
- * call on a descriptor, clonefileat, fcopyfile, the creation time's get and
+ * call on a descriptor, fclonefileat, fcopyfile, the creation time's get and
  * set, and renameatx_np name nothing.
  *
  * The metadata copy: fcopyfile carries the mode, owner, flags, the access and
@@ -89,8 +91,17 @@ bool open_in(int dirfd, const char *name, int flags, int *fd, struct failure *f)
     return true;
 }
 
-bool clone_into(const struct path *canonical, int work_fd, const char *name, struct failure *f) {
-    if (clonefileat(AT_FDCWD, canonical->bytes, work_fd, name, CLONE_NOFOLLOW_ANY) != 0) {
+bool open_canonical(const struct path *canonical, int *fd, struct failure *f) {
+    *fd = open(canonical->bytes, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+    if (*fd < 0) {
+        *f = failure_named(errno, canonical->bytes, canonical->len);
+        return false;
+    }
+    return true;
+}
+
+bool clone_into(int canonical_fd, int work_fd, const char *name, struct failure *f) {
+    if (fclonefileat(canonical_fd, work_fd, name, 0) != 0) {
         *f = failure_of(errno);
         return false;
     }

@@ -4,8 +4,8 @@
  *
  * macOS version: kern.osproductversion, such as "15.4.1" or "26.0", through
  * one sysctl, which is also where a test supplies another machine's answer.
- * The apply refuses a release before 15, where clonefile ignores
- * CLONE_NOFOLLOW_ANY, so a version that cannot be read counts as too old.
+ * The apply refuses a release before 15, the oldest the tool is built and
+ * tested on, and a version that cannot be read counts as too old.
  *
  * The clock: CLOCK_UPTIME_RAW, which is mach_absolute_time and monotonic,
  * so a change to the wall clock cannot move an interval the engine measures.

@@ -81,13 +81,14 @@ assert_eq "clone: makes the clone in the work directory" \
     "$("$OPS" clone "$c/src/in/canonical" "$c/work" t1)|$(cat "$c/work/t1")|$("$OPS" shares "$c/src/in/canonical" "$c/work/t1")" \
     "ok|canonical bytes|ok shares"
 # A symlink anywhere in the source path would let whoever owns a component
-# redirect the read onto any file on the volume.
+# redirect the read onto any file on the volume. The canonical's open refuses
+# it, naming the path, and the clone is made only from that open.
 assert_eq "clone: refuses a symlinked component of the source" \
     "$("$OPS" clone "$c/srclink/in/canonical" "$c/work" t2)|$(find "$c/work" -name t2 | wc -l | tr -d ' ')" \
-    "fail [Errno 62] Too many levels of symbolic links|0"
+    "fail [Errno 62] Too many levels of symbolic links: '$c/srclink/in/canonical'|0"
 assert_eq "clone: refuses a source that is a symlink" \
     "$("$OPS" clone "$c/src/final" "$c/work" t3)|$(find "$c/work" -name t3 | wc -l | tr -d ' ')" \
-    "fail [Errno 62] Too many levels of symbolic links|0"
+    "fail [Errno 62] Too many levels of symbolic links: '$c/src/final'|0"
 assert_eq "clone: never replaces a name already there" \
     "$("$OPS" clone "$c/src/in/canonical" "$c/work" t1)" "fail [Errno 17] File exists"
 

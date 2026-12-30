@@ -36,11 +36,11 @@ bool open_parent_dir(const struct path *file, int *fd, struct failure *f);
 /* Opens NAME in DIRFD with FLAGS into *FD, refusing a symlink at NAME itself. */
 bool open_in(int dirfd, const char *name, int flags, int *fd, struct failure *f);
 
-/*
- * Clones CANONICAL, a path with no symlink anywhere in it, to NAME in
- * WORK_FD.
- */
-bool clone_into(const struct path *canonical, int work_fd, const char *name, struct failure *f);
+/* Opens CANONICAL for reading into *FD, refusing a symlink in any component. */
+bool open_canonical(const struct path *canonical, int *fd, struct failure *f);
+
+/* Clones the file open on CANONICAL_FD to NAME in WORK_FD. */
+bool clone_into(int canonical_fd, int work_fd, const char *name, struct failure *f);
 
 /*
  * Gives DST_FD the metadata of SRC_FD: mode, owner, flags, times,

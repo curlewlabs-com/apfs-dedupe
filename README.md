@@ -72,7 +72,7 @@ mid-apply (see [Safety](#safety) for why):
 
 ```
 dirfd = open(dirname(dup), O_NOFOLLOW_ANY)        # no symlink in any component
-clonefileat(canonical -> work:tmp)                # shared extents; CLONE_NOFOLLOW_ANY
+fclonefileat(open(canonical) -> work:tmp)         # shared extents; O_NOFOLLOW_ANY
 compare(tmp, dup)                                  # current bytes still match
 fcopyfile(dup_fd -> tmp_fd, COPYFILE_METADATA)    # dup's mode/owner/times/xattrs/ACLs
 acl_set_fd_np(tmp_fd, dup's ACL)                  # whole, with the entries it inherited
@@ -124,8 +124,9 @@ files can't be modified in any case (they would simply error and be skipped).
   directories, the clone, content re-verify, metadata copy, and atomic swap are
   all done relative to a file descriptor for the duplicate's parent - acquired
   with `O_NOFOLLOW_ANY` (no symlink in any path component) and then used via
-  `clonefileat`/`openat`/`renameatx_np` - so a local user can't swap a path
-  component to redirect a root clone into an arbitrary location.
+  `openat`/`renameatx_np` - so a local user can't swap a path component to
+  redirect a root clone into an arbitrary location. The canonical is opened the
+  same way, checked, and cloned from that descriptor with `fclonefileat`.
 - **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
   skipped, never forced: the summary counts them by reason, and `--verbose`
   names each. A duplicate whose ACL denies changing attributes to the user
@@ -268,9 +269,8 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 Requires macOS on Apple silicon (APFS), `fclones`, and Apple's Command Line
 Tools to build the engine with `make` (`xcode-select --install`; Xcode includes
 them); every run uses the engine, dry-run included. The tool is built and tested
-on macOS 15 and later. `--apply` checks for **macOS 15+** itself: it uses
-`CLONE_NOFOLLOW_ANY` for symlink-safe path resolution, which Apple's headers
-first define in macOS 15, and refuses to run on older systems. Every scope must
+on macOS 15 and later. `--apply` checks for **macOS 15+** itself and refuses
+to run on older systems. Every scope must
 be on an APFS volume, including in dry-run mode.
 
 ## Usage

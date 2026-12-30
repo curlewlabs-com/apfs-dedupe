@@ -150,7 +150,8 @@ every step is fd-relative rather than path-based:
 
 ```
 dirfd = open(dirname(dup), O_NOFOLLOW_ANY | O_DIRECTORY)  # no symlink in any component
-clonefileat(canonical -> work:tmp, CLONE_NOFOLLOW_ANY)    # tmp = shared extents
+cfd = open(canonical, O_NOFOLLOW_ANY | O_NONBLOCK)        # checked: regular, not locked
+fclonefileat(cfd -> work:tmp)                             # tmp = shared extents
 compare(tmp, dup)                                         # current bytes still match
 fcopyfile(open(dirfd:dup) -> open(work:tmp), COPYFILE_METADATA)   # dup's own metadata
 acl_set_fd_np(work:tmp, acl_get_fd_np(dirfd:dup))         # and its whole ACL
@@ -225,7 +226,7 @@ duplicate's.
 ### 3. Fail-safe
 
 A file that cannot be modified - a deny-write ACL, or plain permission denied -
-makes `clonefileat`/`fcopyfile`/`renameatx_np` error. The engine catches per file,
+makes `fclonefileat`/`fcopyfile`/`renameatx_np` error. The engine catches per file,
 counts the skip by reason for the summary (`--verbose` adds a line per file),
 tries to remove any temp it made (a removal that fails is named in a warning
 whatever the verbosity, since it leaves a file behind), and moves on. It never clears a flag or overrides an ACL to force a
@@ -270,33 +271,30 @@ for the duplicate's parent directory. The parent fd is acquired with
 symlink - not just `O_NOFOLLOW`, which guards only the final one and would let
 an attacker who owns an ancestor swap an intermediate component to redirect the
 open. (Firmlinks such as `/Users` are not symlinks, so they still resolve.) The
-clone (`clonefileat`), the content re-verify and metadata copy (`openat` +
-`fcopyfile`), the atomic swap (`renameatx_np`), and cleanup (`unlinkat`) all resolve
-names against that fd - the real directory inode - so swapping a path component
-after the fd is open cannot redirect any of them either. The clone itself uses
-`clonefileat` with `CLONE_NOFOLLOW_ANY`, which refuses a symlink in any
-component of the source _or_ destination path; that also closes the source
-side, where the canonical is still referenced by absolute path. Without it, a
-local user who owns an ancestor of the canonical could race in an intermediate
-symlink to redirect the read onto an arbitrary same-volume file and have its
-bytes cloned into a file they own. The temp name is unguessable as a final layer
-of defense.
+content re-verify and metadata copy (`openat` + `fcopyfile`), the atomic swap
+(`renameatx_np`), and cleanup (`unlinkat`) all resolve names against that fd -
+the real directory inode - so swapping a path component after the fd is open
+cannot redirect any of them either. The source side is closed the same way: the
+canonical is opened once by its absolute path with `O_NOFOLLOW_ANY`, its type
+and flags are checked on that descriptor, and the clone is made from it with
+`fclonefileat(2)`, so the clone is of the file that was checked, whatever has
+been put at its name since. Without that, a local user who owns an ancestor of
+the canonical could race in an intermediate symlink to redirect the read onto
+an arbitrary same-volume file and have its bytes cloned into a file they own.
+The temp name is unguessable as a final layer of defense.
 
-The fd-relative calls take a bare directory-relative component, while the clone
-source takes a path that resolves on its own. In `src/file_ops.c` a component
-is a `const char *` passed beside the descriptor it is relative to, and a path
-is a `struct path` (`src/path.h`), so the compiler objects to passing one where
-the other belongs.
+The fd-relative calls take a bare directory-relative component, while the
+canonical is opened by a path that resolves on its own. In `src/file_ops.c` a
+component is a `const char *` passed beside the descriptor it is relative to,
+and a path is a `struct path` (`src/path.h`), so the compiler objects to
+passing one where the other belongs.
 
-`CLONE_NOFOLLOW_ANY` is also the binding OS-version floor. Apple's
-`<sys/clonefile.h>` first defines it in **macOS 15**; releases 11-14 have
-`O_NOFOLLOW_ANY` but not it, and silently ignore the unknown flag bit (the clone
-follows the symlink). So `--apply` requires macOS 15+ - enforced both by the
-shell wrapper as a fast precheck and, authoritatively, by the engine's apply
-itself (`start_apply` in `src/apply.c`), since the engine is independently
-runnable as root. Dry-run uses none of these primitives, so only `--apply`
-checks the version; macOS 15 is also the oldest release the tool is built and
-tested on.
+`--apply` requires macOS 15+, the oldest release the tool is built and tested
+on; releases 11 to 14 have every call the apply makes. The check is made both
+by the shell wrapper as a fast precheck and, authoritatively, by the engine's
+apply itself (`start_apply` in `src/apply.c`), since the engine is
+independently runnable as root. Dry-run makes no change, so only `--apply`
+checks the version.
 
 ## Why we re-verify content before clobbering
 

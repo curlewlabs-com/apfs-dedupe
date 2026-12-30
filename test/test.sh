@@ -351,7 +351,7 @@ done
 # clone/rename by path in a user-writable directory lets a local user who owns
 # that directory swap it for a symlink mid-apply and redirect a root clone into
 # an arbitrary same-volume location. The engine pins the duplicate's parent by
-# fd and uses clonefileat/openat/renameatx_np; the swap below must NOT redirect the
+# fd and uses fclonefileat/openat/renameatx_np; the swap below must NOT redirect the
 # write into the attacker's directory.
 # test_apply_swap.sh holds this case ("anchor: ..."): it needs the moment
 # just after the engine opened the parent, which only a hook can reach.
@@ -385,17 +385,18 @@ fi
 # test_file_ops.sh holds this case ("open: refuses a symlink at the name").
 
 # ---- a symlink in the clone SOURCE path is refused ----
-# The clone itself must refuse a symlinked source path -- otherwise a local user
-# who owns an ancestor of the canonical could race in an intermediate symlink
-# and have root clone an arbitrary same-volume file (e.g. a root-only secret)
-# into a file they own.
-# CLONE_NOFOLLOW_ANY must make the clone fail (skip), leaving the duplicate
-# untouched. The redirect target exists, so a final-only guard would clone it.
+# The clone must refuse a symlinked source path -- otherwise a local user who
+# owns an ancestor of the canonical could race in an intermediate symlink and
+# have root clone an arbitrary same-volume file (e.g. a root-only secret) into
+# a file they own.
+# The canonical's open, with O_NOFOLLOW_ANY, must fail (skip), and the clone,
+# made only from that open, never happen, leaving the duplicate untouched.
+# The redirect target exists, so a final-only guard would clone it.
 d="$WORK/srcsym"
 mkdir -p "$d/realsrc" "$d/secret" "$d/dest"
 head -c 2048 /dev/urandom >"$d/secret/canon" # stands in for a root-only file
 # The duplicate holds the secret's bytes, as fclones would only group them
-# so, and the byte compare passes; only the clone's refusal stops the swap.
+# so, and the byte compare passes; only the open's refusal stops the swap.
 cat "$d/secret/canon" >"$d/dest/dup"
 ln -s "$d/secret" "$d/realsrc/link" # canonical path traverses this symlink
 dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
@@ -408,7 +409,7 @@ if [ "$rc" -eq 0 ] && [ "$dup_before" = "$dup_after" ] && [ "$(ino "$d/dest/dup"
 reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
 skipped: 1 files
   1  reached through a symlinked path component" ]; then
-    pass "source: symlinked clone-source path is refused (CLONE_NOFOLLOW_ANY)"
+    pass "source: symlinked clone-source path is refused (O_NOFOLLOW_ANY on the canonical's open)"
 else
     fail "source: symlinked source not refused (rc=$rc, dup changed: $([ "$dup_before" = "$dup_after" ] && echo no || echo yes), got: $out)"
 fi
@@ -417,8 +418,8 @@ fi
 # Distinct from the intermediate-component case: here canonical *itself* is the
 # symlink. The apply passes over anything its lstat does not show as a regular
 # file, so the group has one file left and nothing is planned. Should the name
-# become a symlink after that look, CLONE_NOFOLLOW_ANY refuses it at the
-# clone: test_file_ops.sh's "clone: refuses a source that is a symlink".
+# become a symlink after that look, the canonical's open refuses it before
+# the clone: test_file_ops.sh's "clone: refuses a source that is a symlink".
 d="$WORK/srcfinal"
 mkdir -p "$d/secret" "$d/dest"
 head -c 2048 /dev/urandom >"$d/secret/realcanon" # the file the symlink points at

@@ -19,11 +19,10 @@ concurrency:
 
 jobs:
   test:
-    # The apply uses CLONE_NOFOLLOW_ANY, which Apple's headers do not define
-    # before macOS 15, so the symlink-source test cases need a runner at 15 or
-    # later. macOS 15 is the oldest release the tool supports, and its SDK
-    # lacks identifiers newer ones define (ENOTCAPABLE arrived in macOS 26), so
-    # the engine is built and tested there as well as on the newest runner.
+    # macOS 15 is the oldest release the tool supports, and the apply refuses
+    # older ones. Its SDK lacks identifiers newer ones define (ENOTCAPABLE
+    # arrived in macOS 26), so the engine is built and tested there as well as
+    # on the newest runner.
     strategy:
       fail-fast: false
       matrix:
