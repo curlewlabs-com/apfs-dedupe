@@ -68,7 +68,7 @@ struct options {
 };
 
 /*
- * A whole number up to 2^63 - 1, and down to -2^63 if SIGNED: a scan's
+ * A whole number up to 2^63 - 1, and down to -2^63 if SIGN: a scan's
  * seconds can be negative, as the wrapper's $(( )) of two clock readings can
  * make them, while a count of files cannot.
  */
