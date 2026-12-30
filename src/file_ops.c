@@ -133,8 +133,12 @@ static bool copy_quarantine(int src_fd, int dst_fd, struct failure *f) {
         *f = failure_of(errno);
         return false;
     }
+    /*
+     * A capacity of 0 would ask the size again, so the read gets one byte more
+     * than the size: never 0, and a record grown past it fails with ERANGE.
+     */
     char *bytes = alloc_array((size_t)size + 1, 1);
-    ssize_t got = fgetxattr(src_fd, QUARANTINE, bytes, (size_t)size, 0, 0);
+    ssize_t got = fgetxattr(src_fd, QUARANTINE, bytes, (size_t)size + 1, 0, 0);
     bool ok = got >= 0;
     if (!ok) {
         *f = failure_of(errno);

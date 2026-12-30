@@ -453,6 +453,24 @@ as_they_were "read-only: a canonical 444 and a duplicate 444" 444 444
 as_they_were "read-only: a canonical 444 and a duplicate 644" 444 644
 as_they_were "read-only: a canonical 555 and a duplicate 555" 555 555
 
+# An empty quarantine record: its size is 0, and a read of capacity 0 is a
+# size query, which would hand the set a size and not the record.
+N=$((N + 1))
+root="$WORK/$N"
+put "$root/tree/a" small
+put "$root/tree/b" small
+xattr -w com.apple.quarantine "" "$root/tree/b"
+report "$root/tree/a $root/tree/b" >"$root/in"
+ino=$(stat -f %i "$root/tree/b")
+rc=0
+"$ENGINE" apply --apply --work-dir "$root/work" <"$root/in" >"$root/out" 2>"$root/err" || rc=$?
+got="$rc:$(xattr -px com.apple.quarantine "$root/tree/b" 2>&1 | tr -d ' \n')"
+if [ "$got" = "0:" ] && [ "$(stat -f %i "$root/tree/b")" != "$ino" ]; then
+    pass "quarantine: an empty record kept, and the duplicate cloned"
+else
+    fail "quarantine: an empty record kept, and the duplicate cloned (got '$got')"
+fi
+
 cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
 reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
