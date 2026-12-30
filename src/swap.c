@@ -15,10 +15,12 @@
  *   2. The clone of the canonical into the work directory. From here on the
  *      clone is the swap's to remove if the swap is not made, and only it.
  *   3. With the duplicate and the clone open: the duplicate must still be
- *      the file the checks judged (device and inode), its bytes must still
- *      be the clone's, compared right before the swap, and it must still not
- *      be protected; then the clone takes its metadata, and both files' ids
- *      are taken.
+ *      the file the checks judged (device and inode); its id is taken, then
+ *      its bytes must still be the clone's, compared right before the swap,
+ *      and it must still not be protected; then the clone takes its
+ *      metadata, which sets its times, and its id is taken. The duplicate's
+ *      id comes before the compare so that a write landing after the
+ *      compare shows at settlement as a change.
  *   4. Both descriptors are closed, the clone's first, and the two names are
  *      exchanged in one atomic step.
  *
@@ -89,6 +91,9 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
         }
         return SKIPPED;
     }
+    if (!file_id_of(src_fd, &out->displaced, f)) {
+        return FAILED;
+    }
     bool same;
     if (!same_content(dst_fd, src_fd, &same, f)) {
         return FAILED;
@@ -115,7 +120,7 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
     if (!copy_metadata(src_fd, dst_fd, &times_denied, f)) {
         return times_denied ? TIMES_DENIED : FAILED;
     }
-    if (!file_id_of(src_fd, &out->displaced, f) || !file_id_of(dst_fd, &out->clone, f)) {
+    if (!file_id_of(dst_fd, &out->clone, f)) {
         return FAILED;
     }
     return READY;

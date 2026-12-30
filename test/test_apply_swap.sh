@@ -190,6 +190,7 @@ fault "the clone" 0 "0:$EIO_B" "clonefileat * 1 5"
 fault "opening the duplicate" 0 "0:$EIO_B: 'b'" "openat b 2 5"
 fault "opening the clone" 0 "0:$EIO_B: '.apfsdedupe-NAME'" "openat .apfsdedupe-* 3 5"
 fault "the duplicate's identity" 0 "0:$EIO_B" "fstat */tree/b 3 5"
+fault "the duplicate's id" 0 "0:$EIO_B" "fstat */tree/b 4 5"
 fault "the byte compare" 0 "0:$EIO_B" "read */tree/b 1 5"
 fault "the last protection check" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 2 5"
 fault "the metadata copy" 0 "0:$EIO_B" "fcopyfile * 1 5"
@@ -211,7 +212,6 @@ fault "setting the creation time" 0 \
 assert_eq "fault: setting the creation time: counted as not examined, not as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
   1  could not be examined"
-fault "the duplicate's id" 0 "0:$EIO_B" "fstat */tree/b 6 5"
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
 warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
@@ -434,7 +434,7 @@ changed() {
         for c in "$@"; do printf '%s ;;\n' "$c"; done
         printf 'esac\nexit 0\n'
     } >"$STATE/hook"
-    printf '%s\n' lstat openat clonefileat renameatx_np fstatat >"$STATE/hook-on"
+    printf '%s\n' lstat openat clonefileat fcopyfile renameatx_np fstatat >"$STATE/hook-on"
     injected files
 }
 
@@ -500,6 +500,19 @@ assert_eq "change: a deny-delete entry added after the clone stops the swap, and
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files):$(ls -le "$T/b" | grep -c 'deny delete')" \
     "0:skip R/tree/b: an ACL entry denies deleting it; left as it is:a::1"
 chmod -N "$T/b"
+
+# A write in place after the compare and before the metadata copy, then a
+# file saved over the path after the exchange: the original's id was taken
+# before the compare, so the write shows as a change and the original, which
+# holds it, is kept and named rather than removed.
+changed "written after the compare, then saved over" \
+    '"before fcopyfile 1") printf X | dd of="$T/b" conv=notrunc 2>/dev/null' \
+    '"after renameatx_np 1") rm "$T/b"; cat "$NEW" >"$T/b"'
+assert_eq "change: written after the compare and then saved over, the original is kept with its write" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(head -c 1 "$W"/.apfsdedupe-* 2>/dev/null)" \
+    "0:warning: R/tree/b: the path changed during the swap, and the original changed. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the path changed during the swap, and the original changed:NEW:X"
+kept_named "change: written after the compare and then saved over"
 
 changed "replaced before the exchange" '"before renameatx_np 1") rm "$T/b"; cat "$NEW" >"$T/b"'
 assert_eq "change: a file saved over the duplicate just before the exchange is put back" \
