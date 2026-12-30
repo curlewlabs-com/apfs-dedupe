@@ -14,7 +14,11 @@ set -eu
 
 HELPER=$1
 WORK=$(mktemp -d /private/tmp/apfsdedupe-report.XXXXXX)
-trap 'rm -rf "$WORK"' EXIT INT TERM
+# As in test/test.sh, a run that stopped short, at an unset variable or a
+# signal, exits nonzero after its cleanup.
+RUN_COMPLETE=0
+# shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -rf "$WORK"; exit "$_trap_rc"' EXIT INT TERM
 
 FAILED=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -410,4 +414,5 @@ err=$("$HELPER" <&- 2>&1 >/dev/null) || rc=$?
 assert_eq "report: a report that cannot be read is named on one line" "$rc:$err" \
     "1:error: could not read fclones JSON report: [Errno 9] Bad file descriptor"
 
-[ "$FAILED" -eq 0 ]
+[ "$FAILED" -eq 0 ] || exit 1
+RUN_COMPLETE=1

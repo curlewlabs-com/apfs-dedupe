@@ -21,9 +21,13 @@ set -eu
 ENGINE=$1
 PROBE=$2
 WORK=$(mktemp -d /private/tmp/apfsdedupe-prefilter.XXXXXX)
+# As in test/test.sh, a run that stopped short, at an unset variable or a
+# signal, exits nonzero after its cleanup.
+RUN_COMPLETE=0
 # A case leaves a directory with no permissions; owner access is all the
 # removal needs.
-trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT INT TERM
+# shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"; exit "$_trap_rc"' EXIT INT TERM
 # Nothing here reaches fclones' cache; a scratch HOME keeps it so.
 HOME="$WORK/home"
 export HOME
@@ -523,4 +527,5 @@ err=$("$ENGINE" prefilter --scope "$k/missing" --min 1 2>&1) || rc=$?
 assert_eq "usage: no --shared-out is a usage error, before any scope is examined" "$rc:$err" \
     "2:usage: apfs-dedupe-engine prefilter --scope DIR [--scope DIR]... --min SIZE [--exclude GLOB]... --shared-out FILE"
 
-[ "$FAILED" -eq 0 ]
+[ "$FAILED" -eq 0 ] || exit 1
+RUN_COMPLETE=1
