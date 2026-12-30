@@ -1,6 +1,6 @@
 /*
- * Test-only: what test/test_prefilter.sh needs of a file system that the
- * shell has no command for.
+ * Test-only: what test/test_prefilter.sh and test/test.sh need of a file
+ * system that the shell has no command for.
  *
  *   fs_probe list DIR             each entry of DIR as the engine's bulk.c
  *                                 decodes it, one line per entry:

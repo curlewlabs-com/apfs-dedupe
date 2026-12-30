@@ -4,8 +4,8 @@
 # These are not change-detectors: each case guards a correctness or safety
 # invariant that is the whole reason this tool exists rather than `fclones
 # dedupe` -- metadata/ACL fidelity, the dry-run contract, fail-safe on locked
-# files, and the false-equal guard. They drive lib/apply.py with hand-built
-# fclones-shaped JSON so the apply is exercised directly. The wrapper cases
+# files, and the false-equal guard. They drive the engine's apply with
+# hand-built fclones-shaped JSON so the apply is exercised directly. The wrapper cases
 # use real fclones to pin the external JSON/argv contract.
 #
 # Runs as the invoking user (no sudo); scratch lives on the APFS data volume
@@ -56,7 +56,7 @@ mkdir -p "$TREE/lib"
 cp "$HERE/../apfs-dedupe.sh" "$HERE/../install-daily.sh" "$TREE/"
 cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$TREE/lib/"
 cp "$BUILT" "$TREE/lib/"
-ENGINE="$TREE/lib/apply.py"
+ENGINE="$TREE/lib/apfs-dedupe-engine"
 SCRIPT="$TREE/apfs-dedupe.sh"
 INJECT="$HERE/../build/test"
 
@@ -80,31 +80,6 @@ perms() { stat -f '%Lp' "$1"; }
 mtime() { stat -f '%m' "$1"; }
 born() { stat -f '%B' "$1"; }
 
-# Exercise the standalone entry points from a clean checkout. With an
-# isolated import path, a file next to the engine cannot shadow the stdlib.
-d="$WORK/standalone"
-mkdir -p "$d/lib"
-cp "$TREE/lib/"*.py "$d/lib"
-env -u PYTHONDONTWRITEBYTECODE python3 "$d/lib/apply.py" --help >"$d/normal" 2>"$d/normal.err"
-printf '%s\n' 'raise ImportError("local module loaded from the isolated engine directory")' >"$d/lib/ctypes.py"
-if python3 -I "$d/lib/apply.py" --help >"$d/isolated" 2>"$d/isolated.err" \
-    && cmp -s "$d/normal" "$d/isolated" && cmp -s "$d/normal.err" "$d/isolated.err"; then
-    pass "engine: isolated Python preserves help without loading a local stdlib name"
-else
-    fail "engine: isolated Python changed help output or status"
-fi
-if [ ! -e "$d/lib/__pycache__" ]; then
-    pass "engine: direct help leaves no bytecode cache"
-else
-    fail "engine: direct help wrote bytecode into the checkout"
-fi
-if (cd "$d" && python3 -m lib.apply --help) >"$d/module" 2>"$d/module.err" \
-    && grep -q -- '--apply' "$d/module" && [ ! -s "$d/module.err" ]; then
-    pass "engine: the module entry point prints help"
-else
-    fail "engine: the module entry point did not print help"
-fi
-
 # ---- --apply clones and preserves all metadata, including the ACL ----
 d="$WORK/meta"
 mkdir "$d"
@@ -123,7 +98,7 @@ touch -t 202001010101 "$d/dup"
 ino_before=$(ino "$d/dup")
 mt_before=$(mtime "$d/dup")
 born_before=$(born "$d/dup")
-report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" >/dev/null 2>&1
+report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 
 if [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
 if cmp -s "$d/canon" "$d/dup"; then pass "apply: content identical after clone"; else fail "apply: content differs after clone"; fi
@@ -149,12 +124,22 @@ touch -t 201901010101 "$d/dup"
 touch -t 202001010101 "$d/dup"
 chmod +a "everyone deny writeattr" "$d/dup"
 times_before="$(born "$d/dup") $(mtime "$d/dup")"
-out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1)
+ino_before=$(ino "$d/dup")
+out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" 2>"$d/err")
 assert_eq "apply: an ACL denying attribute changes does not cost the file its times" \
     "$(born "$d/dup") $(mtime "$d/dup")" "$times_before"
+# Without root the entry binds, so the file is left as it is, entry and all,
+# and counted as protected.
+# shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
+assert_eq "apply: an ACL denying attribute changes leaves the file, counted as protected" \
+    "$(ino "$d/dup")|$(ls -le "$d/dup" | sed -n 2p)|$(printf '%s\n' "$out" | sed -n 1,4p)" \
+    "$ino_before| 0: group:everyone deny writeattr|duplicates found by fclones: 1.0 MiB logical in 1 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 1 files
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
 # Full Disk Access cannot lift an ACL entry, so advising it would send the
 # operator after a grant that changes nothing.
-case "$out" in
+case "$out$(cat "$d/err")" in
     *"Full Disk Access"*) fail "apply: an ACL denying attribute changes is not put down to disk access ($out)" ;;
     *) pass "apply: an ACL denying attribute changes is not put down to disk access" ;;
 esac
@@ -166,8 +151,15 @@ mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
 ino_before=$(ino "$d/dup")
-report "$d/canon" "$d/dup" | python3 "$ENGINE" >/dev/null 2>&1
+"$INJECT/snapshot" "$d" >"$WORK/dry.before"
+report "$d/canon" "$d/dup" | "$ENGINE" apply >/dev/null 2>&1
 assert_eq "dry-run: nothing changed (inode stable)" "$(ino "$d/dup")" "$ino_before"
+# Everything else an apply could change, metadata and storage included.
+if "$INJECT/snapshot" "$d" | cmp -s - "$WORK/dry.before"; then
+    pass "dry-run: the tree is as it was"
+else
+    fail "dry-run: the tree changed"
+fi
 
 # ---- fail-safe on an immutable file, and the skip names the full path ----
 d="$WORK/locked"
@@ -181,7 +173,7 @@ ino_before=$(ino "$d/dup")
 # per-file skip line (the full-path diagnostic asserted below) reach stderr;
 # without it skips are only counted in the summary.
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
+err=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 chflags nouchg "$d/dup"
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$rc" -eq 0 ]; then
     pass "fail-safe: immutable file skipped, clean exit"
@@ -223,7 +215,7 @@ cp "$d/canon" "$d/dup"
 chmod +a "everyone allow read" "$d/dup"
 chmod +a# 1 "everyone deny delete" "$d/dup"
 ino_before=$(ino "$d/dup")
-report "$d/canon" "$d/dup" | python3 "$ENGINE" >"$d/dry" 2>/dev/null
+report "$d/canon" "$d/dup" | "$ENGINE" apply >"$d/dry" 2>/dev/null
 if grep -q "would clone" "$d/dry"; then
     fail "fail-safe: the dry-run plans a clone of a deny-delete duplicate (got: $(cat "$d/dry"))"
 elif summary_has_protected "$d/dry"; then
@@ -232,7 +224,7 @@ else
     fail "fail-safe: the dry-run does not count a deny-delete duplicate as protected (got: $(cat "$d/dry"))"
 fi
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
+err=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 # shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
 acl_after=$(ls -le "$d/dup" | tail -n +2)
 chmod -N "$d/dup"
@@ -258,7 +250,7 @@ cp "$d/canon" "$d/dup"
 chflags uchg "$d/canon"
 ino_before=$(ino "$d/dup")
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
+err=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 chflags nouchg "$d/canon"
 assert_eq "fail-safe: a group with an immutable canonical is left as it is" "$rc:$(ino "$d/dup")" "0:$ino_before"
 case "$err" in
@@ -278,14 +270,14 @@ mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp -c "$d/canon" "$d/dup"
 chflags uchg "$d/dup"
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 chflags nouchg "$d/dup"
 case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a locked member of a shared pair still counts as already saved" ;;
     *) fail "fail-safe: a locked member of a shared pair lost its already-saved count (got: $dry)" ;;
 esac
 chflags uchg "$d/canon"
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 chflags nouchg "$d/canon"
 case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a shared pair with a locked canonical still counts as already saved" ;;
@@ -299,7 +291,7 @@ head -c 1048576 /dev/urandom >"$d/canon"
 head -c 1048576 /dev/urandom >"$d/dup" # same size, different content
 ino_before=$(ino "$d/dup")
 sum_before=$(shasum "$d/dup" | cut -d' ' -f1)
-report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" >/dev/null 2>&1
+report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$(shasum "$d/dup" | cut -d' ' -f1)" = "$sum_before" ]; then
     pass "verify: mismatched content left untouched"
 else
@@ -315,7 +307,7 @@ head -c 4096 /dev/urandom >"$d/canon"
 head -c 4096 /dev/urandom >"$d/dup"
 sum_before=$(shasum "$d/dup" | cut -d' ' -f1)
 rc=0
-report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" --no-verify >/dev/null 2>&1 || rc=$?
+report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" --no-verify >/dev/null 2>&1 || rc=$?
 if [ "$rc" -ne 0 ] && [ "$(shasum "$d/dup" | cut -d' ' -f1)" = "$sum_before" ]; then
     pass "verify: engine rejects removed bypass before touching mismatched bytes"
 else
@@ -356,34 +348,8 @@ done
 # an arbitrary same-volume location. The engine pins the duplicate's parent by
 # fd and uses clonefileat/openat/renameatx_np; the swap below must NOT redirect the
 # write into the attacker's directory.
-d="$WORK/redirect"
-mkdir "$d" "$d/real" "$d/attacker"
-head -c 4096 /dev/urandom >"$d/canon"
-cp "$d/canon" "$d/real/dup"
-rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY' || rc=$?
-import apfs_syscalls, apply, os, sys
-base = sys.argv[1]
-real = os.path.join(base, "real")
-dirfd = os.open(real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-# Attacker owns the parent: after we hold the fd, swap the real dir for a
-# symlink to a directory they control.
-os.rename(real, os.path.join(base, "real_moved"))
-os.symlink(os.path.join(base, "attacker"), real)
-work_dir = os.path.join(base, ".work")
-skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
-swaps.swap_in(os.path.join(base, "canon"), dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
-swaps.flush()
-sys.exit(0 if swaps.cloned == 1 else 4)
-PY
-canon_sum=$(shasum "$d/canon" | cut -d' ' -f1)
-dup_sum=$(shasum "$d/real_moved/dup" 2>/dev/null | cut -d' ' -f1)
-if [ "$rc" -eq 0 ] && [ "$dup_sum" = "$canon_sum" ] && [ -z "$(ls -A "$d/attacker")" ]; then
-    pass "fd-anchor: swapped parent dir cannot redirect the clone"
-else
-    fail "fd-anchor: redirect not prevented (rc=$rc, attacker-dir='$(ls -A "$d/attacker" 2>/dev/null)')"
-fi
+# test_apply_swap.sh holds this case ("anchor: ..."): it needs the moment
+# just after the engine opened the parent, which only a hook can reach.
 
 # ---- a symlink in an INTERMEDIATE path component is refused ----
 # O_NOFOLLOW guards only the final component, so an attacker who owns an
@@ -394,52 +360,24 @@ fi
 # succeed -- this distinguishes O_NOFOLLOW_ANY from plain O_NOFOLLOW.
 d="$WORK/intermediate"
 mkdir -p "$d/real/sub" "$d/attacker/sub"
-head -c 1024 /dev/urandom >"$d/real/sub/dup"
+head -c 1024 /dev/urandom >"$d/canon"
+cp "$d/canon" "$d/attacker/sub/dup"
+cp "$d/canon" "$d/real/sub/dup"
 mv "$d/real" "$d/real_moved"
 ln -s "$d/attacker" "$d/real" # 'real' is now a symlink; real/sub resolves to attacker/sub (exists)
+ino_before=$(ino "$d/attacker/sub/dup")
 rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d/real/sub/dup" <<'PY' || rc=$?
-import apfs_syscalls, os, sys
-try:
-    os.close(apfs_syscalls.open_parent_dir(sys.argv[1]))
-    sys.exit(0)   # opened => followed the intermediate symlink (vulnerable)
-except OSError:
-    sys.exit(3)   # refused => safe
-PY
-if [ "$rc" -eq 3 ]; then
+err=$(report "$d/canon" "$d/real/sub/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 >/dev/null) || rc=$?
+if [ "$rc:$err" = "0:checking 2 files in 1 groups...
+skip $d/real/sub/dup: cannot open parent dir: [Errno 62] Too many levels of symbolic links: '$d/real/sub'" ] \
+    && [ "$(ino "$d/attacker/sub/dup")" = "$ino_before" ] && [ "$(ls -A "$d/attacker/sub")" = dup ]; then
     pass "path: intermediate symlink component is refused (O_NOFOLLOW_ANY)"
 else
-    fail "path: intermediate symlink component not refused (rc=$rc)"
+    fail "path: intermediate symlink component not refused (rc=$rc, got: $err)"
 fi
 
 # ---- an fd-relative open refuses a symlink in the final component ----
-# A name can change after inspection, even under an already anchored parent.
-d="$WORK/open-link"
-mkdir "$d"
-touch "$d/file"
-ln -s file "$d/link"
-if PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY'
-import errno
-import os
-import sys
-
-from apfs_syscalls import open_fd
-
-dirfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
-try:
-    with open_fd("link", os.O_RDONLY, dirfd):
-        sys.exit("opened the symlink target")
-except OSError as error:
-    if error.errno != errno.ELOOP:
-        raise
-finally:
-    os.close(dirfd)
-PY
-then
-    pass "fd-anchor: a relative open refuses a final symlink"
-else
-    fail "fd-anchor: relative open did not refuse the symlink"
-fi
+# test_file_ops.sh holds this case ("open: refuses a symlink at the name").
 
 # ---- a symlink in the clone SOURCE path is refused ----
 # The clone itself must refuse a symlinked source path -- otherwise a local user
@@ -451,81 +389,52 @@ fi
 d="$WORK/srcsym"
 mkdir -p "$d/realsrc" "$d/secret" "$d/dest"
 head -c 2048 /dev/urandom >"$d/secret/canon" # stands in for a root-only file
-head -c 2048 /dev/urandom >"$d/dest/dup"
-dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+# The duplicate holds the secret's bytes, as fclones would only group them
+# so, and the byte compare passes; only the clone's refusal stops the swap.
+cat "$d/secret/canon" >"$d/dest/dup"
 ln -s "$d/secret" "$d/realsrc/link" # canonical path traverses this symlink
+dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+ino_before=$(ino "$d/dest/dup")
 rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY' || rc=$?
-import apfs_syscalls, apply, os, sys
-base = sys.argv[1]
-dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
-canonical = os.path.join(base, "realsrc", "link", "canon")   # via realsrc/link -> secret
-work_dir = os.path.join(base, ".work")
-skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
-swaps.swap_in(canonical, dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
-swaps.flush()
-sys.exit(0 if swaps.cloned == 1 else 3)   # not cloned (skipped) is the safe outcome
-PY
+out=$(report "$d/realsrc/link/canon" "$d/dest/dup" | "$ENGINE" apply --apply --work-dir "$d/work" 2>/dev/null) || rc=$?
 dup_after=$(shasum "$d/dest/dup" | cut -d' ' -f1)
-if [ "$rc" -eq 3 ] && [ "$dup_before" = "$dup_after" ]; then
+if [ "$rc" -eq 0 ] && [ "$dup_before" = "$dup_after" ] && [ "$(ino "$d/dest/dup")" = "$ino_before" ] \
+    && [ "$(printf '%s\n' "$out" | sed -n 1,4p)" = "duplicates found by fclones: 2.0 KiB logical in 1 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 1 files
+  1  reached through a symlinked path component" ]; then
     pass "source: symlinked clone-source path is refused (CLONE_NOFOLLOW_ANY)"
 else
-    fail "source: symlinked source not refused (rc=$rc, dup changed: $([ "$dup_before" = "$dup_after" ] && echo no || echo yes))"
+    fail "source: symlinked source not refused (rc=$rc, dup changed: $([ "$dup_before" = "$dup_after" ] && echo no || echo yes), got: $out)"
 fi
 
-# ---- a symlink as the clone-source FINAL component is refused ----
+# ---- a canonical that is itself a symlink is never cloned from ----
 # Distinct from the intermediate-component case: here canonical *itself* is the
-# symlink. CLONE_NOFOLLOW_ANY refuses a symlink in ANY source component, the
-# last one included, so the clone fails (skip) rather than cloning the link
-# target's bytes into the duplicate.
+# symlink. The apply passes over anything its lstat does not show as a regular
+# file, so the group has one file left and nothing is planned. Should the name
+# become a symlink after that look, CLONE_NOFOLLOW_ANY refuses it at the
+# clone: test_file_ops.sh's "clone: refuses a source that is a symlink".
 d="$WORK/srcfinal"
 mkdir -p "$d/secret" "$d/dest"
 head -c 2048 /dev/urandom >"$d/secret/realcanon" # the file the symlink points at
-head -c 2048 /dev/urandom >"$d/dest/dup"
-dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+cat "$d/secret/realcanon" >"$d/dest/dup"
 ln -s "$d/secret/realcanon" "$d/canon_link" # canonical's final component is a symlink
+dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+ino_before=$(ino "$d/dest/dup")
 rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d" <<'PY' || rc=$?
-import apfs_syscalls, apply, os, sys
-base = sys.argv[1]
-dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
-work_dir = os.path.join(base, ".work")
-skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
-swaps.swap_in(os.path.join(base, "canon_link"), dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
-swaps.flush()
-sys.exit(0 if swaps.cloned == 1 else 3)
-PY
+out=$(report "$d/canon_link" "$d/dest/dup" | "$ENGINE" apply --apply --work-dir "$d/work" 2>/dev/null) || rc=$?
 dup_after=$(shasum "$d/dest/dup" | cut -d' ' -f1)
-if [ "$rc" -eq 3 ] && [ "$dup_before" = "$dup_after" ]; then
-    pass "source: symlinked final component is refused (CLONE_NOFOLLOW_ANY)"
+if [ "$rc" -eq 0 ] && [ "$dup_before" = "$dup_after" ] && [ "$(ino "$d/dest/dup")" = "$ino_before" ] \
+    && [ "$out" = "duplicates found by fclones: $(stat -f %z "$d/canon_link").0 B logical in 1 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files" ]; then
+    pass "source: a canonical that is a symlink is passed over, and the duplicate left"
 else
-    fail "source: symlinked final component not refused (rc=$rc)"
+    fail "source: a canonical that is a symlink was not passed over (rc=$rc, got: $out)"
 fi
 
 # ---- the apply-mode macOS version gate is enforced in the engine ----
-# apply.py is itself a runnable root-capable engine, so it must refuse --apply
-# below macOS 15 on its own, not only via the shell wrapper. macOS 15 is the
-# floor because <sys/clonefile.h> first defines CLONE_NOFOLLOW_ANY there; on
-# 11-14 O_NOFOLLOW_ANY exists but CLONE_NOFOLLOW_ANY does not, so the source-path
-# guard is silently ignored -- those versions MUST be refused even though they
-# look "recent". Pure version-string logic, exercised across that 11-14 trap and
-# the fail-closed unparseable cases.
-rc=0
-PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
-import apply, sys
-cases = {"10.15": False, "11.0": False, "12.6": False, "13.7": False,
-         "14.7.1": False, "15": True, "15.0": True, "15.4.1": True,
-         "26.5": True, "": False, "garbage": False}
-bad = [v for v, want in cases.items() if apply._supports_symlink_safe_clone(v) != want]
-sys.exit(0 if not bad else 4)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "version gate: 15+ allowed, 11-14 (no CLONE_NOFOLLOW_ANY) and unparseable refused"
-else
-    fail "version gate: boundary logic wrong"
-fi
+# test_apply_start.sh holds this case ("version: ..."), with the version read
+# through a library that answers the engine's sysctl.
 
 # ---- a hard-linked duplicate is left intact (never break hard links) --
 # A duplicate that is also hard-linked to a path outside its group must NOT be
@@ -540,7 +449,7 @@ cp "$d/canon" "$d/dup"
 ln "$d/dup" "$d/sibling" # dup now has st_nlink=2, linked to an out-of-group path
 ino_before=$(ino "$d/dup")
 errfile="$d/err.log"
-out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>"$errfile")
+out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>"$errfile")
 err=$(cat "$errfile")
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$(ino "$d/dup")" = "$(ino "$d/sibling")" ]; then
     pass "hard link: linked duplicate left intact (not cloned, link preserved)"
@@ -563,7 +472,7 @@ case "$err" in
     *) pass "hard link: per-file skip suppressed by default (summarized, not streamed)" ;;
 esac
 # Dry-run must make the same projection, not over-promise reclaimable space.
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$dry" in
     *"across 0 files"*) pass "hard link: dry-run projection also excludes it" ;;
     *) fail "hard link: dry-run over-counted a hard-linked dup (got: $dry)" ;;
@@ -581,9 +490,11 @@ head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/locked/dup"
 ino_before=$(ino "$d/locked/dup")
 chmod 000 "$d/locked" # no search/read -> the engine cannot reach the dup
-out=$(report "$d/canon" "$d/locked/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+out=$(report "$d/canon" "$d/locked/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>"$d/err")
 chmod 755 "$d/locked" # restore before asserting (and so cleanup can recurse)
 assert_eq "permission: unreadable duplicate left untouched" "$(ino "$d/locked/dup")" "$ino_before"
+# Without --verbose the skip is counted, not written per file.
+assert_eq "permission: no per-file line without --verbose" "$(cat "$d/err")" "checking 2 files in 1 groups..."
 case "$out" in
     *"unreadable (privacy protection or permissions)"*) pass "permission: skip bucketed as a permission denial" ;;
     *) fail "permission: skip not bucketed as permission (got: $out)" ;;
@@ -910,7 +821,7 @@ d="$WORK/stdout"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
-plan=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+plan=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$plan" in
     *"would clone "*"$d/dup"*) pass "dry-run: the plan is on stdout (captured by > file)" ;;
     *) fail "dry-run: plan missing from stdout (got: $plan)" ;;
@@ -920,7 +831,7 @@ esac
 # in the per-file line, never the summary, so its presence here is a leak.
 head -c 1048576 /dev/urandom >"$d/canon2"
 cp "$d/canon2" "$d/dup2"
-applied=$(report "$d/canon2" "$d/dup2" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+applied=$(report "$d/canon2" "$d/dup2" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 case "$applied" in
     *"cloned "*"$d/dup2"*) fail "apply: per-file clone line leaked without --verbose (got: $applied)" ;;
     *"reclaimed: "*"across 1 files"*) pass "apply: per-file lines suppressed by default, reclaim summarized" ;;
@@ -929,7 +840,7 @@ esac
 # --apply --verbose restores the per-file `cloned` audit line on stdout.
 head -c 1048576 /dev/urandom >"$d/canon3"
 cp "$d/canon3" "$d/dup3"
-verbose_applied=$(report "$d/canon3" "$d/dup3" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" --verbose 2>/dev/null)
+verbose_applied=$(report "$d/canon3" "$d/dup3" | "$ENGINE" apply --apply --work-dir "$WORK/.work" --verbose 2>/dev/null)
 case "$verbose_applied" in
     *"cloned "*"$d/dup3"*) pass "apply: --verbose restores the per-file clone audit line on stdout" ;;
     *) fail "apply: --verbose did not record the clone on stdout (got: $verbose_applied)" ;;
@@ -970,54 +881,82 @@ else
 fi
 
 # The scanner, plan, and applied replacement must agree on each path's identity.
+# escaped ROOT PREFILTERED NAME DISPLAY...: the wrapper's verbose dry-run and
+# apply over ROOT, with real fclones, each give a line for every NAME that
+# starts with the verb, ROOT/canon and DISPLAY, the name as the plan shows
+# it; the apply leaves each NAME a new file with the canonical's bytes. With
+# PREFILTERED 1, each run also says the prefilter withheld one file. A name
+# can hold a newline, so each pair is kept in files beside ROOT.
+nl='
+'
+escaped() {
+    root=$1
+    prefiltered=$2
+    shift 2
+    n=0
+    while [ "$#" -gt 1 ]; do
+        n=$((n + 1))
+        printf '%s' "$1" >"$root.name$n"
+        printf '%s' "$2" >"$root.display$n"
+        ino "$root/$1" >"$root.ino$n"
+        shift 2
+    done
+    ok=1
+    for verb in "would clone" cloned; do
+        apply=''
+        [ "$verb" = cloned ] && apply=--apply
+        out=$("$SCRIPT" --scope "$root" --min 1 --no-cache --verbose ${apply:+"$apply"} 2>/dev/null) || ok=0
+        if [ "$prefiltered" = 1 ]; then
+            case "$nl$out" in
+                *"${nl}not re-hashed: 1 files"*) ;;
+                *) ok=0 ;;
+            esac
+        fi
+        i=0
+        while [ "$i" -lt "$n" ]; do
+            i=$((i + 1))
+            case "$nl$out" in
+                *"$nl$verb $root/canon -> $root/$(cat "$root.display$i")  ("*) ;;
+                *) ok=0 ;;
+            esac
+        done
+    done
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        i=$((i + 1))
+        name=$(cat "$root.name$i")
+        if [ "$(ino "$root/$name")" = "$(cat "$root.ino$i")" ] || ! cmp -s "$root/canon" "$root/$name"; then
+            ok=0
+        fi
+    done
+    [ "$ok" = 1 ] || printf '%s\n' "$out"
+    [ "$ok" = 1 ]
+}
 d="$WORK/fclones-escaped"
 mkdir "$d"
-if python3 - "$SCRIPT" "$d" <<'PY'
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[2])
-data = os.urandom(4096)
-(root / "canon").write_bytes(data)
-names = {
-    r"name\nend": r"name\\nend",
-    "name\nend": r"name\nend",
-    "name\tend": r"name\tend",
-    "name\rend": r"name\rend",
-    "name\x1b\xe9end": r"name\x1b" + "\xe9end",
-}
-for name in names:
-    (root / name).write_bytes(data)
-
-def verify(root, names, *, prefiltered=False):
-    inodes = {name: (root / name).stat().st_ino for name in names}
-    cmd = [sys.argv[1], "--scope", str(root), "--min", "1", "--no-cache", "--verbose"]
-    for verb, options in (("would clone", []), ("cloned", ["--apply"])):
-        result = subprocess.run(cmd + options, capture_output=True, text=True, check=True)
-        lines = result.stdout.splitlines()
-        if prefiltered:
-            assert any(line.startswith("not re-hashed: 1 files") for line in lines), result.stdout
-        for display in names.values():
-            start = f"{verb} {root}/canon -> {root}/{display}  ("
-            assert any(line.startswith(start) for line in lines), result.stdout
-    for name, inode in inodes.items():
-        assert (root / name).stat().st_ino != inode, repr(name)
-        assert (root / name).read_bytes() == data, repr(name)
-
-verify(root, names)
-
+head -c 4096 /dev/urandom >"$d/canon"
+# Each name is made by printf from its escapes; each display is the plan's
+# spelling of it, a backslash for each one fclones' escaping writes.
+lit_n=$(printf 'name\\nend')
+newline=$(printf 'name\nend')
+tab=$(printf 'name\tend')
+cr=$(printf 'name\rend')
+esc=$(printf 'name\033\303\251end')
+for name in "$lit_n" "$newline" "$tab" "$cr" "$esc"; do
+    cat "$d/canon" >"$d/$name"
+done
 # The withheld clone reaches the engine as a native path, while its offered
 # sibling comes from scanner JSON. Both must join the independent canonical.
-root = root.with_name("fclones-escaped-prefilter")
-root.mkdir()
-(root / "canon").write_bytes(data)
-(root / r"first\nfile").write_bytes(data)
-subprocess.run(["cp", "-c", root / r"first\nfile", root / r"second\tfile"], check=True)
-verify(root, {r"first\nfile": r"first\\nfile", r"second\tfile": r"second\\tfile"}, prefiltered=True)
-PY
-then
+p="$WORK/fclones-escaped-prefilter"
+mkdir "$p"
+cat "$d/canon" >"$p/canon"
+first=$(printf 'first\\nfile')
+second=$(printf 'second\\tfile')
+cat "$d/canon" >"$p/$first"
+cp -c "$p/$first" "$p/$second"
+if escaped "$d" 0 "$lit_n" 'name\\nend' "$newline" 'name\nend' "$tab" 'name\tend' "$cr" 'name\rend' \
+    "$esc" "$(printf 'name\\x1b\303\251end')" \
+    && escaped "$p" 1 "$first" 'first\\nfile' "$second" 'second\\tfile'; then
     pass "wrapper: real fclones escaped paths are reported and cloned distinctly"
 else
     fail "wrapper: real fclones escaped paths were lost or conflated"
@@ -1132,44 +1071,29 @@ case "$out" in
     *) fail "scancount: comma'd files count not normalized (got: $out)" ;;
 esac
 
-# ---- _human formats sizes at the unit boundaries, incl. the GiB->TiB
+# ---- sizes are formatted at the unit boundaries, incl. the GiB->TiB
 # fall-through (>= 1024 GiB must stay labelled TiB -- the last unit -- not fall
-# off the table). Guards the loop's terminal case; pure formatting, so the
-# function is checked by direct import rather than through a clone. ----
-rc=0
-PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
-import apply, sys
-cases = {
-    0: "0.0 B", 1023: "1023.0 B", 1024: "1.0 KiB", 1048576: "1.0 MiB",
-    1073741824: "1.0 GiB", 1099511627776: "1.0 TiB",
-    1024 * 1099511627776: "1024.0 TiB",   # 1 PiB: stays in TiB, not off-table
-}
-bad = [v for n, v in cases.items() if apply._human(n) != v]
-sys.exit(0 if not bad else 4)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "format: _human unit boundaries and the GiB->TiB fall-through"
-else
-    fail "format: _human boundary formatting is wrong"
-fi
+# off the table). Guards the loop's terminal case; read from the summary's
+# found line, which formats fclones' size and nothing else. ----
+bad=""
+for case in "0|0.0 B" "1023|1023.0 B" "1024|1.0 KiB" "1048576|1.0 MiB" "1073741824|1.0 GiB" \
+    "1099511627776|1.0 TiB" "1125899906842624|1024.0 TiB"; do
+    got=$(printf '{"header":{"stats":{"redundant_file_size":%s}},"groups":[]}' "${case%%|*}" \
+        | "$ENGINE" apply 2>/dev/null | head -n1)
+    [ "$got" = "duplicates found by fclones: ${case#*|} logical in ? files" ] || bad="$bad ${case%%|*}:$got"
+done
+assert_eq "format: size unit boundaries and the GiB->TiB fall-through" "$bad" ""
 
-# ---- _human_duration formats the scan time for the summary: bare seconds under
-# a minute, then Mm SSs, then Hh MMm. Pure formatting (deterministic, no clock),
-# checked by direct import like _human above -- the minute/hour rollovers are the
+# ---- the scan time is formatted for the summary: bare seconds under a
+# minute, then Mm SSs, then Hh MMm. The minute/hour rollovers are the
 # boundaries worth pinning. ----
-rc=0
-PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
-import apply, sys
-cases = {0: "0s", 5: "5s", 59: "59s", 60: "1m00s", 61: "1m01s",
-         599: "9m59s", 3599: "59m59s", 3600: "1h00m", 3661: "1h01m"}
-bad = [s for s, want in cases.items() if apply._human_duration(s) != want]
-sys.exit(0 if not bad else 8)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "format: _human_duration seconds/minutes/hours boundaries"
-else
-    fail "format: _human_duration boundary formatting is wrong"
-fi
+bad=""
+for case in "0|0s" "5|5s" "59|59s" "60|1m00s" "61|1m01s" "599|9m59s" "3599|59m59s" "3600|1h00m" \
+    "3661|1h01m"; do
+    got=$(printf '{"groups":[]}' | "$ENGINE" apply --scan-seconds "${case%%|*}" 2>/dev/null | head -n1)
+    [ "$got" = "scan completed in ${case#*|}" ] || bad="$bad ${case%%|*}:$got"
+done
+assert_eq "format: scan time seconds/minutes/hours boundaries" "$bad" ""
 
 # ---- a duplicate already cloned on an earlier run is detected via its
 # physical extent and left untouched -- not re-cloned -- with its space reported
@@ -1183,8 +1107,10 @@ d="$WORK/alreadyshared"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
-out1=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+ino0=$(ino "$d/dup")
+out1=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 ino1=$(ino "$d/dup")
+assert_eq "already-shared: the first run replaced the duplicate" "$([ "$ino1" != "$ino0" ] && echo replaced)" replaced
 case "$out1" in
     *"already saved"*) fail "already-shared: first run wrongly flagged a fresh copy as already-shared (got: $out1)" ;;
     *"reclaimed: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "already-shared: first run clones a fresh duplicate (no false positive)" ;;
@@ -1192,7 +1118,7 @@ case "$out1" in
 esac
 # Second apply: dup now shares canon's extents. Skip it (inode stable), reclaim
 # nothing, report the space as already saved.
-out2=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+out2=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 assert_eq "already-shared: re-run does not re-clone (inode stable)" "$(ino "$d/dup")" "$ino1"
 case "$out2" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "already-shared: re-run reports space already saved" ;;
@@ -1203,7 +1129,7 @@ case "$out2" in
     *) fail "already-shared: re-run double-counted the reclaim (got: $out2)" ;;
 esac
 # Dry-run on the already-cloned pair: same projection, so it doesn't over-promise.
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "already-shared: dry-run reports space already saved" ;;
     *) fail "already-shared: dry-run missed the already-saved report (got: $dry)" ;;
@@ -1224,7 +1150,7 @@ d="$WORK/sparse"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"                          # dense 1 MiB canonical
 dd if=/dev/zero of="$d/dup" bs=1 count=0 seek=1048576 2>/dev/null # all-hole dup: 1 MiB logical, 0 blocks
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$dry" in
     *"would reclaim: 0.0 B allocated (1.0 MiB logical) across 1 files"*) pass "accounting: sparse duplicate reports allocated bytes before logical bytes" ;;
     *) fail "accounting: sparse duplicate over-reported physical reclaim (got: $dry)" ;;
@@ -1242,36 +1168,26 @@ d="$WORK/partialshare"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/single" # one contiguous extent
 cp -c "$d/single" "$d/multi"              # full clone, then...
-python3 - "$d/multi" <<'PY'               # ...CoW-break an interior block with its OWN bytes
-import os, sys
-fd = os.open(sys.argv[1], os.O_RDWR)
-off = 512 * 1024
-os.pwrite(fd, os.pread(fd, 4096, off), off)         # identical bytes back -> CoW break, still byte-identical
-os.fsync(fd); os.close(fd)
-PY
+# ...CoW-break an interior block with its OWN bytes: identical bytes back ->
+# CoW break, still byte-identical.
+dd if="$d/multi" of="$d/multi" bs=4096 skip=128 seek=128 count=1 conv=notrunc 2>/dev/null
+sync
 if cmp -s "$d/single" "$d/multi"; then
     pass "partial-share: identical-bytes rewrite keeps the file byte-identical (so fclones still groups it)"
 else
     fail "partial-share: rewrite changed bytes -- test premise invalid"
 fi
-rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d/single" "$d/multi" <<'PY' || rc=$?
-import apply, os, sys
-single = apply._extent_map_of(sys.argv[1])   # one contiguous extent
-multi = apply._extent_map_of(sys.argv[2])    # partially CoW-broken -> a DIFFERENT map
-# A multi-extent file now maps cleanly (no longer "unknown"), but the diverged
-# extent gives `multi` a different map than `single`, so the engine sees a
-# mismatch and clones it rather than trusting it as already-shared. The identity
-# leads with the device id, so an offset -- meaningful only within its device --
-# cannot be mistaken for sharing across volumes.
-ok = (single is not None and multi is not None and multi != single
-      and single[0] == os.stat(sys.argv[1]).st_dev)
-sys.exit(0 if ok else 5)
-PY
-if [ "$rc" -eq 0 ]; then
+# A multi-extent file maps cleanly (not "unknown"), but the diverged extent
+# gives `multi` a different map than `single`, so the engine sees a mismatch
+# and plans to clone it rather than trusting it as already-shared.
+maps="$("$INJECT/fileops" extents "$d/multi")|$("$INJECT/fileops" shares "$d/single" "$d/multi")"
+plan=$(report "$d/single" "$d/multi" | "$ENGINE" apply 2>/dev/null)
+if [ "$maps|$plan" = "ok 3|ok separate|would clone $d/single -> $d/multi  (1.0 MiB allocated (1.0 MiB logical))
+duplicates found by fclones: 1.0 MiB logical in 1 files
+would reclaim: 1.0 MiB allocated (1.0 MiB logical) across 1 files" ]; then
     pass "partial-share: a partially CoW-broken clone has a divergent map (mismatch -> cloned, not trusted)"
 else
-    fail "partial-share: partial clone wrongly matched or device-blind (could over-report/skip)"
+    fail "partial-share: partial clone wrongly matched (got: $maps|$plan)"
 fi
 
 # ---- a genuinely multi-extent clone (fragmented/sparse) IS recognized as
@@ -1285,30 +1201,20 @@ fi
 # canonical's and the engine must report it as already-saved, reclaiming nothing.
 d="$WORK/multiextent"
 mkdir "$d"
-python3 - "$d/canon" <<'PY'
-import fcntl, os, struct, sys
-F_PUNCHHOLE = 99
-fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
-os.write(fd, b"\xab" * (16 * 1024 * 1024))
-# struct fpunchhole { uint32 fp_flags; uint32 reserved; off_t offset; off_t length };
-# offset and length are block-aligned, leaving data | 8 MiB hole | data.
-fcntl.fcntl(fd, F_PUNCHHOLE, struct.pack("=IIqq", 0, 0, 4 * 1024 * 1024, 8 * 1024 * 1024))
-os.fsync(fd); os.close(fd)
-PY
+head -c 16777216 /dev/zero | tr '\0' '\253' >"$d/canon"
+# Block-aligned, leaving data | 8 MiB hole | data.
+"$INJECT/fs_probe" punch "$d/canon" 4194304 8388608
+sync
 cp -c "$d/canon" "$d/dup" # clonefile: dup shares canon's full map, hole included
 # Premise: canon really is multi-extent and the clone's map matches it -- a
 # single-extent file would have passed the old check too and proven nothing.
-rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d/canon" "$d/dup" <<'PY' || rc=$?
-import apply, sys
-canon = apply._extent_map_of(sys.argv[1])
-dup = apply._extent_map_of(sys.argv[2])
-ok = canon is not None and len(canon[1]) > 1 and dup == canon
-sys.exit(0 if ok else 7)
-PY
-assert_eq "multi-extent: premise (canon is multi-extent; clone's map matches)" "$rc" "0"
+extents=$("$INJECT/fileops" extents "$d/canon")
+case "$extents|$("$INJECT/fileops" shares "$d/canon" "$d/dup")" in
+    "ok 1|"* | "ok unmapped|"* | *"|ok separate") fail "multi-extent: premise (canon is multi-extent; clone's map matches) (got: $extents)" ;;
+    *) pass "multi-extent: premise (canon is multi-extent; clone's map matches)" ;;
+esac
 ino_before=$(ino "$d/dup")
-out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 assert_eq "multi-extent: re-run leaves the multi-extent clone untouched (inode stable)" "$(ino "$d/dup")" "$ino_before"
 case "$out" in
     *"already saved by earlier clones: "*" across 1 files"*) pass "multi-extent: a fragmented/sparse clone is recognized as already-shared" ;;
@@ -1349,24 +1255,9 @@ else
 fi
 
 # ---- a dataless (cloud-evicted) file is detected from the SF_DATALESS
-# st_flags bit alone -- never by reading it, which would fault it down from the
-# cloud -- and is not confused with an unrelated flag like UF_COMPRESSED. This is
-# the apply-path backstop's detection logic (full skip behavior needs a real File
-# Provider to exercise, so the flag logic is what we unit-test). ----
-rc=0
-PYTHONPATH="$TREE/lib" python3 - <<'PY' || rc=$?
-import apply, sys
-SF = 0x40000000          # SF_DATALESS
-UF_COMPRESSED = 0x20     # a different st_flags bit, must NOT read as dataless
-cases = {0: False, SF: True, UF_COMPRESSED: False, SF | UF_COMPRESSED: True}
-bad = [hex(f) for f, want in cases.items() if apply._is_dataless(f) != want]
-sys.exit(0 if not bad else 6)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "dataless: SF_DATALESS detected from st_flags (and not confused with UF_COMPRESSED)"
-else
-    fail "dataless: flag detection is wrong"
-fi
+# st_flags bit alone: test_apply.sh holds this case ("dataless: ..."), with
+# the flag set by a library, since only a signed-in cloud account makes a real
+# one; test_apply_trees.sh clones a file with another flag (hidden) set. ----
 
 # ---- the --git preset lowers --min to 1 -- every non-empty file frees
 # a whole 4 KiB block when deduped, so there is no useful floor for git-/CI-heavy
@@ -1513,32 +1404,19 @@ esac
 # release_flock CTL. CTL names files outside the cache, so the holder adds
 # nothing to it.
 hold_flock() {
-    python3 -I -c '
-import fcntl, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDONLY)
-fcntl.flock(fd, fcntl.LOCK_EX)
-open(sys.argv[2] + ".ready", "w").close()
-# The bound is only a backstop for a broken fixture.
-for _ in range(3000):
-    if os.path.exists(sys.argv[2] + ".release"):
-        break
-    time.sleep(0.1)
-' "$1" "$2" &
+    mkfifo "$2.in" "$2.out"
+    "$INJECT/lock" "$1" <"$2.in" >"$2.out" &
     HOLDER=$!
-    # Bounded wait for the lock to be taken; it normally takes well under a second.
-    i=0
-    while [ ! -f "$2.ready" ] && [ "$i" -lt 300 ]; do
-        sleep 0.1
-        i=$((i + 1))
-    done
+    exec 7>"$2.in"
+    read -r _ <"$2.out"
 }
 entries() { # entries DIR  ->  the names in DIR, sorted, on one line
     find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '
 }
 release_flock() {
-    : >"$1.release"
+    exec 7>&-
     wait "$HOLDER" 2>/dev/null || true
-    rm -f "$1.ready" "$1.release"
+    rm -f "$1.in" "$1.out"
 }
 
 # ---- a hash cache past its size is cleared, by name and in order ----
@@ -2199,16 +2077,16 @@ if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT/fs_pro
 if ! sh "$HERE/test_report.sh" "$INJECT/groups"; then FAILED=1; fi
 
 # ---- what the engine's dry-run plans, leaves alone and counts ----
-if ! sh "$HERE/test_apply.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
+if ! sh "$HERE/test_apply.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
 
 # ---- the engine's apply refuses to start where a swap could not be made safely ----
-if ! sh "$HERE/test_apply_start.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
+if ! sh "$HERE/test_apply_start.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
 
 # ---- the file operations a swap is made of ----
 if ! sh "$HERE/test_file_ops.sh" "$INJECT"; then FAILED=1; fi
 
 # ---- what the engine's apply prints and leaves on trees it changes ----
-if ! sh "$HERE/test_apply_trees.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
+if ! sh "$HERE/test_apply_trees.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
 
 # ---- the engine's swaps under faults, writers and unreliable scans ----
 if ! sh "$HERE/test_apply_swap.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
@@ -2244,52 +2122,31 @@ for n in 1 2; do
     cp "$d/canon$n" "$d/dup$n"
 done
 ino2_before=$(ino "$d/dup2")
-rc=0
-PYTHONPATH="$TREE/lib" python3 - "$d" "$ENGINE" <<'PY' || rc=$?
-import io, json, os, subprocess, sys
-import apply, writer_scan
-base, engine = sys.argv[1], sys.argv[2]
-work = os.path.join(base, "work")
-
-def group(n):
-    size = os.path.getsize(os.path.join(base, f"canon{n}"))
-    return json.dumps({"header": {"stats": {}}, "groups": [{"file_len": size, "file_hash": "t",
-        "files": [os.path.join(base, f"canon{n}"), os.path.join(base, f"dup{n}")]}]})
-
-seen = {}
-real_scan = writer_scan.scan_writers
-dup1_ino = os.stat(os.path.join(base, "dup1")).st_ino
-
-def second_apply_then_scan(maps):
-    # The settlement scan (maps=False), not the startup self-check, and only once
-    # the first duplicate's original is waiting in the work directory.
-    held = {os.stat(os.path.join(work, n)).st_ino for n in os.listdir(work)}
-    if not seen and not maps and dup1_ino in held:
-        seen["displaced"] = True
-        r = subprocess.run([sys.executable, engine, "--apply", "--work-dir", work],
-                           input=group(2), capture_output=True, text=True, timeout=60)
-        seen["rc"], seen["err"] = r.returncode, r.stderr
-    return real_scan(maps)
-
-writer_scan.scan_writers = second_apply_then_scan
-sys.argv = ["apply.py", "--apply", "--work-dir", work]
-sys.stdin = io.StringIO(group(1))
-sys.stdout = open(os.devnull, "w")
-first = apply.main()
-ok = (first == 0 and seen.get("displaced") and seen.get("rc") == 0
-      and "another apfs-dedupe run is applying in this scope" in seen.get("err", "")
-      and "left by an interrupted run" not in seen.get("err", ""))
-sys.stderr.write(f"seen={seen} first={first}\n")
-sys.exit(0 if ok else 4)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "work dir: an apply that starts while another holds originals stops, reporting no leftovers"
-else
-    fail "work dir: an apply did not stop for another one holding originals (rc=$rc)"
+# The first apply's first exchange has just put the displaced original in
+# the work directory when its hook starts the second.
+report "$d/canon1" "$d/dup1" >"$d/in1"
+report "$d/canon2" "$d/dup2" >"$d/in2"
+mkdir "$d/state"
+cat >"$d/state/hook" <<EOF
+if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
+    stat -f %i "$d/work"/.apfsdedupe-* >"$d/held"
+    rc=0
+    "$ENGINE" apply --apply --work-dir "$d/work" <"$d/in2" >"$d/second.out" 2>"$d/second.err" || rc=\$?
+    echo "\$rc" >"$d/second.rc"
 fi
+exit 0
+EOF
+echo renameatx_np >"$d/state/hook-on"
+dup1_ino=$(ino "$d/dup1")
+rc=0
+DYLD_INSERT_LIBRARIES="$INJECT/files.dylib" INJECT_STATE="$d/state" "$ENGINE" apply --apply --work-dir "$d/work" \
+    <"$d/in1" >/dev/null 2>&1 || rc=$?
+assert_eq "work dir: an apply that starts while another holds originals stops, reporting no leftovers" \
+    "$rc:$(cat "$d/held" 2>/dev/null):$(cat "$d/second.rc" 2>/dev/null):$(cat "$d/second.err" 2>/dev/null):$(cat "$d/second.out" 2>/dev/null)" \
+    "0:$dup1_ino:0:note: another apfs-dedupe run is applying in this scope (it holds $d/work); this run did nothing.:"
 assert_eq "work dir: the stopped apply swapped nothing" "$(ino "$d/dup2")" "$ino2_before"
 rc=0
-report "$d/canon2" "$d/dup2" | python3 "$ENGINE" --apply --work-dir "$d/work" >/dev/null 2>&1 || rc=$?
+report "$d/canon2" "$d/dup2" | "$ENGINE" apply --apply --work-dir "$d/work" >/dev/null 2>&1 || rc=$?
 if [ "$rc" -eq 0 ] && [ "$(ino "$d/dup2")" != "$ino2_before" ]; then
     pass "work dir: once the other run has ended, the apply goes ahead"
 else
@@ -2309,30 +2166,54 @@ cat >"$d/bin/tmutil" <<'EOF'
 echo com.apple.TimeMachine.2026-12-14-000000.local
 EOF
 chmod +x "$d/bin/fclones" "$d/bin/tmutil"
-# shellcheck disable=SC2016  # expanded by the inner Python
-python3 -I -c 'import fcntl, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
-fcntl.flock(fd, fcntl.LOCK_EX)
-open(sys.argv[2], "w").close()
-time.sleep(300)' "$d/scope/.apfsdedupe-work" "$d/holding" &
-holder=$!
-i=0
-while [ ! -f "$d/holding" ] && [ "$i" -lt 300 ]; do
-    sleep 0.1
-    i=$((i + 1))
-done
+hold_flock "$d/scope/.apfsdedupe-work" "$d/holder"
 rc=0
-err="the lock holder never started"
-if [ -f "$d/holding" ]; then
-    err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-fi
-kill "$holder" 2>/dev/null || true
-wait "$holder" 2>/dev/null || true
+err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+release_flock "$d/holder"
 case "$rc:$err" in
     *"snapshots may still hold"*) fail "work dir: a stopped apply still gave the snapshot advice (rc=$rc)" ;;
     0:*"another apfs-dedupe run is applying in this scope"*) pass "work dir: a stopped apply ends the wrapper with status 0 and no snapshot advice" ;;
     *) fail "work dir: the wrapper did not end cleanly on a stopped apply (rc=$rc, got: $err)" ;;
 esac
+
+# ---- the wrapper passes the apply's status on ----
+# 71 says a run stopped replacing files because a scan could not be relied
+# on; a wrapper that swallowed it would hide the stop from whoever watches
+# the job's exit status, which is the only reason 71 exists. 75 is a run that
+# found another applying in its scope and did nothing, which is no failure.
+# Any other failure is the engine's own status. A stub stands in for the
+# engine's apply, in a copy of the tree, and passes every other subcommand to
+# the real engine.
+d="$WORK/wrapper-status"
+mkdir -p "$d/tree/lib" "$d/bin" "$d/scope"
+cp "$SCRIPT" "$d/tree/"
+cp "$TREE/lib/"*.sh "$d/tree/lib/"
+cat >"$d/tree/lib/apfs-dedupe-engine" <<EOF
+#!/bin/sh
+[ "\$1" = apply ] || exec "$ENGINE" "\$@"
+exit "\$(cat "$d/status")"
+EOF
+cat >"$d/bin/fclones" <<'EOF'
+#!/bin/sh
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+cat >"$d/bin/tmutil" <<'EOF'
+#!/bin/sh
+echo com.apple.TimeMachine.2026-12-14-000000.local
+EOF
+chmod +x "$d/tree/lib/apfs-dedupe-engine" "$d/bin/fclones" "$d/bin/tmutil"
+# The snapshot advice follows only an apply that finished.
+for case in "0|0|advice" "71|71|" "75|0|" "1|1|" "2|2|" "70|70|"; do
+    echo "${case%%|*}" >"$d/status"
+    rc=0
+    err=$(PATH="$d/bin:$PATH" "$d/tree/apfs-dedupe.sh" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+    advice=""
+    case "$err" in
+        *"snapshots may still hold"*) advice=advice ;;
+    esac
+    want=${case#*|}
+    assert_eq "wrapper status: an apply that exits ${case%%|*} ends the wrapper with ${want%|*}" "$rc|$advice" "$want"
+done
 
 # Mode bits are not the whole of privacy: an ACL entry, set on the directory or
 # inherited when it was made, can let another user add, rename or remove entries
@@ -2343,7 +2224,7 @@ d="$WORK/acl-workdir"
 mkdir -m 700 "$d"
 chmod +a "everyone allow list,add_file,delete_child" "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d" 2>&1) || rc=$?
 # shellcheck disable=SC2012  # ls -le is how the shell reads a directory's ACL
 acl_after=$(ls -led "$d" | tail -n +2)
 case "$rc:$err" in
@@ -2358,7 +2239,7 @@ d="$WORK/acl-parent"
 mkdir "$d"
 chmod +a "everyone allow list,add_file,delete_child,directory_inherit" "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d/work" 2>&1) || rc=$?
 case "$rc:$err" in
     1:*"work directory has ACL entries"*) pass "work dir: one that inherits an ACL entry is refused" ;;
     *) fail "work dir: one that inherits an ACL entry was not refused (rc=$rc, error=$err)" ;;
@@ -2371,7 +2252,7 @@ d="$WORK/acl-unreadable"
 mkdir -m 700 "$d"
 chmod +a "user:$(id -un) deny readsecurity" "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d" 2>&1) || rc=$?
 chmod -N "$d"
 case "$rc:$err" in
     1:*"cannot use work directory $d"*"Permission denied"*) pass "work dir: one whose ACL cannot be read is refused, with the read error" ;;
@@ -2384,7 +2265,7 @@ d="$WORK/shared-workdir"
 mkdir "$d"
 chmod 755 "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d" 2>&1) || rc=$?
 case "$rc:$err" in
     1:*"work directory is not private to this user"*)
         pass "work dir: a pre-existing non-private directory is refused"
