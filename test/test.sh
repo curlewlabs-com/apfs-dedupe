@@ -1798,6 +1798,51 @@ held=$(inherited)
 chflags nouchg "$fc/snap.0000000000000001"
 assert_eq "cache lock: after a clear that stopped before db the command inherits 0-2 and the cache directory" \
     "$held" "0 1 2 $fc "
+# The moments and failures below come from test/inject/files.c, with its
+# state in $d/state (see that file's header).
+cs="$d/state"
+mkdir -p "$cs"
+cache_engine() { # cache_engine ARGS...: the engine with files.c, output in $out, status in $rc
+    rc=0
+    out=$(HOME="$d/home" DYLD_INSERT_LIBRARIES="$INJECT/files.dylib" INJECT_STATE="$cs" \
+        "$TREE/lib/apfs-dedupe-engine" "$@" 2>&1) || rc=$?
+}
+# An fclones that starts between the clear's lock on db and its listing
+# makes a new db; the clear must see that db is not the one it locked, and
+# remove nothing, or it would pull the database from under that fclones.
+fill_cache
+printf 'readdir\n' >"$cs/hook-on"
+cat >"$cs/hook" <<EOF
+[ "\$1:\$3" = "before:1" ] || exit 0
+printf 'new db\\n' >"$fc/db.new" && mv "$fc/db.new" "$fc/db"
+EOF
+cache_engine clear-cache
+rm "$cs/hook-on" "$cs/hook"
+assert_eq "cache lock: a db replaced before the clear lists the cache leaves it all, as in use" \
+    "$rc|$out|$(cache_files)|$(cat "$fc/db")" \
+    "1|The fclones hash cache at $fc was left in place (a run is using it); run the uninstall again once it has finished to remove it.|67|new db"
+# A cache that cannot be listed cannot be measured; the run says so and goes
+# on with the cache as it is, since only the size check failed.
+printf '5\n' >"$cs/readdir-errno"
+rm -f "$d/note"
+cache_engine with-cache-lock --why "$d/why" --note "$d/note" -- sh -c 'echo ran'
+rm "$cs/readdir-errno"
+assert_eq "cache lock: a listing that fails leaves the cannot-measure note and runs the command" \
+    "$rc|$out|$(cat "$d/note")|$(cache_files)" \
+    "0|ran|note: cannot measure the hash cache ($fc: EIO).|67"
+# A lock that fails for any reason but another holder is not contention:
+# with-cache-lock sends the run uncached with the reason, and clear-cache
+# leaves the cache, saying why.
+printf '77\n' >"$cs/flock-errno"
+rm -f "$d/why"
+cache_engine with-cache-lock --why "$d/why" -- sh -c 'echo ran'
+assert_eq "cache lock: a lock that fails, not held elsewhere, runs nothing and gives the reason" \
+    "$rc|$out|$(cat "$d/why")" "73||$fc: No locks available"
+cache_engine clear-cache
+rm "$cs/flock-errno"
+assert_eq "cache lock: clear-cache leaves the cache when its lock fails, not held elsewhere" \
+    "$rc|$out|$(cache_files)" \
+    "1|The fclones hash cache at $fc was left in place (No locks available).|67"
 # with-cache-lock becomes the command it runs, so the caller gets that
 # command's own status, whether it exits or is killed: the wrapper reads any
 # status but the lock's two as fclones'.
