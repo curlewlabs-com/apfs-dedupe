@@ -6,22 +6,17 @@
 # The plan is the promise an --apply run keeps, so these cases guard that it
 # skips every file the apply must not touch, under the reason the summary
 # gives, and counts what it would reclaim as the apply would. Each case
-# without an injection library also runs lib/apply.py on the same input and
-# requires the same status, stdout and stderr byte for byte, apart from the
-# checking line, where lib/apply.py also names its thread count and the
-# engine, which inspects on one thread, does not. The expected text is
-# written out as well, so the cases keep their meaning when the Python is
-# gone. Cases that need a library from test/inject (a dataless
-# file, a moving clock, a hook) run the engine alone.
+# requires the status and both streams it expects, written out in full: the
+# text lib/apply.py printed for the same input, which the engine matched byte
+# for byte until the Python suites were retired. Cases that need a library
+# from test/inject (a dataless file, a moving clock, a hook) set it up first.
 #
-# Run by test/test.sh: sh test/test_apply.sh ENGINE PYTHON_ENGINE INJECT,
-# the engine under test, lib/apply.py beside it, and the directory holding
-# the built libraries.
+# Run by test/test.sh: sh test/test_apply.sh ENGINE INJECT, the engine under
+# test and the directory holding the built libraries.
 set -eu
 
 ENGINE=$1
-PYENGINE=$2
-INJECT=$3
+INJECT=$2
 WORK=$(mktemp -d /private/tmp/apfsdedupe-apply.XXXXXX)
 # shellcheck disable=SC2329  # invoked indirectly via the trap below
 cleanup() {
@@ -69,23 +64,14 @@ engine() {
     "$ENGINE" apply "$@" <"$IN" >"$OUT" 2>"$ERR" || RC=$?
 }
 
-# both LABEL ARGS...: engine ARGS, and lib/apply.py ARGS on the same input,
-# which must agree byte for byte.
-both() {
+# planned LABEL ERRTEXT ARGS...: engine ARGS, which must exit 0 with ERRTEXT
+# as the whole of stderr.
+planned() {
     label=$1
-    shift
+    want_err=$2
+    shift 2
     engine "$@"
-    py_rc=0
-    python3 -B "$PYENGINE" "$@" <"$IN" >"$WORK/py.out" 2>"$WORK/py.threads" || py_rc=$?
-    sed 's/^\(checking [0-9]* files in [0-9]* groups\) on [0-9]* threads*\.\.\.$/\1.../' \
-        "$WORK/py.threads" >"$WORK/py.err"
-    if [ "$RC" = "$py_rc" ] && cmp -s "$OUT" "$WORK/py.out" && cmp -s "$ERR" "$WORK/py.err"; then
-        pass "$label: the same as lib/apply.py"
-    else
-        fail "$label: differs from lib/apply.py (status $RC against $py_rc)"
-        diff "$WORK/py.out" "$OUT" || true
-        diff "$WORK/py.err" "$ERR" || true
-    fi
+    assert_eq "$label: status 0, and stderr as expected" "$RC|$(cat "$ERR")" "0|$want_err"
 }
 
 # expect FILE LABEL: FILE holds exactly the text on stdin.
@@ -143,21 +129,21 @@ report "$d/c" "$d/d" >"$WORK/plain"
 plan="would clone $d/c -> $d/d  (4.0 KiB allocated (4.0 B logical))"
 
 STATS='"redundant_file_size":1536,"redundant_file_count":7' report "$d/c" "$d/d" >"$IN"
-both "stats: size and count"
+planned "stats: size and count" "checking 2 files in 1 groups..."
 expect "$OUT" "stats: the found line gives fclones' size and count, each from its own member" <<EOF
 $plan
 duplicates found by fclones: 1.5 KiB logical in 7 files
 would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
 EOF
 STATS='"redundant_file_size":0,"redundant_file_count":0' report "$d/c" "$d/d" >"$IN"
-both "stats: explicit zeros"
+planned "stats: explicit zeros" "checking 2 files in 1 groups..."
 expect "$OUT" "stats: an explicit zero size and count are printed, not taken as absent" <<EOF
 $plan
 duplicates found by fclones: 0.0 B logical in 0 files
 would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
 EOF
 STATS='"redundant_file_size":1048576' report "$d/c" "$d/d" >"$IN"
-both "stats: no count"
+planned "stats: no count" "checking 2 files in 1 groups..."
 expect "$OUT" "stats: a missing count is a question mark" <<EOF
 $plan
 duplicates found by fclones: 1.0 MiB logical in ? files
@@ -165,7 +151,7 @@ would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
 EOF
 for stats in '"redundant_file_count":0' '"redundant_file_count":3' ''; do
     STATS=$stats report "$d/c" "$d/d" >"$IN"
-    both "stats: {$stats}"
+    planned "stats: {$stats}" "checking 2 files in 1 groups..."
     expect "$OUT" "stats: without a size {$stats}, there is no found line" <<EOF
 $plan
 would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
@@ -174,7 +160,7 @@ done
 
 cp "$WORK/plain" "$IN"
 printf '{"withheld":3,"groups":[]}' >"$WORK/shared"
-both "scan line: files and seconds" --scan-seconds 59 --files-scanned 10 --shared "$WORK/shared"
+planned "scan line: files and seconds" "checking 2 files in 1 groups..." --scan-seconds 59 --files-scanned 10 --shared "$WORK/shared"
 expect "$OUT" "scan line: the files scanned include the prefilter's withheld files" <<EOF
 $plan
 scanned: 13 files in 59s
@@ -182,9 +168,12 @@ not re-hashed: 3 files already sharing storage with an identical file
 would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
 EOF
 for case in "60:1m00s" "3599:59m59s" "3600:1h00m" "-5:-5s" "0:0s"; do
-    both "scan line: ${case%%:*} seconds" --scan-seconds "${case%%:*}"
-    assert_eq "scan line: ${case%%:*} seconds read as ${case#*:}" "$(sed -n 2p "$OUT")" \
-        "scan completed in ${case#*:}"
+    planned "scan line: ${case%%:*} seconds" "checking 2 files in 1 groups..." --scan-seconds "${case%%:*}"
+    expect "$OUT" "scan line: ${case%%:*} seconds read as ${case#*:}" <<EOF
+$plan
+scan completed in ${case#*:}
+would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
+EOF
 done
 printf '{"withheld":9223372036854775807,"groups":[]}' >"$WORK/shared"
 engine --scan-seconds 1 --files-scanned 9223372036854775807 --shared "$WORK/shared"
@@ -216,7 +205,8 @@ printf same >"$d/file"
 ln -s loop "$d/loop"
 report "$d/c" "$d/missing" "$d/link" "$d/linked" "$d/c-again" "$d/clone" "$d/uchg" "$d/deny" \
     "$d/locked-dir/f" "$d/file/x" "$d/loop/x" "$d/plain" >"$IN"
-both "skips: one of each, verbose" --verbose
+engine --verbose
+assert_eq "skips: one of each, verbose: status 0" "$RC" 0
 expect "$OUT" "skips: only the plain duplicate is planned; the clone counts as saved" <<EOF
 would clone $d/c -> $d/plain  (4.0 KiB allocated (4.0 B logical))
 already saved by earlier clones: 4.0 KiB allocated (4.0 B logical) across 1 files
@@ -239,10 +229,20 @@ skip $d/locked-dir/f: [Errno 13] Permission denied: '$d/locked-dir/f'
 skip $d/file/x: [Errno 20] Not a directory: '$d/file/x'
 skip $d/loop/x: [Errno 62] Too many levels of symbolic links: '$d/loop/x'
 EOF
-both "skips: one of each, summary only"
-assert_eq "skips: without --verbose, no per-file line and the hint to re-run" \
-    "$(cat "$ERR")|$(tail -n1 "$OUT")" \
-    "$(head -n1 "$WORK/py.err")|  re-run with --verbose to list every skipped file"
+planned "skips: one of each, summary only" "checking 12 files in 1 groups..."
+expect "$OUT" "skips: without --verbose, no per-file line and the hint to re-run" <<EOF
+would clone $d/c -> $d/plain  (4.0 KiB allocated (4.0 B logical))
+already saved by earlier clones: 4.0 KiB allocated (4.0 B logical) across 1 files
+would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
+skipped: 7 files
+  1  unreadable (privacy protection or permissions)
+  1  reached through a symlinked path component
+  1  hard-linked elsewhere (a clone would break the link)
+  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  2  could not be examined
+  to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
+  re-run with --verbose to list every skipped file
+EOF
 
 # The groups end at their canonical: missing (counted), a directory (not
 # counted), immutable (each duplicate counted as protected, naming it).
@@ -251,7 +251,14 @@ printf same >"$d/locked-canonical"
 chflags uchg "$d/locked-canonical"
 report "$d/gone" "$d/plain" -- "$d/dir" "$d/plain" -- "$d/locked-canonical" "$d/plain" "$d/file" \
     >"$IN"
-both "canonical: missing, a directory, immutable" --verbose
+engine --verbose
+assert_eq "canonical: missing, a directory, immutable: status 0" "$RC" 0
+expect "$OUT" "canonical: the plan clones nothing, and counts what it left" <<EOF
+would reclaim: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 3 files
+  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  1  could not be examined
+EOF
 expect "$ERR" "canonical: a missing one ends its group; an immutable one protects each duplicate" <<EOF
 checking 7 files in 3 groups...
 skip $d/gone: cannot stat (skipping group): [Errno 2] No such file or directory: '$d/gone'
@@ -265,7 +272,7 @@ mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/c"
 dd if=/dev/zero of="$d/d" bs=1 count=0 seek=1048576 2>/dev/null
 report "$d/c" "$d/d" >"$IN"
-both "sparse"
+planned "sparse" "checking 2 files in 1 groups..."
 expect "$OUT" "sparse: allocated bytes lead, logical bytes follow" <<EOF
 would clone $d/c -> $d/d  (0.0 B allocated (1.0 MiB logical))
 would reclaim: 0.0 B allocated (1.0 MiB logical) across 1 files
@@ -280,7 +287,7 @@ mkdir "$d"
 printf same >"$d/c"
 printf same >"$d/$(printf 'new\nline\\back\ttab')"
 printf '{"groups":[{"files":["%s/c","%s/new\\\\nline\\\\\\\\back\\\\ttab"]}]}' "$d" "$d" >"$IN"
-both "names: escaped"
+planned "names: escaped" "checking 2 files in 1 groups..."
 expect "$OUT" "names: a control character or backslash is shown escaped" <<EOF
 would clone $d/c -> $d/new\\nline\\\\back\\ttab  (4.0 KiB allocated (4.0 B logical))
 would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files
@@ -294,7 +301,7 @@ for f in a b x y p q; do printf '%s' "$f$f" >"$d/$f"; done
 report "$d/a" "$d/b" >"$IN"
 printf '{"withheld":3,"groups":[{"file_len":2,"files":["%s/b","%s/x"]},{"file_len":2,"files":["%s/p","%s/q","%s/y"]}]}' \
     "$d" "$d" "$d" "$d" "$d" >"$WORK/shared"
-both "shared: merged" --shared "$WORK/shared"
+planned "shared: merged" "checking 6 files in 2 groups..." --shared "$WORK/shared"
 expect "$OUT" "shared: a set joins the group holding its first file, and the rest follow" <<EOF
 would clone $d/a -> $d/b  (4.0 KiB allocated (2.0 B logical))
 would clone $d/a -> $d/x  (4.0 KiB allocated (2.0 B logical))
@@ -309,7 +316,8 @@ EOF
 # Three groups over 64 x 5 + 3 files, so the files cross every multiple of
 # the chunk lib/apply.py's threads took, with a symlink and a missing path
 # among them: the plan is lib/apply.py's, whatever count of threads that
-# used.
+# used, each group's duplicates in report order. The symlink is passed over
+# without a skip, as lib/apply.py passed it.
 d="$WORK/many"
 mkdir "$d"
 set --
@@ -327,24 +335,41 @@ rm "$d/g2-7"
 ln -s g2-0 "$d/g2-7"
 rm "$d/g3-40"
 report "$@" >"$IN"
-both "order: 323 files across chunks" --verbose
-assert_eq "order: every duplicate but the symlink and the missing one is planned" \
-    "$(grep -c '^would clone ' "$OUT")|$(tail -n3 "$OUT")" \
-    "318|would reclaim: 1.2 MiB allocated (2.2 KiB logical) across 318 files
+planned "order: 323 files across chunks" "checking 323 files in 3 groups...
+skip $d/g3-40: [Errno 2] No such file or directory: '$d/g3-40'" --verbose
+for g in 1 2 3; do
+    case $g in 1) n=100 ;; 2) n=150 ;; *) n=73 ;; esac
+    i=1
+    while [ "$i" -lt "$n" ]; do
+        case $g-$i in
+            2-7 | 3-40) ;;
+            *) echo "would clone $d/g$g-0 -> $d/g$g-$i  (4.0 KiB allocated (7.0 B logical))" ;;
+        esac
+        i=$((i + 1))
+    done
+done >"$WORK/order.want"
+cat >>"$WORK/order.want" <<EOF
+would reclaim: 1.2 MiB allocated (2.2 KiB logical) across 318 files
 skipped: 1 files
-  1  could not be examined"
-assert_eq "order: the checking line counts files and groups" "$(head -n1 "$ERR")" \
-    "checking 323 files in 3 groups..."
+  1  could not be examined
+EOF
+if cmp -s "$WORK/order.want" "$OUT"; then
+    pass "order: every duplicate but the symlink and the missing one is planned, in report order"
+else
+    fail "order: the plan is not every duplicate in report order"
+    diff "$WORK/order.want" "$OUT" || true
+fi
 STATE="$WORK/state"
 mkdir "$STATE"
 
 printf '{"groups":[]}' >"$IN"
-both "empty report"
-assert_eq "empty report: no checking line, and a zero plan" "$(cat "$ERR")|$(cat "$OUT")" \
-    "|would reclaim: 0.0 B allocated (0.0 B logical) across 0 files"
+engine
+assert_eq "empty report: no checking line, and a zero plan" "$RC|$(cat "$ERR")|$(cat "$OUT")" \
+    "0||would reclaim: 0.0 B allocated (0.0 B logical) across 0 files"
 printf '{"groups":[{"files":["%s"]},{"files":[]}]}' "$WORK/stats/c" >"$IN"
-both "groups of one"
-assert_eq "groups of one: nothing to check" "$(cat "$ERR")" ""
+engine
+assert_eq "groups of one: nothing to check" "$RC|$(cat "$ERR")|$(cat "$OUT")" \
+    "0||would reclaim: 0.0 B allocated (0.0 B logical) across 0 files"
 
 # ---- dataless files ----
 

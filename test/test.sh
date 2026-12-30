@@ -2198,11 +2198,11 @@ if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT/fs_pro
 # ---- the engine's reader takes the report and the shared file as fclones and the prefilter wrote them ----
 if ! sh "$HERE/test_report.sh" "$INJECT/groups"; then FAILED=1; fi
 
-# ---- the engine's dry-run plans what lib/apply.py plans, byte for byte ----
-if ! sh "$HERE/test_apply.sh" "$TREE/lib/apfs-dedupe-engine" "$ENGINE" "$INJECT"; then FAILED=1; fi
+# ---- what the engine's dry-run plans, leaves alone and counts ----
+if ! sh "$HERE/test_apply.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
 
 # ---- the engine's apply refuses to start where a swap could not be made safely ----
-if ! sh "$HERE/test_apply_start.sh" "$TREE/lib/apfs-dedupe-engine" "$ENGINE" "$INJECT"; then FAILED=1; fi
+if ! sh "$HERE/test_apply_start.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
 
 # ---- the file operations a swap is made of ----
 if ! sh "$HERE/test_file_ops.sh" "$INJECT"; then FAILED=1; fi

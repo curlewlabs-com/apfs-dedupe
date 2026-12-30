@@ -7,19 +7,18 @@
 # A swap displaces a user's file, so these cases guard that an apply refuses
 # to start where it could not do that safely: on a release whose clonefile
 # follows symlinks, in a work directory someone else could reach, beside
-# another apply, or with a scan that does not see a writer. Cases without an
-# injection library also run lib/apply.py on the same input and require the
-# same status, stdout and stderr; once the checks pass, both apply an empty
-# report. Cases that need a library from test/inject run the engine alone.
+# another apply, or with a scan that does not see a writer. The cases that
+# need no injection library require the status, stdout and stderr in full,
+# the text lib/apply.py gave for the same input, which the engine matched
+# until the Python suites were retired; once the checks pass, the apply is of
+# an empty report.
 #
-# Run by test/test.sh: sh test/test_apply_start.sh ENGINE PYTHON_ENGINE BUILT,
-# the engine under test, lib/apply.py beside it, and the directory holding the
-# built libraries and test helpers.
+# Run by test/test.sh: sh test/test_apply_start.sh ENGINE BUILT, the engine
+# under test and the directory holding the built libraries and test helpers.
 set -eu
 
 ENGINE=$1
-PYENGINE=$2
-BUILT=$3
+BUILT=$2
 WORK=$(mktemp -d /private/tmp/apfsdedupe-start.XXXXXX)
 # shellcheck disable=SC2329  # invoked indirectly via the trap below
 cleanup() {
@@ -66,33 +65,28 @@ injected() {
         2>"$ERR" || RC=$?
 }
 
-# both LABEL ARGS...: engine ARGS, and lib/apply.py ARGS on the same input;
-# the two must give the same status, stdout and stderr. Random probe names are
-# compared as one name.
-both() {
+# outcome LABEL STATUS STDERR STDOUT ARGS...: engine ARGS, which must give
+# exactly that status, stderr and stdout. A random probe name in stderr reads
+# as .apfsdedupe-NAME.
+outcome() {
     label=$1
-    shift
+    want="$2|$3|$4"
+    shift 4
     engine "$@"
-    py_rc=0
-    python3 -B "$PYENGINE" "$@" <"$IN" >"$WORK/py.out" 2>"$WORK/py.err" || py_rc=$?
-    probe='s/\.apfsdedupe-[0-9a-f]\{32\}/.apfsdedupe-NAME/g'
-    sed "$probe" "$ERR" >"$WORK/c.err"
-    if [ "$RC" = "$py_rc" ] && cmp -s "$OUT" "$WORK/py.out" \
-        && sed "$probe" "$WORK/py.err" | cmp -s - "$WORK/c.err"; then
-        pass "$label: as lib/apply.py"
-    else
-        fail "$label: differs from lib/apply.py (status $RC against $py_rc)"
-        diff "$WORK/py.out" "$OUT" || true
-        sed "$probe" "$WORK/py.err" | diff - "$WORK/c.err" || true
-    fi
+    assert_eq "$label" \
+        "$RC|$(sed 's/\.apfsdedupe-[0-9a-f]\{32\}/.apfsdedupe-NAME/g' "$ERR")|$(cat "$OUT")" "$want"
 }
+EMPTY_APPLY="reclaimed: 0.0 B allocated (0.0 B logical) across 0 files"
 
 # ---- the macOS version and the options ----
 
 # The apply relies on CLONE_NOFOLLOW_ANY, which clonefile ignores before
-# macOS 15, so a version that is older, or cannot be read, refuses.
+# macOS 15, so a version that is older, or cannot be read, refuses. 11 to 14
+# have O_NOFOLLOW_ANY but not CLONE_NOFOLLOW_ANY, so they look recent enough
+# and must still be refused.
 VERSION_ERROR="error: --apply requires macOS 15+ for symlink-safe cloning (CLONE_NOFOLLOW_ANY, absent before macOS 15)."
-for case in "14.7.1|1" "15.0|2" "26.1|2" "abc|1" "15a|1" "|1"; do
+for case in "10.15|1" "11.0|1" "12.6|1" "13.7|1" "14.7.1|1" "15|2" "15.0|2" "15.4.1|2" "26.1|2" \
+    "abc|1" "15a|1" "|1"; do
     printf 'kern.osproductversion=%s\n' "${case%|*}" >"$STATE/sysctl"
     injected sysctl --apply --work-dir "$WORK/v"
     if [ "${case#*|}" = 1 ]; then
@@ -109,54 +103,59 @@ injected sysctl --apply
 assert_eq "version: it is checked before the work directory is asked for" "$RC:$(cat "$ERR")" \
     "1:$VERSION_ERROR"
 rm "$STATE/sysctl"
-both "options: --apply without --work-dir" --apply
-assert_eq "options: --apply without --work-dir is refused" "$RC:$(cat "$ERR")" \
-    "1:error: --apply requires --work-dir."
+outcome "options: --apply without --work-dir is refused" 1 "error: --apply requires --work-dir." "" \
+    --apply
 
 # ---- the work directory ----
 
 d="$WORK/wd"
 mkdir "$d"
-both "work dir: made when missing" --apply --work-dir "$d/new"
+outcome "work dir: made when missing, and the empty report applied" 0 "" "$EMPTY_APPLY" \
+    --apply --work-dir "$d/new"
 assert_eq "work dir: a missing one is made private, and left empty after the probe" \
     "$(stat -f '%Lp' "$d/new"):$(find "$d/new" -mindepth 1 | wc -l | tr -d ' ')" "700:0"
-both "work dir: a missing parent" --apply --work-dir "$d/no/such"
-assert_eq "work dir: a missing parent is named" "$(cat "$ERR")" \
-    "error: cannot use work directory $d/no/such: [Errno 2] No such file or directory: '$d/no/such'"
-both "work dir: an empty path" --apply --work-dir ""
+outcome "work dir: a missing parent is named" 1 \
+    "error: cannot use work directory $d/no/such: [Errno 2] No such file or directory: '$d/no/such'" "" \
+    --apply --work-dir "$d/no/such"
+outcome "work dir: an empty path is refused" 1 \
+    "error: cannot use work directory : [Errno 2] No such file or directory: ''" "" \
+    --apply --work-dir ""
 printf 'x' >"$d/file"
-both "work dir: a file" --apply --work-dir "$d/file"
-assert_eq "work dir: a file is not a directory" "$(cat "$ERR")" \
-    "error: cannot use work directory $d/file: [Errno 20] Not a directory: '$d/file'"
+outcome "work dir: a file is not a directory" 1 \
+    "error: cannot use work directory $d/file: [Errno 20] Not a directory: '$d/file'" "" \
+    --apply --work-dir "$d/file"
 mkdir -m 700 "$d/real"
 ln -s real "$d/link"
-both "work dir: a symlink" --apply --work-dir "$d/link"
-assert_eq "work dir: a symlink is refused" "$(cat "$ERR")" \
-    "error: cannot use work directory $d/link: [Errno 62] Too many levels of symbolic links: '$d/link'"
-both "work dir: under a symlinked directory" --apply --work-dir "$d/link/../real"
+outcome "work dir: a symlink is refused" 1 \
+    "error: cannot use work directory $d/link: [Errno 62] Too many levels of symbolic links: '$d/link'" "" \
+    --apply --work-dir "$d/link"
+outcome "work dir: one under a symlinked directory is refused" 1 \
+    "error: cannot use work directory $d/link/../real: [Errno 62] Too many levels of symbolic links: '$d/link/../real'" \
+    "" --apply --work-dir "$d/link/../real"
 mkdir -m 750 "$d/shared"
-both "work dir: group access" --apply --work-dir "$d/shared"
-assert_eq "work dir: one others can reach is refused" "$(cat "$ERR")" \
-    "error: cannot use work directory $d/shared: [Errno 1] work directory is not private to this user: '$d/shared'"
+outcome "work dir: one others can reach is refused" 1 \
+    "error: cannot use work directory $d/shared: [Errno 1] work directory is not private to this user: '$d/shared'" "" \
+    --apply --work-dir "$d/shared"
 mkdir -m 700 "$d/acl"
 chmod +a "everyone allow list" "$d/acl"
-both "work dir: an ACL entry" --apply --work-dir "$d/acl"
+outcome "work dir: one with an ACL entry is refused" 1 \
+    "error: cannot use work directory $d/acl: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/acl'" "" \
+    --apply --work-dir "$d/acl"
 # shellcheck disable=SC2010  # ls -le is what shows an ACL
-assert_eq "work dir: one with an ACL entry is refused, and left as it is" \
-    "$(cat "$ERR")|$(ls -led "$d/acl" | grep -c 'allow list')" \
-    "error: cannot use work directory $d/acl: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/acl'|1"
+assert_eq "work dir: one with an ACL entry is left as it is" \
+    "$(ls -led "$d/acl" | grep -c 'allow list')" 1
 # An ACL inherited from the parent when the directory is made is an ACL too.
 mkdir -m 700 "$d/inherits"
 chmod +a "everyone allow list,add_file,directory_inherit" "$d/inherits"
-both "work dir: made under an inheritable ACL" --apply --work-dir "$d/inherits/new"
-assert_eq "work dir: one made under an inheritable ACL is refused" "$RC:$(cat "$ERR")" \
-    "1:error: cannot use work directory $d/inherits/new: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/inherits/new'"
+outcome "work dir: one made under an inheritable ACL is refused" 1 \
+    "error: cannot use work directory $d/inherits/new: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/inherits/new'" "" \
+    --apply --work-dir "$d/inherits/new"
 # One whose ACL this user may not read cannot be shown to be private.
 mkdir -m 700 "$d/unreadable"
 chmod +a "user:$(id -un) deny readsecurity" "$d/unreadable"
-both "work dir: an ACL it cannot read" --apply --work-dir "$d/unreadable"
-assert_eq "work dir: one whose ACL cannot be read is refused with the read's error" "$RC:$(cat "$ERR")" \
-    "1:error: cannot use work directory $d/unreadable: [Errno 13] Permission denied"
+outcome "work dir: one whose ACL cannot be read is refused with the read's error" 1 \
+    "error: cannot use work directory $d/unreadable: [Errno 13] Permission denied" "" \
+    --apply --work-dir "$d/unreadable"
 chmod -N "$d/unreadable"
 # Owned by another user, which only root could make for real.
 mkdir -m 700 "$d/theirs"
@@ -223,21 +222,15 @@ rm "$STATE/getattrlist-reply"
 # with status 75 for the wrapper and 0 otherwise.
 mkdir -m 700 "$d/busy"
 mkfifo "$WORK/hold.in" "$WORK/hold.out"
-python3 -c '
-import fcntl, os, sys
-fd = os.open(sys.argv[1], os.O_RDONLY)
-fcntl.flock(fd, fcntl.LOCK_EX)
-print("held", flush=True)
-sys.stdin.read()
-' "$d/busy" <"$WORK/hold.in" >"$WORK/hold.out" &
+"$BUILT/lock" "$d/busy" <"$WORK/hold.in" >"$WORK/hold.out" &
 holder=$!
 exec 3>"$WORK/hold.in"
 read -r _ <"$WORK/hold.out"
-both "lock: held by another run" --apply --work-dir "$d/busy"
-assert_eq "lock: held by another run, this one does nothing and exits 0" "$RC:$(cat "$ERR")" \
-    "0:note: another apfs-dedupe run is applying in this scope (it holds $d/busy); this run did nothing."
-both "lock: held, --report-busy" --apply --work-dir "$d/busy" --report-busy
-assert_eq "lock: held by another run, --report-busy exits 75" "$RC" "75"
+BUSY="note: another apfs-dedupe run is applying in this scope (it holds $d/busy); this run did nothing."
+outcome "lock: held by another run, this one does nothing and exits 0" 0 "$BUSY" "" \
+    --apply --work-dir "$d/busy"
+outcome "lock: held by another run, --report-busy exits 75" 75 "$BUSY" "" \
+    --apply --work-dir "$d/busy" --report-busy
 exec 3>&-
 wait "$holder"
 # Any of the errors Python reads as "would block" means the lock is held.
@@ -258,10 +251,9 @@ rm "$STATE/flock-errno"
 mkdir -m 700 "$d/probe"
 # A probe file that cannot be made is named.
 chmod 500 "$d/probe"
-both "probe: a work directory it cannot write" --apply --work-dir "$d/probe"
-assert_eq "probe: the file it could not make is named" \
-    "$RC:$(sed 's/\.apfsdedupe-[0-9a-f]\{32\}/.apfsdedupe-NAME/' "$ERR")" \
-    "1:error: cannot use work directory $d/probe: [Errno 13] Permission denied: '.apfsdedupe-NAME'"
+outcome "probe: the file it could not make is named" 1 \
+    "error: cannot use work directory $d/probe: [Errno 13] Permission denied: '.apfsdedupe-NAME'" "" \
+    --apply --work-dir "$d/probe"
 chmod 700 "$d/probe"
 # A scan that cannot see the probe's writer refuses the apply, and the probe
 # leaves nothing behind either way.
@@ -282,9 +274,10 @@ rm "$STATE/full-below"
 # ---- what an earlier run left ----
 
 printf 'old' >"$d/probe/left"
-both "leftovers: one file" --apply --work-dir "$d/probe"
-assert_eq "leftovers: counted and noted, and kept" "$(head -n1 "$ERR"):$(cat "$d/probe/left")" \
-    "note: 1 file(s) in $d/probe were left by an interrupted run or a warning, or belong to a run still in progress. They are not deleted automatically: once no apfs-dedupe run is using this directory, check them, then remove them. A process that was writing one may still hold it open and write more, so leave such a file until that process has released it (lsof on the file is one way to look for holders).:old"
+outcome "leftovers: counted and noted" 0 \
+    "note: 1 file(s) in $d/probe were left by an interrupted run or a warning, or belong to a run still in progress. They are not deleted automatically: once no apfs-dedupe run is using this directory, check them, then remove them. A process that was writing one may still hold it open and write more, so leave such a file until that process has released it (lsof on the file is one way to look for holders)." \
+    "$EMPTY_APPLY" --apply --work-dir "$d/probe"
+assert_eq "leftovers: kept" "$(cat "$d/probe/left")" old
 echo 5 >"$STATE/readdir-errno"
 injected files --apply --work-dir "$d/probe"
 assert_eq "leftovers: a listing that fails is an error" "$RC:$(cat "$ERR")" \

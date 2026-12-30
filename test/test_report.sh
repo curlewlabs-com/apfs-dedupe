@@ -227,40 +227,27 @@ assert_eq "report: every proper prefix is refused in one line" "$bad" ""
 # writes raw. Each must come back as the bytes of the file on disk.
 d="$WORK/names"
 mkdir -p "$d/t" "$WORK/home"
-python3 - "$d/t" <<'PY'
-import os
-import sys
-
-names = [
-    "canon", "a\tb", "a\nb", "a\rb", "a\x1b\u00e9b", "a\\nb", "a\x7fb", "bom\ufeffx",
-    "ctl\x01x", "tab\x0bv", "e\U0001f600moji", "c1\x80x", 'q"uote', "u\u2028sep",
-]
-for name in names:
-    with open(os.path.join(sys.argv[1], name), "wb") as f:
-        f.write(b"same bytes in every file\n")
-PY
+# A name is printf's format, so its octal escapes become the bytes.
+for name in canon 'a\tb' 'a\nb' 'a\rb' 'a\033\303\251b' 'a\\nb' 'a\177b' 'bom\357\273\277x' \
+    'ctl\001x' 'tab\013v' 'e\360\237\230\200moji' 'c1\302\200x' 'q"uote' 'u\342\200\250sep'; do
+    # shellcheck disable=SC2059  # the name is the format, for its escapes
+    printf 'same bytes in every file\n' >"$d/t/$(printf "$name")"
+done
 rc=0
 HOME="$WORK/home" fclones group --format json "$d/t" >"$d/report.json" 2>/dev/null || rc=$?
 assert_eq "fclones names: fclones wrote a report" "$rc" "0"
 rc=0
 "$HELPER" <"$d/report.json" >"$d/groups.json" 2>&1 || rc=$?
 assert_eq "fclones names: the engine reads it" "$rc" "0"
-if python3 - "$d/t" "$d/groups.json" <<'PY'
-import json
-import os
-import sys
-
-on_disk = sorted(os.fsencode(os.path.join(sys.argv[1], n)) for n in os.listdir(sys.argv[1]))
-with open(sys.argv[2], encoding="utf-8") as f:
-    groups = json.load(f)["groups"]
-read = sorted(os.fsencode(p) for p in groups[0]["files"])
-sys.exit(0 if len(groups) == 1 and read == on_disk else 1)
-PY
-then
-    pass "fclones names: every name comes back as the bytes on disk"
-else
-    fail "fclones names: the names read differ from those on disk ($(cat "$d/groups.json"))"
-fi
+# fclones lists a group's files in the order of their bytes. Each name below
+# is the one made above, as JSON writes it, so the case also fails if a
+# name read is not the file's bytes.
+t="$d/t"
+names="\"$t/a\\tb\", \"$t/a\\nb\", \"$t/a\\rb\", \"$t/a\\u001b\\u00e9b\", \"$t/a\\\\nb\", \"$t/a\\u007fb\""
+names="$names, \"$t/bom\\ufeffx\", \"$t/c1\\u0080x\", \"$t/canon\", \"$t/ctl\\u0001x\", \"$t/e\\ud83d\\ude00moji\""
+names="$names, \"$t/q\\\"uote\", \"$t/tab\\u000bv\", \"$t/u\\u2028sep\""
+assert_eq "fclones names: every name comes back as the bytes on disk" "$(cat "$d/groups.json")" \
+    "{\"withheld\": 0, \"groups\": [{\"file_len\": 25, \"files\": [$names]}]}"
 
 # ---- the writer is byte for byte what Python's json.dump writes with its defaults ----
 # The names hold every character JSON escapes, the ones it writes raw, both
@@ -269,54 +256,15 @@ fi
 # once with raw UTF-8, so both of the reader's paths reach the writer.
 d="$WORK/writer"
 mkdir -p "$d"
-python3 - "$d" <<'PY'
-import json
-import os
-import sys
-
-names = [
-    b"/ctl" + bytes(range(1, 0x20)) + b"\x7f",
-    b'/punct "\\/ ~',
-    b"/utf8 \xc3\xa9 \xe2\x80\xa8 \xef\xbb\xbf \xf0\x9f\x98\x80 \xf4\x8f\xbf\xbf",
-    b"/not utf8 \xff \xc3 \xed\xa0\x80 \xf4\x90\x80\x80 \xe2\x82",
-]
-
-
-def fclones_escape(name: bytes, upper: bool) -> str:
-    """A name as STFU-8's byte encoder writes it: raw valid UTF-8, other bytes as hex."""
-    text = os.fsdecode(name)
-    out = []
-    for ch in text:
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch in "\t\n\r":
-            out.append({"\t": "\\t", "\n": "\\n", "\r": "\\r"}[ch])
-        elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0xDC80 <= ord(ch) <= 0xDCFF:
-            byte = ord(ch) & 0xFF
-            out.append(f"\\x{byte:02X}" if upper else f"\\x{byte:02x}")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-ascii_files = ", ".join(json.dumps(fclones_escape(n, True)) for n in names)
-raw_files = ", ".join(json.dumps(fclones_escape(n, False), ensure_ascii=False) for n in names)
-with open(os.path.join(sys.argv[1], "report.json"), "w", encoding="utf-8") as f:
-    f.write(
-        f'{{"groups": [{{"file_len": 7, "files": [{ascii_files}]}}, '
-        f'{{"file_len": 18446744073709551615, "files": [{raw_files}]}}]}}'
-    )
-files = [os.fsdecode(n) for n in names]
-report = {
-    "withheld": 0,
-    "groups": [
-        {"file_len": 7, "files": files},
-        {"file_len": 18446744073709551615, "files": files},
-    ],
-}
-with open(os.path.join(sys.argv[1], "expected.json"), "w", encoding="utf-8") as f:
-    json.dump(report, f)
-PY
+# The expected output is what json.dump wrote for these names, and the report
+# what fclones' escaping gives for them, with the raw UTF-8 as printf escapes
+# to keep this file ASCII.
+{
+    printf '%s' '{"groups": [{"file_len": 7, "files": ["/ctl\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\t\\n\\x0B\\x0C\\r\\x0E\\x0F\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1A\\x1B\\x1C\\x1D\\x1E\\x1F\\x7F", "/punct \"\\\\/ ~", "/utf8 \u00e9 \u2028 \ufeff \ud83d\ude00 \udbff\udfff", "/not utf8 \\xFF \\xC3 \\xED\\xA0\\x80 \\xF4\\x90\\x80\\x80 \\xE2\\x82"]}, {"file_len": 18446744073709551615, "files": ["/ctl\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\t\\n\\x0b\\x0c\\r\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x7f", "/punct \"\\\\/ ~", "/utf8 '
+    printf '\303\251 \342\200\250 \357\273\277 \360\237\230\200 \364\217\277\277'
+    printf '%s' '", "/not utf8 \\xff \\xc3 \\xed\\xa0\\x80 \\xf4\\x90\\x80\\x80 \\xe2\\x82"]}]}'
+} >"$d/report.json"
+printf '%s' '{"withheld": 0, "groups": [{"file_len": 7, "files": ["/ctl\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f", "/punct \"\\/ ~", "/utf8 \u00e9 \u2028 \ufeff \ud83d\ude00 \udbff\udfff", "/not utf8 \udcff \udcc3 \udced\udca0\udc80 \udcf4\udc90\udc80\udc80 \udce2\udc82"]}, {"file_len": 18446744073709551615, "files": ["/ctl\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f", "/punct \"\\/ ~", "/utf8 \u00e9 \u2028 \ufeff \ud83d\ude00 \udbff\udfff", "/not utf8 \udcff \udcc3 \udced\udca0\udc80 \udcf4\udc90\udc80\udc80 \udce2\udc82"]}]}' >"$d/expected.json"
 rc=0
 "$HELPER" <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && cmp -s "$d/written.json" "$d/expected.json"; then
@@ -331,20 +279,43 @@ fi
 # when they move.
 d="$WORK/large"
 mkdir -p "$d"
-python3 - "$d" <<'PY'
-import json
-import os
-import sys
-
-groups = [
-    {"file_len": i, "files": [f"/dir{i:04d}/" + "n" * 150 + f"/{k}" for k in range(2 + i % 3)]}
-    for i in range(400)
-]
-with open(os.path.join(sys.argv[1], "report.json"), "w", encoding="utf-8") as f:
-    json.dump({"header": {"stats": {"redundant_file_count": 600}}, "groups": groups}, f, indent=4)
-with open(os.path.join(sys.argv[1], "expected.json"), "w", encoding="utf-8") as f:
-    json.dump({"withheld": 0, "groups": groups}, f)
-PY
+# The report is indented as json.dump(indent=4) writes it, and the expected
+# output is what json.dump writes with its defaults.
+n150=$(printf '%150s' '' | tr ' ' n)
+{
+    printf '{\n    "header": {\n        "stats": {\n            "redundant_file_count": 600\n        }\n    },\n    "groups": ['
+    i=0
+    while [ "$i" -lt 400 ]; do
+        [ "$i" = 0 ] || printf ','
+        printf '\n        {\n            "file_len": %d,\n            "files": [' "$i"
+        k=0
+        while [ "$k" -lt $((2 + i % 3)) ]; do
+            [ "$k" = 0 ] || printf ','
+            printf '\n                "/dir%04d/%s/%d"' "$i" "$n150" "$k"
+            k=$((k + 1))
+        done
+        printf '\n            ]\n        }'
+        i=$((i + 1))
+    done
+    printf '\n    ]\n}'
+} >"$d/report.json"
+{
+    printf '{"withheld": 0, "groups": ['
+    i=0
+    while [ "$i" -lt 400 ]; do
+        [ "$i" = 0 ] || printf ', '
+        printf '{"file_len": %d, "files": [' "$i"
+        k=0
+        while [ "$k" -lt $((2 + i % 3)) ]; do
+            [ "$k" = 0 ] || printf ', '
+            printf '"/dir%04d/%s/%d"' "$i" "$n150" "$k"
+            k=$((k + 1))
+        done
+        printf ']}'
+        i=$((i + 1))
+    done
+    printf ']}'
+} >"$d/expected.json"
 rc=0
 "$HELPER" <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && [ "$(wc -c <"$d/report.json")" -gt 131072 ] && cmp -s "$d/written.json" "$d/expected.json"; then
