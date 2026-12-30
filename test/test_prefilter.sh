@@ -501,9 +501,16 @@ done
 # lens: each shared set's file_len, sorted.
 lens() { grep -o '"file_len": [0-9]*' "$SHARED" | cut -d ' ' -f 2 | sort -n | tr '\n' ' '; }
 for min in "100000:100000 1048575 1048576 " "1M:1048576 " "1MiB:1048576 " "1mb:1048575 1048576 " \
-    " 1 m :1048576 " "1048577:"; do
+    "1048577:"; do
     prefilter --scope "$s" --min "${min%%:*}"
     assert_eq "min: --min '${min%%:*}' withholds sets of these sizes" "$rc:$(lens)" "0:${min#*:}"
+done
+# Digits and then a unit, and nothing else: whitespace anywhere is not read,
+# and a value not read sends the run to the plain walk, the safe side.
+for min in " 1M" "1 M" "1M " "1 0"; do
+    prefilter --scope "$s" --min "$min"
+    assert_eq "min: --min '$min' is not read" "$rc:$err" \
+        "3:prefilter: cannot read --min '$min'; hashing every file"
 done
 
 # ---- usage ----

@@ -60,17 +60,13 @@ static const char USAGE[] = "usage: apfs-dedupe-engine prefilter --scope DIR [--
 
 enum { CANNOT_RUN = 3 };
 
-/* Python's str.isspace over ASCII, as its \s read --min. */
-static bool space(char c) {
-    return c == ' ' || (c >= '\t' && c <= '\r') || (c >= 0x1c && c <= 0x1f);
-}
-
 /*
  * --min as a byte count no smaller than fclones' reading of it, or false if
- * it does not parse: digits and a unit, either side of each optional
- * whitespace. Each single-letter unit takes its binary value, the larger of
- * the two readings, so a size this admits is one fclones admits too. A count
- * past what 64 bits hold is that maximum, which no file reaches.
+ * it does not parse: digits, then an optional unit, and nothing else; a
+ * value this does not read sends the run to the plain walk. Each
+ * single-letter unit takes its binary value, the larger of the two readings,
+ * so a size this admits is one fclones admits too. A count past what 64 bits
+ * hold is that maximum, which no file reaches.
  */
 static bool parse_min(const char *text, uint64_t *out) {
     static const struct {
@@ -93,9 +89,6 @@ static bool parse_min(const char *text, uint64_t *out) {
         {"tib", 1ull << 40},
     };
     const char *p = text;
-    while (space(*p)) {
-        p++;
-    }
     if (*p < '0' || *p > '9') {
         return false;
     }
@@ -103,9 +96,6 @@ static bool parse_min(const char *text, uint64_t *out) {
     for (; *p >= '0' && *p <= '9'; p++) {
         uint64_t digit = (uint64_t)(*p - '0');
         count = count > (UINT64_MAX - digit) / 10 ? UINT64_MAX : count * 10 + digit;
-    }
-    while (space(*p)) {
-        p++;
     }
     char unit[4];
     size_t unit_len = 0;
@@ -116,9 +106,6 @@ static bool parse_min(const char *text, uint64_t *out) {
         unit[unit_len++] = (char)(*p | 0x20);
     }
     unit[unit_len] = '\0';
-    while (space(*p)) {
-        p++;
-    }
     if (*p != '\0') {
         return false;
     }
