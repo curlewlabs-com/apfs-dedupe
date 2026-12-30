@@ -15,7 +15,10 @@
  * make each call to a function named in hook-on run
  * "/bin/sh hook before|after FUNCTION N NAME" just before and just after the
  * real call. N counts that function's calls from 1, whether or not they are
- * hooked, and NAME is the call's path or name argument. The script runs with
+ * hooked, and NAME is the call's path or name argument. With two libraries
+ * loaded, each one's reads of its own state files go through the other's
+ * replaced open and read, so a case that counts those two calls with another
+ * library loaded counts the state reads as well. The script runs with
  * the engine's environment less its DYLD_ variables, INJECT_STATE included,
  * and stdio on /dev/null, and the call waits for it. A script that does not exit 0 stops the engine
  * with abort(), so a hook whose action failed cannot let a test pass.
