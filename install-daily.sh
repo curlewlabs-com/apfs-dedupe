@@ -504,27 +504,44 @@ clear_fclones_cache() {
 }
 
 service="$DOMAIN/$LABEL"
-stop_job() {
-    if ! unload_error=$(launchctl bootout "$service" 2>&1); then
-        print_status=0
-        launchctl print "$service" >/dev/null 2>&1 || print_status=$?
-        # A LaunchAgent can be staged on disk while its GUI domain is absent.
-        # On headless Macs launchctl can report the service lookup as 125;
-        # allow cleanup only when the domain lookup also confirms it is absent.
-        if [ "$MODE:$print_status" = "user:125" ]; then
-            domain_status=0
-            launchctl print "$DOMAIN" >/dev/null 2>&1 || domain_status=$?
-            [ "$domain_status" -ne 112 ] || print_status=112
+job_is_absent() {
+    print_status=0
+    launchctl print "$service" >/dev/null 2>&1 || print_status=$?
+    # A LaunchAgent can be staged on disk while its GUI domain is absent.
+    # On headless Macs launchctl can report the service lookup as 125;
+    # allow cleanup only when the domain lookup also confirms it is absent.
+    if [ "$MODE:$print_status" = "user:125" ]; then
+        domain_status=0
+        launchctl print "$DOMAIN" >/dev/null 2>&1 || domain_status=$?
+        [ "$domain_status" -ne 112 ] || print_status=112
+    fi
+    # 113 means no such service. For a per-user agent, 112 also means
+    # no such domain. Anything else could leave a daily apply registered.
+    case "$MODE:$print_status" in
+        *:113 | user:112) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+wait_for_unload() {
+    # bootout can succeed before launchd releases the service label, which
+    # would make an immediate bootstrap fail. Allow for launchd's kill timeout.
+    seconds_left=30
+    until job_is_absent; do
+        if [ "$seconds_left" -eq 0 ] || ! /bin/sleep 1; then
+            printf 'error: could not unload %s: launchd did not confirm removal after bootout.\n' "$service" >&2
+            return 1
         fi
-        # 113 means no such service. For a per-user agent, 112 also means
-        # no such domain. Anything else could leave a daily apply registered.
-        case "$MODE:$print_status" in
-            *:113 | user:112) ;;
-            *)
-                printf 'error: could not unload %s: %s\n' "$service" "$unload_error" >&2
-                return 1
-                ;;
-        esac
+        seconds_left=$((seconds_left - 1))
+    done
+}
+
+stop_job() {
+    if unload_error=$(launchctl bootout "$service" 2>&1); then
+        wait_for_unload
+    elif ! job_is_absent; then
+        printf 'error: could not unload %s: %s\n' "$service" "$unload_error" >&2
+        return 1
     fi
 }
 
@@ -590,6 +607,8 @@ if [ "$MODE" = system ]; then
     trap 'system_install_failed' EXIT
     rm -f "$PLIST"
     install_runtime
+elif launchctl bootout "$service" 2>/dev/null; then
+    wait_for_unload || exit 1
 fi
 
 mkdir -p "$(dirname -- "$PLIST")" "$(dirname -- "$LOG")"
@@ -622,9 +641,6 @@ plutil -lint "$PLIST" >/dev/null || {
 
 # A user bootstrap outside a GUI login can wait for the next login. A
 # system bootstrap must succeed before the install is complete.
-if [ "$MODE" = user ]; then
-    launchctl bootout "$service" 2>/dev/null || true
-fi
 if err=$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1); then
     trap - EXIT
     if [ "$MODE" = system ]; then who=root; else who=$(id -un); fi

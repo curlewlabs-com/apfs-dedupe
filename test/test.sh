@@ -867,7 +867,14 @@ installer_dir="$d/Operator's \$App Support"
 mkdir "$installer_dir"
 cp "$TREE/install-daily.sh" "$installer_dir/"
 ln -s "$TREE/lib" "$TREE/apfs-dedupe.sh" "$installer_dir/"
-ln -s /usr/bin/true "$d/bin/launchctl"
+cat >"$d/bin/launchctl" <<'SH'
+#!/bin/sh
+set -eu
+case "$1" in
+    print) exit 113 ;;
+esac
+SH
+chmod +x "$d/bin/launchctl"
 plist="$HOME/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
 if install_output=$(cd "$d" && PATH="$d/bin:$PATH" "${installer_dir##*/}/install-daily.sh" --scope "$d/scope") \
     && [ -f "$plist" ] \
