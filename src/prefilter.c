@@ -168,16 +168,24 @@ static int check(char *const *scopes, size_t scope_count, const char *min, uint6
         say_quoted("cannot give fclones the scope ", c.scope, " on stdin");
         break;
     case SCOPE_UNLISTABLE:
-        fprintf(stderr, "prefilter: cannot list %s: %s", c.scope, strerror(c.error));
+        fputs("prefilter: cannot list ", stderr);
+        print_path(stderr, c.scope, strlen(c.scope));
+        fprintf(stderr, ": %s", strerror(c.error));
         break;
     case SCOPES_ON_TWO_VOLUMES:
         fputs("prefilter: scopes are on different volumes", stderr);
         break;
     case SCOPE_UNRESOLVABLE:
-        fprintf(stderr, "prefilter: cannot resolve %s: %s", c.scope, strerror(c.error));
+        fputs("prefilter: cannot resolve ", stderr);
+        print_path(stderr, c.scope, strlen(c.scope));
+        fprintf(stderr, ": %s", strerror(c.error));
         break;
     case SCOPES_OVERLAP:
-        fprintf(stderr, "prefilter: scopes %s and %s overlap", c.other, c.scope);
+        fputs("prefilter: scopes ", stderr);
+        print_path(stderr, c.other, strlen(c.other));
+        fputs(" and ", stderr);
+        print_path(stderr, c.scope, strlen(c.scope));
+        fputs(" overlap", stderr);
         break;
     }
     return cannot_run();
@@ -240,7 +248,9 @@ int prefilter(int argc, char **argv) {
     struct walk_result r;
     int error = walk_scopes(accepted.accepted, accepted.accepted_count, min_size, &x, &r);
     if (error != 0) {
-        fprintf(stderr, "error: cannot examine %s: %s\n", r.failed_scope, strerror(error));
+        fputs("error: cannot examine ", stderr);
+        print_path(stderr, r.failed_scope, strlen(r.failed_scope));
+        fprintf(stderr, ": %s\n", strerror(error));
         return 1;
     }
     if (r.set_count > 0 &&
@@ -250,8 +260,10 @@ int prefilter(int argc, char **argv) {
     }
     errno = 0;
     if (!write_shared(shared_out, &r)) {
-        fprintf(stderr, "error: cannot write the shared groups to %s: %s\n", shared_out,
-                strerror(errno));
+        int write_error = errno;
+        fputs("error: cannot write the shared groups to ", stderr);
+        print_path(stderr, shared_out, strlen(shared_out));
+        fprintf(stderr, ": %s\n", strerror(write_error));
         return 1;
     }
     return 0;

@@ -481,6 +481,11 @@ assert_eq "check: a scope a line of stdin cannot carry is refused" "$rc:$err" \
 prefilter --scope "$k/missing" --min 1
 assert_eq "check: a scope that cannot be listed is refused" "$rc:$err" \
     "3:prefilter: cannot list $k/missing: No such file or directory; hashing every file"
+# A name in a message is escaped where it holds a character that is not
+# printable, so it cannot reach a terminal raw or forge a line in a log.
+prefilter --scope "$k/miss$(printf '\033')ing" --min 1
+assert_eq "check: a control character in a scope's name is escaped in the reason" "$rc:$err" \
+    "3:prefilter: cannot list $k/miss\\x1bing: No such file or directory; hashing every file"
 
 # ---- --min, end to end ----
 # A size admitted here must be one fclones admits too, or a withheld file
