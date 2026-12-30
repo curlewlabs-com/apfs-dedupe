@@ -22,6 +22,9 @@
  *                      adds SF_DATALESS to st_flags, as for a file whose
  *                      bytes a cloud provider has evicted, which only a
  *                      signed-in cloud account can make for real.
+ *   compressed         paths, one per line, as dataless but adding
+ *                      UF_COMPRESSED, which no command here sets on a file
+ *                      the test can also give a clone of its own.
  *   getattrlist-reply  hex digits: fgetattrlist succeeds and fills the
  *                      caller's buffer with these bytes, not the kernel's
  *                      record, so a test can hand the engine a record no
@@ -106,6 +109,9 @@ static int lstat_as_set(const char *path, struct stat *st) {
     int result = FAIL_OR(begin(&c, "lstat", path, &lstat_calls, &error), error, lstat(path, st));
     if (result == 0 && state_has_line("dataless", path)) {
         st->st_flags |= SF_DATALESS;
+    }
+    if (result == 0 && state_has_line("compressed", path)) {
+        st->st_flags |= UF_COMPRESSED;
     }
     return end(&c, result);
 }

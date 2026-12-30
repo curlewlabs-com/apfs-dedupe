@@ -391,6 +391,24 @@ assert_eq "dataless: both are counted, and only the other duplicate is planned" 
     "1|  2  cloud-evicted (a clone would re-download them)"
 rm "$STATE/dataless"
 
+# A compressed file holds its bytes on the disk, so only the dataless flag
+# means a clone would download it: a compressed duplicate is planned, and one
+# that is compressed and dataless is not.
+printf '%s\n' "$d/d" >"$STATE/compressed"
+report "$d/c" "$d/d" >"$IN"
+injected files
+assert_eq "dataless: a compressed duplicate is planned" "$RC|$(cat "$ERR")|$(cat "$OUT")" \
+    "0|checking 2 files in 1 groups...|would clone $d/c -> $d/d  (4.0 KiB allocated (4.0 B logical))
+would reclaim: 4.0 KiB allocated (4.0 B logical) across 1 files"
+printf '%s\n' "$d/d" >"$STATE/dataless"
+injected files
+assert_eq "dataless: a compressed and dataless duplicate is skipped" "$RC|$(cat "$OUT")" \
+    "0|would reclaim: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 1 files
+  1  cloud-evicted (a clone would re-download them)
+  re-run with --verbose to list every skipped file"
+rm "$STATE/dataless" "$STATE/compressed"
+
 # ---- an ACL that cannot be read ----
 
 # A deny of readsecurity to the owner fails lstat as well as the ACL read, so
