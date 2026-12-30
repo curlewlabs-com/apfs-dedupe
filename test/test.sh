@@ -1176,7 +1176,7 @@ esac
 # broken range), never a trusted already-shared. ----
 d="$WORK/partialshare"
 mkdir "$d"
-head -c 1048576 /dev/urandom >"$d/single" # one contiguous extent
+head -c 1048576 /dev/urandom >"$d/single" # extents as the allocator gives them
 cp -c "$d/single" "$d/multi"              # full clone, then...
 # ...CoW-break an interior block with its OWN bytes: identical bytes back ->
 # CoW break, still byte-identical.
@@ -1189,10 +1189,15 @@ else
 fi
 # A multi-extent file maps cleanly (not "unknown"), but the diverged extent
 # gives `multi` a different map than `single`, so the engine sees a mismatch
-# and plans to clone it rather than trusting it as already-shared.
+# and plans to clone it rather than trusting it as already-shared. How many
+# extents `single` gets depends on what else is writing to the volume, so
+# any count above one stands for a clean multi-extent map.
 maps="$("$INJECT/fileops" extents "$d/multi")|$("$INJECT/fileops" shares "$d/single" "$d/multi")"
+case $maps in
+    "ok "[2-9]"|"* | "ok "[1-9][0-9]*"|"*) maps="ok several|${maps#*|}" ;;
+esac
 plan=$(report "$d/single" "$d/multi" | "$ENGINE" apply 2>/dev/null)
-if [ "$maps|$plan" = "ok 3|ok separate|would clone $d/single -> $d/multi  (1.0 MiB allocated (1.0 MiB logical))
+if [ "$maps|$plan" = "ok several|ok separate|would clone $d/single -> $d/multi  (1.0 MiB allocated (1.0 MiB logical))
 duplicates found by fclones: 1.0 MiB logical in 1 files
 would reclaim: 1.0 MiB allocated (1.0 MiB logical) across 1 files" ]; then
     pass "partial-share: a partially CoW-broken clone has a divergent map (mismatch -> cloned, not trusted)"
