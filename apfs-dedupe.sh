@@ -303,9 +303,10 @@ if [ -n "${APFS_DEDUPE_LOGFILE:-}" ]; then
     rotate_log "$APFS_DEDUPE_LOGFILE"
 fi
 
+# Keep using the same files if an upgrade repoints the entry symlink mid-run.
 HERE=$(
     unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
+    cd -- "$(dirname -- "$0")" && pwd -P
 )
 if [ -n "$APPLY" ]; then
     # shellcheck source=lib/apply_requirements.sh

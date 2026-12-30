@@ -887,6 +887,34 @@ else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
 
+# The scanner runs between engine invocations, when an upgrade can move opt.
+d="$WORK/retargeted-wrapper"
+mkdir -p "$d/empty" "$d/scope"
+printf 'duplicate contents\n' >"$d/scope/canon"
+cp "$d/scope/canon" "$d/scope/dup"
+ln -s "$TREE" "$d/opt"
+ln -s "$d/empty" "$d/next"
+cat >"$d/scanner" <<EOF
+#!/bin/sh
+set -eu
+mv -fh "$d/next" "$d/opt"
+exec fclones "\$@"
+EOF
+chmod +x "$d/scanner"
+rc=0
+dry=$(APFS_DEDUPE_FCLONES="$d/scanner" \
+    "$d/opt/apfs-dedupe.sh" --scope "$d/scope" --min 1 --no-cache 2>&1) || rc=$?
+case "$rc:$dry" in
+    0:*"would clone "*)
+        if [ "$d/opt" -ef "$d/empty" ]; then
+            pass "wrapper: a scan finishes on its original engine after opt moves"
+        else
+            fail "wrapper: the scanner did not move opt"
+        fi
+        ;;
+    *) fail "wrapper: a scan lost its engine after opt moved (rc=$rc, got: $dry)" ;;
+esac
+
 # The scanner, plan, and applied replacement must agree on each path's identity.
 # escaped ROOT PREFILTERED NAME DISPLAY...: the wrapper's verbose dry-run and
 # apply over ROOT, with real fclones, each give a line for every NAME that
