@@ -70,6 +70,9 @@ Like the plan? Add `--apply` to do it (requires macOS 15+):
 
 To sweep every account on the machine, run it as root over the default `/Users`
 scope: `sudo ./apfs-dedupe.sh` (still a dry-run), then `sudo ./apfs-dedupe.sh --apply`.
+A run under `sudo` trusts the checkout and the `fclones` that `PATH` or
+`APFS_DEDUPE_FCLONES` names, where the installed system job runs its own
+root-owned copies.
 
 ## Why not just `fclones dedupe`?
 
@@ -82,9 +85,10 @@ scope: `sudo ./apfs-dedupe.sh` (still a dry-run), then `sudo ./apfs-dedupe.sh --
 - **Dropped ACLs.** `clonefile` copies the _source's_ metadata; dedupers restore
   POSIX bits / owner / times / xattrs but lose the file's ACLs.
 
-`apfs-dedupe` does the apply itself, correctly - every step relative to a file
-descriptor for the duplicate's parent directory, so no path is re-resolved
-mid-apply (see [Safety](#safety) for why):
+`apfs-dedupe` does the apply itself, correctly - every step anchored on a file
+descriptor opened once (the duplicate's parent directory, the work directory,
+the canonical), so no path is re-resolved mid-apply (see [Safety](#safety)
+for why):
 
 ```
 dirfd = open(dirname(dup), O_NOFOLLOW_ANY)        # no symlink in any component
@@ -137,10 +141,11 @@ files can't be modified in any case (they would simply error and be skipped).
   the original is restored or kept for recovery.
 - **Windowless, crash-safe** apply (above).
 - **Symlink-safe, fd-anchored apply.** Running as root over user-writable
-  directories, the clone, content re-verify, metadata copy, and atomic swap are
-  all done relative to a file descriptor for the duplicate's parent - acquired
-  with `O_NOFOLLOW_ANY` (no symlink in any path component) and then used via
-  `openat`/`renameatx_np` - so a local user can't swap a path component to
+  directories, the content re-verify, metadata copy, and atomic swap reach the
+  duplicate relative to a file descriptor for its parent - acquired with
+  `O_NOFOLLOW_ANY` (no symlink in any path component) and then used via
+  `openat`/`renameatx_np` - and the clone by its name in the work directory's
+  descriptor, so a local user can't swap a path component to
   redirect a root clone into an arbitrary location. The canonical is opened the
   same way, checked, and cloned from that descriptor with `fclonefileat`.
 - **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
@@ -305,10 +310,11 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   entries, which it can inherit from an inheritable entry on that scope). A
   first scope recognised as `fclones`' hash cache, or inside it, is refused,
   since a cache is throwaway by nature, no place for the originals an `--apply`
-  keeps there while it swaps. Do
-  not point a root `--apply` run at a volume set to "Ignore ownership on this
-  volume": macOS can then treat another local user as the owner of the work
-  directory. On case-insensitive APFS, pass the target directory with its
+  keeps there while it swaps. On a volume set to "Ignore ownership on this
+  volume" (the default for an external volume), macOS treats every local user
+  as the owner of every file, so no `--apply` can keep other local users out of
+  its work directory; that matters on a Mac with accounts you would not trust
+  with those files. On case-insensitive APFS, pass the target directory with its
   on-disk capitalization so the prefilter can match case-sensitive exclusions.
 - `--min SIZE` - ignore files smaller than this (default `1M`). A bare number is
   **bytes** (`--min 100000` ~ 98 KiB); add a suffix for units - `500K`, `1M`,

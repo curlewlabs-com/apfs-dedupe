@@ -37,8 +37,9 @@ CI also runs the checks every Curlew Labs repository shares
 ([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)), among them
 shellcheck, shfmt and prettier, with shfmt reading `.editorconfig`.
 
-`test/test.sh` also runs the `test/test_*.sh` scripts beside it, and each
-script's header says what it covers. The integration test needs **macOS 15+**
+`test/test.sh` also runs each `test/test_*.sh` script beside it, by name, so a
+new one is added there; each script's header says what it covers. The
+integration test needs **macOS 15+**
 (the oldest release the apply runs on; it exercises real `clonefile`),
 `fclones` on `PATH`
 (`brew install fclones`), and Apple's Command Line Tools
@@ -59,9 +60,10 @@ script's header says what it covers. The integration test needs **macOS 15+**
   updates to these pins; the `# renovate:` comment above an inline pin tells
   it what the literal is, so a new inline pin needs one.
 - **Comments explain _why_, not _what_.**
-- **File operations stay fd-anchored.** Each step of a swap after the parent
-  directory's open works on a name in a directory descriptor, never on a path
-  resolved again (`src/file_ops.h`); keep new file handling within that.
+- **File operations stay fd-anchored.** A swap reaches the duplicate and its
+  clone by name in their directories' descriptors, and the canonical by the
+  descriptor of its one open, never by a path resolved again
+  (`src/file_ops.h`); keep new file handling within that.
 - **Safe by default stays the default.** Dry-run is the default; cloning or
   replacing any file stays gated behind `--apply` and the existing safety
   checks. `fclones`' hash cache is the tool's working state: any run writes it

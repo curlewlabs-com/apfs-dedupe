@@ -28,8 +28,8 @@
  * inspection could be seconds old, and runs the candidate checks again on
  * it. The look (swaps.c) then goes by its inode, and only the look catches a
  * writer that mapped a file and closed its descriptor. Then the duplicate's
- * parent directory is opened, refusing a symlink in any component, and every
- * step of the swap is anchored on it (swap.c).
+ * parent directory is opened, refusing a symlink in any component, and the
+ * swap is anchored on it, the work directory and the canonical (swap.c).
  */
 #include "dedupe.h"
 

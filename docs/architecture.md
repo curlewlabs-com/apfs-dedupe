@@ -145,10 +145,11 @@ the test writes and the headers of the libraries it loads.
 ## The apply, and why it differs from `fclones dedupe`
 
 For each duplicate `dup` that should become a clone of the group's first file
-`canonical`, the engine opens a file descriptor for `dup`'s parent directory
-(`src/dedupe.c`) and works relative to it - see
+`canonical`, the engine works on descriptors for `dup`'s parent directory
+(`src/dedupe.c`), the work directory and the canonical, each opened once with no
+symlink followed - see
 [Symlink-safe, fd-anchored apply](#4-symlink-safe-fd-anchored-apply) for why
-every step is fd-relative rather than path-based:
+no step resolves a path again:
 
 ```
 dirfd = open(dirname(dup), O_NOFOLLOW_ANY | O_DIRECTORY)  # no symlink in any component
@@ -221,11 +222,12 @@ the owner, the group, the permission bits and the ACL of both files back, and
 a clone that differs in any of them is not swapped in; the duplicate is
 skipped and counted as protected. A run as root, which can set the owner and
 group, replaces such a duplicate. Flags and extended attributes are not read
-back: flags rightly differ between a duplicate and a clone of its canonical,
-and `fcopyfile` replaces the clone's extended attributes with the
-duplicate's, all but `com.apple.quarantine`: that record it rewrites, or
-leaves as the canonical's when the duplicate has none, so the engine then sets
-the duplicate's on the clone as its bytes are, or removes the clone's.
+back. `fcopyfile` gives the clone the duplicate's flags but for a few it leaves
+out by design, and the flags that protect a file are checked before the clone
+(see [Fail-safe](#3-fail-safe)). It replaces the clone's extended attributes
+with the duplicate's, all but `com.apple.quarantine`: that record it rewrites,
+or leaves as the canonical's when the duplicate has none, so the engine then
+sets the duplicate's on the clone as its bytes are, or removes the clone's.
 
 ### 3. Fail-safe
 
@@ -243,13 +245,13 @@ entry denying delete (whoever it names, since resolving group membership is not
 worth the risk), is skipped before a clone is made, and so is a duplicate whose
 canonical carries one of those flags, since `clonefile` gives the clone the
 source's flags. The check runs on the inspection; again just before the clone, on
-the duplicate as opened and on the canonical's flags by path, where a canonical
+the duplicate as opened and on the canonical's open descriptor, where a canonical
 that is no longer a regular file (a directory would be cloned whole, past the
 cleanup's reach) skips the duplicate as changed; and once more on the
 duplicate's open descriptor just before its metadata is copied. A protection
-set on the canonical between its check and the clone, a canonical replaced in
-that instant, or a protection set on the duplicate after that last look, can
-still reach the temp and refuse its removal; the run then names the temp in a
+set on the canonical between its check and the clone, or one set on the
+duplicate after that last look, can still reach the temp and refuse its
+removal; the run then names the temp in a
 warning. The summary counts
 protected files and `--verbose` names each with its reason.
 
@@ -269,15 +271,17 @@ as a LaunchDaemon plist. `/Users` and `/Library` share the data volume
 plus `CLONE_NOFOLLOW` stops a _pre-planted_ symlink and a _final-component_
 symlink, but not this intermediate-component race.
 
-The engine closes it by anchoring every privileged step on a file descriptor
-for the duplicate's parent directory. The parent fd is acquired with
+The engine closes it by anchoring every privileged step on the descriptors of
+the duplicate's parent directory, the work directory and the canonical, each
+opened once with no symlink followed. The parent fd is acquired with
 `O_NOFOLLOW_ANY` (macOS 11+), which fails if _any_ path component is a
 symlink - not just `O_NOFOLLOW`, which guards only the final one and would let
 an attacker who owns an ancestor swap an intermediate component to redirect the
 open. (Firmlinks such as `/Users` are not symlinks, so they still resolve.) The
 content re-verify and metadata copy (`openat` + `fcopyfile`), the atomic swap
-(`renameatx_np`), and cleanup (`unlinkat`) all resolve names against that fd -
-the real directory inode - so swapping a path component after the fd is open
+(`renameatx_np`), and cleanup (`unlinkat`) all resolve names against that fd
+or the work directory's - real directory inodes - so swapping a path component
+after the fd is open
 cannot redirect any of them either. The source side is closed the same way: the
 canonical is opened once by its absolute path with `O_NOFOLLOW_ANY`, its type
 and flags are checked on that descriptor, and the clone is made from it with
@@ -343,9 +347,12 @@ the run stops, leaving the ACL for the operator to deal with. The directory is
 made and opened through its parent's descriptor, opened refusing a symlink
 anywhere in its path, so a work directory under a symlinked directory is refused
 before anything is made at the link's target. These checks rely
-on the volume honouring ownership: on a volume mounted with "Ignore ownership on
-this volume", macOS can treat another local user as the owner, so a root run
-should not be pointed at one. The engine also holds an exclusive `flock` on the
+on the volume honouring ownership: on a volume set to "Ignore ownership on this
+volume", the default for an external volume, macOS treats every local user as
+the owner of every file, so they cannot keep another local user out of the work
+directory, whoever runs the apply. That matters on a Mac with accounts the
+operator would not trust with those files; the engine does not refuse such a
+volume. The engine also holds an exclusive `flock` on the
 work directory for the whole apply, so a second `--apply` over the same first
 scope whose engine finds it held when it comes to apply (after its own listing
 and hashing) stops before it looks inside, with a note and exit status 0. That keeps
@@ -471,13 +478,13 @@ a file at a time in report order, and takes all of a group's inspections before 
 plans or applies any of the group's duplicates. Nothing it reads is kept beyond the
 group.
 
-**One thread, because more would buy little.** The calls wait on the kernel, and a
-scheduled run is a background job, which macOS holds back far more than threads could
-make up for; the priority stays, because a nightly job the user does not notice is
-worth more than a shorter one. Inspecting on threads would cost more processor time
-and memory, and put threads in a program that replaces files. An inspection is a
-function of one path that shares nothing, so the question can be reopened if numbers
-from real runs say otherwise.
+**One thread, at a cost.** Measured at background priority, as the scheduled job
+runs, against the same work on four threads, the inspection takes about 1.5 to 1.7
+times as long on one thread, and the prefilter's listing about 1.9 times. It stays on
+one thread because nobody waits on a nightly job, threads would add processor time,
+memory and concurrency to a program that replaces files, and one thread keeps the
+engine simple. An inspection is a function of one path that shares nothing, so a pool
+can be added later.
 
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.
@@ -695,10 +702,12 @@ the spellings apart select other files than `fclones` does from the scopes as
 given.
 
 The listing runs on one thread. What it saves is the reading of every withheld
-file. The prefilter keeps a record of every clone candidate in memory until it
-has written the withheld sets, and the apply keeps those sets in memory until it
-has merged them into the report, so memory grows with the number of files that
-already share storage.
+file. Until the walk ends the prefilter keeps a record of every directory it
+lists, with the names of the files and subdirectories in it, and the path of
+every clone candidate, so its memory grows with the number of entries under the
+scopes. The apply keeps the withheld sets in memory until it has merged them
+into the report, so its share grows with the number of files that already share
+storage.
 
 ## Reclaim accounting
 

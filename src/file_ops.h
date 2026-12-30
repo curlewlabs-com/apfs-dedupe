@@ -1,8 +1,10 @@
 /*
- * The file-system calls a swap is made of. Each one after the parent
- * directory's open is anchored on a directory descriptor and a name in it,
- * never a path resolved again, so a component swapped for a symlink cannot
- * redirect it. Which failures name a file is in file_ops.c.
+ * The file-system calls a swap is made of. The duplicate is reached by a
+ * name in its parent directory's descriptor and the clone by a name in the
+ * work directory's; the canonical is opened once by its path, refusing a
+ * symlink in any component, and used by its descriptor after. No path is
+ * resolved again, so a component swapped for a symlink cannot redirect a
+ * call. Which failures name a file is in file_ops.c.
  */
 #ifndef FILE_OPS_H
 #define FILE_OPS_H
