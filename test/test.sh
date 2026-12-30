@@ -970,29 +970,29 @@ else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
 
-# The scanner runs between engine invocations, when an upgrade can move opt.
+# Repoint opt during the AC check so an upgrade races startup itself.
 d="$WORK/retargeted-wrapper"
-mkdir -p "$d/empty" "$d/scope"
+mkdir -p "$d/bin" "$d/empty" "$d/scope"
 printf 'duplicate contents\n' >"$d/scope/canon"
 cp "$d/scope/canon" "$d/scope/dup"
 ln -s "$TREE" "$d/opt"
 ln -s "$d/empty" "$d/next"
-cat >"$d/scanner" <<EOF
+cat >"$d/bin/pmset" <<EOF
 #!/bin/sh
 set -eu
 mv -fh "$d/next" "$d/opt"
-exec fclones "\$@"
+printf '%s\n' "Now drawing from 'AC Power'"
 EOF
-chmod +x "$d/scanner"
+chmod +x "$d/bin/pmset"
 rc=0
-dry=$(APFS_DEDUPE_FCLONES="$d/scanner" \
-    "$d/opt/apfs-dedupe.sh" --scope "$d/scope" --min 1 --no-cache 2>&1) || rc=$?
+dry=$(APFS_DEDUPE_FCLONES=fclones PATH="$d/bin:$PATH" \
+    "$d/opt/apfs-dedupe.sh" --require-ac --scope "$d/scope" --min 1 --no-cache 2>&1) || rc=$?
 case "$rc:$dry" in
     0:*"would clone "*)
         if [ "$d/opt" -ef "$d/empty" ]; then
             pass "wrapper: a scan finishes on its original engine after opt moves"
         else
-            fail "wrapper: the scanner did not move opt"
+            fail "wrapper: the AC check did not move opt"
         fi
         ;;
     *) fail "wrapper: a scan lost its engine after opt moved (rc=$rc, got: $dry)" ;;
