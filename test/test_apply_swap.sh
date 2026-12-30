@@ -332,15 +332,12 @@ assert_eq "fault: a quarantine record that grows before it is read: the duplicat
 # The swap goes by the flags of the clone it made, not the inspection's: here
 # the library tells the inspection a compressed canonical is plain, so only
 # the swap's own check, on the clone, leaves its duplicate as it is
-# (test_apply_trees.sh has the pairs, and how a compressed file is found).
-zsource=""
-for app in /Applications/*.app; do
-    found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
-    if [ -n "$found" ] && [ "$(stat -f %d "$found")" = "$(stat -f %d "$WORK")" ]; then
-        zsource=$found
-        break
-    fi
-done
+# (test_apply_trees.sh has the pairs).
+# shellcheck source=test/compressed.sh
+. "$(dirname "$0")/compressed.sh"
+mkdir -p "$WORK/compressed"
+compressed_files "$WORK/compressed" >"$WORK/compressed/files"
+zsource=$(head -n 1 "$WORK/compressed/files")
 fresh
 if [ -n "$zsource" ] && rm -f "$T/a" "$T/b" && cp -c "$zsource" "$T/a" && cp -c "$zsource" "$T/b"; then
     ino=$(stat -f %i "$T/b")

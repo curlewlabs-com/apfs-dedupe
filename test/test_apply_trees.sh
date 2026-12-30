@@ -460,27 +460,14 @@ as_they_were "read-only: a canonical 555 and a duplicate 555" 555 555
 # clone is made from a compressed canonical (dedupe.c says why), and a
 # compressed duplicate of a plain canonical is cloned. Neither the walk nor
 # the inspection can make a compressed file, so the pairs are clones and
-# plain copies of one: ditto compresses a copy of generated text where it
-# can, and failing that an application's compressed file on this volume is
-# used, as test_prefilter.sh does.
-# compressed FILE: UF_COMPRESSED, 0x20 in <sys/stat.h>, is set on it.
-compressed() { [ $(($(stat -f %f "$1") & 32)) -ne 0 ]; }
+# plain copies of one that compressed.sh finds.
+# shellcheck source=test/compressed.sh
+. "$(dirname "$0")/compressed.sh"
 z="$WORK/compressed"
 mkdir -p "$z"
-awk 'BEGIN { for (i = 0; i < 50000; i++) printf "compress me " }' >"$z/text"
-ditto --hfsCompression "$z/text" "$z/source" 2>/dev/null || true
-if ! compressed "$z/source"; then
-    rm -f "$z/source"
-    for app in /Applications/*.app; do
-        found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
-        if [ -n "$found" ] && [ "$(stat -f %d "$found")" = "$(stat -f %d "$z")" ] \
-            && cp -c "$found" "$z/source" 2>/dev/null && compressed "$z/source"; then
-            break
-        fi
-        rm -f "$z/source"
-    done
-fi
-if [ -f "$z/source" ]; then
+compressed_files "$z" >"$z/files"
+zsource=$(head -n 1 "$z/files")
+if [ -n "$zsource" ] && cp -c "$zsource" "$z/source"; then
     t="$z/tree"
     mkdir -p "$t"
     cp -c "$z/source" "$t/mixed-canonical"

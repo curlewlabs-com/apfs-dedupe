@@ -307,13 +307,13 @@ assert_true "walk: a directory holding an entry listed without its type goes to 
 # A compressed clone set is hashed: decmpfs keeps the bytes outside the data
 # stream the clone id names. A control set keeps the scope split. The pair
 # must report a clone count of 2 or more, as many compressed files do not, so
-# that only the compression check stands between it and being withheld. ditto
-# compresses a copy where it cannot clone it; where it clones instead, a file
-# already compressed on this volume (an application's, say) is cloned.
+# that only the compression check stands between it and being withheld: each
+# compressed file compressed.sh finds is tried in turn, since some
+# installers' files clone with a clone count and some do not.
+# shellcheck source=test/compressed.sh
+. "$(dirname "$0")/compressed.sh"
 z="$WORK/compressed"
 mkdir -p "$z"
-# compressed FILE: UF_COMPRESSED, 0x20 in <sys/stat.h>, is set on it.
-compressed() { [ $(($(stat -f %f "$1") & 32)) -ne 0 ]; }
 # compressed_pair SOURCE: $z/z and $z/z2 are clones of SOURCE, both
 # compressed, reporting one clone id with a clone count of 2 or more, so the
 # compression check is all that keeps them from being withheld.
@@ -327,23 +327,13 @@ compressed_pair() {
         *) [ "$_count" -ge 2 ] ;;
     esac
 }
-awk 'BEGIN { for (i = 0; i < 50000; i++) printf "compress me " }' >"$WORK/text"
-ditto --hfsCompression "$WORK/text" "$WORK/text.z"
+compressed_files "$z" >"$WORK/compressed-files"
 pair=""
-if compressed_pair "$WORK/text.z"; then
-    pair=yes
-else
-    # An installer compresses an application's files; some installers' files
-    # clone with a clone count and some do not, so one file of each is tried.
-    for app in /Applications/*.app; do
-        found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
-        if [ -n "$found" ] && [ "$(stat -f %d "$found")" = "$(stat -f %d "$z")" ] \
-            && compressed_pair "$found"; then
-            pair=yes
-            break
-        fi
-    done
-fi
+while [ -z "$pair" ] && IFS= read -r found <&3; do
+    if compressed_pair "$found"; then
+        pair=yes
+    fi
+done 3<"$WORK/compressed-files"
 if [ -n "$pair" ]; then
     body 65536 >"$z/ctl"
     cp -c "$z/ctl" "$z/ctl2"
