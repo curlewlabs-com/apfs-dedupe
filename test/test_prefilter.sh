@@ -393,12 +393,15 @@ done
 # the walk does not flag or prune joins one set behind g/0, which is offered,
 # and the rest of the set is withheld. a/k, Library/k and p/k are withheld,
 # so the directories holding the pruned ones are split, and a directory pruned
-# there is one fclones is not given.
+# there is one fclones is not given. Each pattern's literal text needs more
+# than the scratch directory's random name can hold (a '/' or a long run), so
+# the name never flags g/0: '**/\[x\]/**' needs only "/", "x" and "/", and
+# would flag every file whenever the name held an x.
 g="$WORK/globs"
 mkdir -p "$g"
 awk 'BEGIN { for (i = 0; i < 10; i++) print "same" }' >"$WORK/seed"
 set -- 0 a/k Library/k p/k a/target/x a/targetx/y a/b/target "Library/Mobile Documents/z" "Library/Mobile DocumentsX/z" \
-    p/foo.photoslibrary/w p/foophotoslibrary/w .Trash/v u plain/t plain/sub/s "q/[x]/r" brace/ab/c \
+    p/foo.photoslibrary/w p/foophotoslibrary/w .Trash/v u plain/t plain/sub/s "q[x]/r" brace/ab/c \
     brace/ad/c deep/one/two/three
 for r in "$@"; do
     mkdir -p "$(dirname "$g/$r")"
@@ -418,7 +421,7 @@ kept() {
 # dropped: the files of $WORK/all not in $WORK/kept.
 dropped() { comm -23 "$WORK/all" "$WORK/kept"; }
 set -- '**/target/**' '**/Library/Mobile Documents/**' '**/*.photoslibrary/**' '**/.Trash/**' \
-    'plain/*' '**/\[x\]/**' '**/brace/a{b,c}/**' '**/one/*/three' '*.nothing'
+    'plain/*' '**/q\[x\]/**' '**/brace/a{b,c}/**' '**/one/*/three' '*.nothing'
 kept "$@" >"$WORK/kept"
 for e; do
     set -- "$@" --exclude "$e"
