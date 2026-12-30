@@ -49,7 +49,7 @@ assert_eq "parent: opens the file's directory" "$("$OPS" parent "$d/real/sub/f")
 assert_eq "parent: refuses a symlinked component, naming the parent" \
     "$("$OPS" parent "$d/link/sub/f")" \
     "fail [Errno 62] Too many levels of symbolic links: '$d/link/sub'"
-# The parent is os.path.dirname's, which the skip line names.
+# The parent is the one src/file_ops.h describes, which the skip line names.
 assert_eq "parent: of a bare name is the current directory" \
     "$(cd "$d/plain" && "$OPS" parent f)" "ok $(dev_ino "$d/plain")"
 assert_eq "parent: drops the slashes before the name" \

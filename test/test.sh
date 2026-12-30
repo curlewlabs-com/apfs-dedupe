@@ -191,8 +191,8 @@ case "$err" in
 esac
 # A protected file is skipped before any clone is made. The clone made for a
 # swap takes the duplicate's metadata, flags and ACL included, and a clone of the
-# canonical takes its flags, so the protection that refused the swap used to
-# refuse the clone's removal too, leaving one in the work directory every run.
+# canonical takes its flags, so a clone made first would be refused its removal
+# by the same protection, leaving one in the work directory every run.
 case "$err" in
     *"$d/dup: immutable or undeletable; skipped without cloning"*) pass "fail-safe: an immutable duplicate is skipped with its reason" ;;
     *) fail "fail-safe: an immutable duplicate was not skipped with its reason (got: $err)" ;;
@@ -1317,8 +1317,8 @@ esac
 
 # ---- a run that overlaps another does nothing and says so ----
 # fclones locks its hash database on open, so the second of two runs sharing it
-# failed outright, and two runs over one scope would share its work directory.
-# The cached fclones now starts holding a lock on the cache directory, and a run
+# would fail outright, and two runs over one scope would share its work
+# directory. The cached fclones starts holding a lock on the cache directory, and a run
 # that finds it held stops, changing nothing. The first run here is a real
 # wrapper run whose stub fclones parks mid-hash until released; the wrapper is
 # then killed, so the lock under test is the one fclones holds. Its temp files
