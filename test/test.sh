@@ -1223,10 +1223,10 @@ sync
 cp -c "$d/canon" "$d/dup" # clonefile: dup shares canon's full map, hole included
 # Premise: canon really is multi-extent and the clone's map matches it -- a
 # single-extent file would pass a single-extent check too and prove nothing.
-extents=$("$INJECT/fileops" extents "$d/canon")
-case "$extents|$("$INJECT/fileops" shares "$d/canon" "$d/dup")" in
-    "ok 1|"* | "ok unmapped|"* | *"|ok separate") fail "multi-extent: premise (canon is multi-extent; clone's map matches) (got: $extents)" ;;
-    *) pass "multi-extent: premise (canon is multi-extent; clone's map matches)" ;;
+maps="$("$INJECT/fileops" extents "$d/canon")|$("$INJECT/fileops" shares "$d/canon" "$d/dup")"
+case $maps in
+    "ok "[2-9]"|ok shares" | "ok "[1-9][0-9]*"|ok shares") pass "multi-extent: premise (canon is multi-extent; clone's map matches)" ;;
+    *) fail "multi-extent: premise (canon is multi-extent; clone's map matches) (got: $maps)" ;;
 esac
 ino_before=$(ino "$d/dup")
 out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
