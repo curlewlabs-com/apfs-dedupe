@@ -64,7 +64,4 @@ bool make_swap(struct swap_run *run, const struct path *canonical, int dirfd,
 void settle_swap(struct swap_run *run, struct pending_swap *p, const struct writer_scan *scan,
                  bool reliable);
 
-/* Closes a directory descriptor the run owns; a failure ends the run. */
-void close_dir(int fd);
-
 #endif

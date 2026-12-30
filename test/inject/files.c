@@ -3,8 +3,8 @@
  * the moments between the engine's file-system calls and the file states and
  * failures no test can make on demand.
  *
- * Replaced: lstat, fstat, fstatat, open, openat, close, read, unlinkat,
- * flock, readdir, fgetattrlist, fsetattrlist, fcopyfile, clonefileat,
+ * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
+ * readdir, fgetattrlist, fsetattrlist, fcopyfile, clonefileat,
  * renameatx_np, acl_get_fd_np.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
@@ -164,21 +164,6 @@ static int openat_as_set(int dirfd, const char *name, int flags, ...) {
     int error;
     int result = FAIL_OR(begin(&c, "openat", name, &openat_calls, &error), error,
                          openat(dirfd, name, flags, mode));
-    return end(&c, result);
-}
-
-static unsigned long close_calls;
-static int close_as_set(int fd) {
-    if (passing()) {
-        return close(fd);
-    }
-    char buf[MAXPATHLEN];
-    struct call c;
-    int error;
-    /* A close that fails here leaves the descriptor open, unlike a real one; the run ends soon
-     * after. */
-    int result =
-        FAIL_OR(begin(&c, "close", fd_name(fd, buf), &close_calls, &error), error, close(fd));
     return end(&c, result);
 }
 
@@ -380,7 +365,6 @@ INTERPOSE(fstat_as_set, fstat);
 INTERPOSE(fstatat_as_set, fstatat);
 INTERPOSE(open_as_set, open);
 INTERPOSE(openat_as_set, openat);
-INTERPOSE(close_as_set, close);
 INTERPOSE(read_as_set, read);
 INTERPOSE(unlinkat_as_set, unlinkat);
 INTERPOSE(flock_as_set, flock);

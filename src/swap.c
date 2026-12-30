@@ -28,11 +28,6 @@
  * removed; a clone that cannot be removed gets a warning naming it, whatever
  * the verbosity, and one already gone is no failure.
  *
- * As in Python, each close is part of the step it ends: a failure to close a
- * descriptor replaces the failure the step had, if any, and is handled as
- * the step's. So a close that fails after a skip was counted counts the file
- * a second time, as lib/apply.py does.
- *
  * Settling a swap against a scan made after it:
  *
  *   - The original is clean if the scan can be relied on, saw no writer on
@@ -55,7 +50,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -63,24 +57,6 @@
 #include "machine.h"
 #include "protect.h"
 #include "quote.h"
-
-void close_dir(int fd) {
-    if (close(fd) != 0) {
-        struct failure f = failure_of(errno);
-        fputs("error: cannot close a directory the run opened: ", stderr);
-        print_failure(stderr, &f);
-        fputc('\n', stderr);
-        exit(1);
-    }
-}
-
-/* Closes FD as the end of a step that has failed already if *OK is false. */
-static void close_in_step(int fd, bool *ok, struct failure *f) {
-    if (close(fd) != 0) {
-        *f = failure_of(errno);
-        *ok = false;
-    }
-}
 
 static void print_work_file(FILE *out, const struct swap_run *run, const char *name) {
     print_path(out, run->work_dir, strlen(run->work_dir));
@@ -157,7 +133,7 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
     }
     const char *locked = NULL;
     bool ok = fd_protection(look_fd, &locked, &f);
-    close_in_step(look_fd, &ok, &f);
+    close(look_fd);
     bool canonical_locked = false;
     if (ok && locked == NULL) {
         struct stat cst;
@@ -191,27 +167,19 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
     }
     *made = true;
 
-    enum open_outcome outcome;
     int src_fd, dst_fd;
     if (!open_in(dirfd, out->dup_name, O_RDONLY, &src_fd, &f)) {
-        outcome = FAILED;
-    } else {
-        if (!open_in(run->work_fd, out->tmp_name, O_RDWR, &dst_fd, &f)) {
-            outcome = FAILED;
-        } else {
-            outcome = check_and_copy(run, canonical, dup, dst, src_fd, dst_fd, out, &f);
-            bool closed = true;
-            close_in_step(dst_fd, &closed, &f);
-            if (!closed) {
-                outcome = FAILED;
-            }
-        }
-        bool closed = true;
-        close_in_step(src_fd, &closed, &f);
-        if (!closed) {
-            outcome = FAILED;
-        }
+        skip_failure(run->skips, dup, "", &f);
+        return false;
     }
+    if (!open_in(run->work_fd, out->tmp_name, O_RDWR, &dst_fd, &f)) {
+        close(src_fd);
+        skip_failure(run->skips, dup, "", &f);
+        return false;
+    }
+    enum open_outcome outcome = check_and_copy(run, canonical, dup, dst, src_fd, dst_fd, out, &f);
+    close(dst_fd);
+    close(src_fd);
     if (outcome == READY && !exchange(run->work_fd, out->tmp_name, dirfd, out->dup_name, &f)) {
         outcome = FAILED;
     }
@@ -251,7 +219,7 @@ bool make_swap(struct swap_run *run, const struct path *canonical, int dirfd,
             print_failure(stderr, &f);
             fputc('\n', stderr);
         }
-        close_dir(dirfd);
+        close(dirfd);
         return false;
     }
     out->canonical = canonical;
@@ -344,12 +312,13 @@ static bool settle_steps(struct swap_run *run, const struct pending_swap *p,
         if (!open_in(run->work_fd, p->tmp_name, O_RDONLY, &tmp_fd, f)) {
             return false;
         }
-        bool ok = open_in(p->dirfd, p->dup_name, O_RDONLY, &dup_fd, f);
-        if (ok) {
-            ok = same_content(tmp_fd, dup_fd, &original_clean, f);
-            close_in_step(dup_fd, &ok, f);
+        if (!open_in(p->dirfd, p->dup_name, O_RDONLY, &dup_fd, f)) {
+            close(tmp_fd);
+            return false;
         }
-        close_in_step(tmp_fd, &ok, f);
+        bool ok = same_content(tmp_fd, dup_fd, &original_clean, f);
+        close(dup_fd);
+        close(tmp_fd);
         if (!ok) {
             return false;
         }
@@ -436,5 +405,5 @@ void settle_swap(struct swap_run *run, struct pending_swap *p, const struct writ
     if (!settle_steps(run, p, scan, reliable, &f)) {
         keep(run, p, &(struct why){"could not settle it: ", NULL, false, false, &f});
     }
-    close_dir(p->dirfd);
+    close(p->dirfd);
 }

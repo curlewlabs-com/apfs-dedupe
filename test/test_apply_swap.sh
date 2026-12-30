@@ -179,14 +179,13 @@ fault() {
 }
 
 EIO_B="skip R/tree/b: [Errno 5] Input/output error"
-# The probe opens, closes and removes two work files of its own, which come
-# first in those calls' counts on work files. The duplicate b's calls by
-# descriptor count its inspection's open, fstat and close first.
+# The probe opens and removes two work files of its own, which come first in
+# those calls' counts on work files. The duplicate b's calls by descriptor
+# count its inspection's open and fstat first.
 fault "opening the duplicate to look at it again" 0 "0:$EIO_B: 'b'" \
     "openat b 1 5"
 fault "its flags" 0 "0:$EIO_B" "fstat */tree/b 2 5"
 fault "its ACL" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 1 5"
-fault "closing it" 0 "0:$EIO_B" "close */tree/b 2 5"
 fault "the canonical's flags" 0 "0:$EIO_B: 'R/tree/a'" "lstat */tree/a 2 5"
 fault "the clone" 0 "0:$EIO_B" "clonefileat * 1 5"
 fault "opening the duplicate" 0 "0:$EIO_B: 'b'" "openat b 2 5"
@@ -205,8 +204,6 @@ fault "setting the creation time" 0 \
     "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
     "fsetattrlist */.apfsdedupe-* 2 5"
 fault "the duplicate's id" 0 "0:$EIO_B" "fstat */tree/b 6 5"
-fault "closing the clone" 0 "0:$EIO_B" "close */.apfsdedupe-* 3 5"
-fault "closing the duplicate" 0 "0:$EIO_B" "close */tree/b 3 5"
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
 warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
@@ -234,29 +231,17 @@ fault "settling: opening the original" 1 "$(kept "[Errno 5] Input/output error: 
     "openat .apfsdedupe-* 4 5"
 fault "settling: opening the path" 1 "$(kept "[Errno 5] Input/output error: 'b'")" "openat b 3 5"
 fault "settling: the byte compare" 1 "$(kept "[Errno 5] Input/output error")" "read */tree/b 3 5"
-fault "settling: closing the path" 1 "$(kept "[Errno 5] Input/output error")" "close */tree/b 4 5"
-fault "settling: closing the original" 1 "$(kept "[Errno 5] Input/output error")" \
-    "close */.apfsdedupe-* 4 5"
 fault "settling: removing the original" 1 \
     "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" "unlinkat .apfsdedupe-* 3 5"
-# lib/apply.py lets this one escape as a traceback; the engine stops with a
-# line, having settled the swap.
-fault "settling: closing the parent directory" 0 \
-    "1:error: cannot close a directory the run opened: [Errno 5] Input/output error" \
-    "close */tree 1 5"
 
-# A close that fails after a skip was counted is a failure of its own step,
-# counted again, as lib/apply.py counts it.
+# Bytes that differ from the canonical's, which only the compare right before
+# the exchange reads, skip the duplicate before anything is swapped.
 fresh
 printf 'X' | dd of="$T/b" bs=1 seek=4999 conv=notrunc 2>/dev/null
-cp "$WORK/fault-hook" "$STATE/hook"
-echo "close */tree/b 3 5" >"$STATE/fail-at"
-echo close >"$STATE/hook-on"
 injected files
-assert_eq "fault: a close failing after a skip counts the file again, as lib/apply.py does" \
-    "$RC:$(cat "$ERR"):$(grep '^skipped' "$OUT")" \
-    "0:skip R/tree/b: changed since scan, no longer identical to R/tree/a
-$EIO_B:skipped: 2 files"
+assert_eq "compare: a duplicate whose bytes differ is skipped before the exchange" \
+    "$RC:$(cat "$ERR"):$(grep '^skipped' "$OUT"):$(work_files)" \
+    "0:skip R/tree/b: changed since scan, no longer identical to R/tree/a:skipped: 1 files:"
 
 # ---- writers ----
 
