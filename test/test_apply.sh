@@ -118,9 +118,11 @@ USAGE="usage: apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-secon
                                 [--files-scanned N] < REPORT"
 # Replacing files is lib/apply.py's until the engine's own apply exists; a
 # caller that asks for it must not get a plan and a status of 0 instead.
+# test_apply_start.sh covers the checks it makes first.
 engine --apply --work-dir "$WORK/w"
-assert_eq "options: --apply is refused, and nothing is read or written" "$RC:$(cat "$ERR"):$(cat "$OUT")" \
-    "2:error: this engine's apply only plans so far; --apply is not available in it yet.:"
+assert_eq "options: --apply is refused after its checks, and prints no plan" \
+    "$RC:$(cat "$ERR"):$(cat "$OUT")" \
+    "2:error: the writer probe passed, but this engine cannot replace files yet; --apply is not available in it yet.:"
 for args in "--verb" "--verbose=1" "--shared" "--scan-seconds 1.5" "--scan-seconds" \
     "--files-scanned 1e3" "--files-scanned -5" "--scan-seconds +5" "--scan-seconds 9223372036854775808" "extra" "-v"; do
     # shellcheck disable=SC2086  # each case is split into its words on purpose

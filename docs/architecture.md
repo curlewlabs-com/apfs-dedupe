@@ -23,8 +23,10 @@ that is not on APFS, for the wrapper and, at install time, the installer.
 `fclones`' hash cache, for the wrapper and the uninstall, as described under
 [Re-runs](#re-runs-hashing-only-what-changed). `apply` (`src/apply.c`) is so
 far the apply's dry-run: it prints the plan and summary `lib/apply.py` prints
-for the same report, byte for byte, and refuses `--apply`, so the wrapper
-still runs `lib/apply.py`. The engine reads no file beside
+for the same report, byte for byte. With `--apply` it makes the checks an
+apply starts with, the work directory (`src/work_dir.c`) and the writer probe
+(`src/writer_scan.c`) among them, then refuses, so the wrapper still runs
+`lib/apply.py`. The engine reads no file beside
 itself, and nothing it reads from its environment decides what it trusts, so a
 build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
@@ -63,7 +65,12 @@ shows: `groups` reads `fclones`' report and the prefilter's shared file through
 `src/report.c`, which says how it reads and merges them, and writes the groups
 it read in the shared-groups form, so `test/test_report.sh` can check every
 group the reader returns, where the apply's plan shows only the files it
-would clone, on that build in both of the suite's runs. The engine itself carries no subcommand that only a test uses.
+would clone. `writers` runs one writer scan through `src/writer_scan.c` and
+writes every file and blind spot it found and whether the scan can be relied
+on, where the apply shows only what it decides from them, and `writer` is a
+second process that holds a file open for writing or only for reading, or maps
+one writable, for a scan to find or pass over. The helpers run on that build
+in both of the suite's runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
 from there. A sanitizer build is never installed: it is slower, and its runtime

@@ -1,9 +1,9 @@
 /*
  * apply: reads fclones' JSON report on stdin and, so far, prints the plan of
  * clones a run would make, with its summary on stdout and the run's progress
- * and per-file skips on stderr. Without --apply it changes nothing, and with
- * --apply it refuses: replacing files is still lib/apply.py's, which the
- * wrapper runs.
+ * and per-file skips on stderr. Without --apply it changes nothing. With
+ * --apply it makes the checks an apply starts with, then refuses: replacing
+ * files is still lib/apply.py's, which the wrapper runs.
  *
  * Options, each a whole word with its value as the next argument:
  *
@@ -13,28 +13,48 @@
  *   --scan-seconds N, --files-scanned N
  *                      how long the wrapper's fclones scan took and how many
  *                      files it considered, for the summary's first line
- *   --apply, --work-dir DIR, --report-busy
- *                      the apply's own; accepted, and --apply refused
+ *   --apply            replace files; so far only the checks before the
+ *                      first swap are made, then it refuses
+ *   --work-dir DIR     the private directory an apply works in, required
+ *                      with --apply (see work_dir.c)
+ *   --report-busy      exit 75 rather than 0 when another run holds the work
+ *                      directory; the wrapper's, so it knows nothing was done
+ *
+ * An apply starts, in this order: refusing a macOS before 15, where clonefile
+ * ignores CLONE_NOFOLLOW_ANY and a symlink could redirect a clone; making and
+ * checking the work directory; taking its lock, which keeps a second apply
+ * out of the same scope for as long as this process lives, without waiting;
+ * proving the writer scan works (writer_scan.c); and noting what an earlier
+ * run left in the work directory, which is never removed automatically. Each
+ * failure is one line and status 1.
  *
  * Files are inspected in report order, a whole group before any of its
  * duplicates is planned, on the one thread (docs/architecture.md,
  * "Inspecting files").
  */
+#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sysexits.h>
 
 #include "commands.h"
 #include "dedupe.h"
+#include "failure.h"
 #include "human.h"
 #include "inspect.h"
+#include "machine.h"
 #include "memory.h"
 #include "progress.h"
+#include "quote.h"
 #include "report.h"
 #include "skips.h"
+#include "work_dir.h"
+#include "writer_scan.h"
 
 static const char USAGE[] =
     "usage: apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-seconds N]\n"
@@ -151,6 +171,80 @@ static void print_summary(const struct options *o, const struct report *r, const
     print_skips(stdout, skips);
 }
 
+static int cannot_use_work_dir(const char *work, const struct failure *f) {
+    fputs("error: cannot use work directory ", stderr);
+    print_path(stderr, work, strlen(work));
+    fputs(": ", stderr);
+    print_failure(stderr, f);
+    fputc('\n', stderr);
+    return 1;
+}
+
+/*
+ * The checks an apply makes before it reads the report. Returns the exit
+ * status: each check that fails has its own line, and when all of them pass
+ * the apply still refuses, since replacing files is not here yet. The work
+ * directory's descriptor, and its lock, are held until the process ends.
+ */
+static int start_apply(const struct options *o) {
+    if (macos_major() < 15) {
+        fputs("error: --apply requires macOS 15+ for symlink-safe cloning (CLONE_NOFOLLOW_ANY, "
+              "absent before macOS 15).\n",
+              stderr);
+        return 1;
+    }
+    if (o->work_dir == NULL) {
+        fputs("error: --apply requires --work-dir.\n", stderr);
+        return 1;
+    }
+    const char *work = o->work_dir;
+    struct failure f;
+    int work_fd;
+    if (!open_work_dir(work, &work_fd, &f)) {
+        return cannot_use_work_dir(work, &f);
+    }
+    if (flock(work_fd, LOCK_EX | LOCK_NB) != 0) {
+        /* The errors lib/apply.py caught as BlockingIOError, which flock gives only the first of.
+         */
+        if (errno != EWOULDBLOCK && errno != EALREADY && errno != EINPROGRESS) {
+            f = failure_of(errno);
+            return cannot_use_work_dir(work, &f);
+        }
+        fputs("note: another apfs-dedupe run is applying in this scope (it holds ", stderr);
+        print_path(stderr, work, strlen(work));
+        fputs("); this run did nothing.\n", stderr);
+        return o->report_busy ? EX_TEMPFAIL : 0;
+    }
+    bool works;
+    if (!writer_scan_works(work_fd, &works, &f)) {
+        return cannot_use_work_dir(work, &f);
+    }
+    if (!works) {
+        fputs("error: the writer probe could not verify open file and writable mapping "
+              "detection. Refusing to apply because a swap could lose a writer's data.\n",
+              stderr);
+        return 1;
+    }
+    size_t leftovers;
+    if (!count_entries(work_fd, &leftovers, &f)) {
+        return cannot_use_work_dir(work, &f);
+    }
+    if (leftovers != 0) {
+        fprintf(stderr, "note: %zu file(s) in ", leftovers);
+        print_path(stderr, work, strlen(work));
+        fputs(" were left by an interrupted run or a warning, or belong to a run still in "
+              "progress. They are not deleted automatically: once no apfs-dedupe run is using "
+              "this directory, check them, then remove them. A process that was writing one "
+              "may still hold it open and write more, so leave such a file until that process "
+              "has released it (lsof on the file is one way to look for holders).\n",
+              stderr);
+    }
+    fputs("error: the writer probe passed, but this engine cannot replace files yet; --apply is "
+          "not available in it yet.\n",
+          stderr);
+    return 2;
+}
+
 int apply(int argc, char **argv) {
     struct options o;
     if (!parse_options(argc, argv, &o)) {
@@ -158,10 +252,7 @@ int apply(int argc, char **argv) {
         return 2;
     }
     if (o.apply) {
-        fputs("error: this engine's apply only plans so far; --apply is not available in it "
-              "yet.\n",
-              stderr);
-        return 2;
+        return start_apply(&o);
     }
     /* The per-file lines are written in pieces; a line at a time keeps each whole. */
     setvbuf(stderr, NULL, _IOLBF, 0);
