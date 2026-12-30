@@ -283,9 +283,9 @@ if [ "$MODE" = user ] && [ "$INSTALLER_UID" -eq 0 ]; then
     exit 1
 fi
 
+HERE=$(cd -- "$HERE" && pwd)
 if [ "$MODE" = user ]; then
     export PATH="$CALLER_PATH"
-    HERE=$(cd -- "$HERE" && pwd)
 fi
 
 # Per-user agent (default) vs all-users daemon (--system) differ in launchd
@@ -561,6 +561,7 @@ system_install_failed() {
         echo "error: the system install failed; could not confirm the job is unloaded." >&2
     fi
     rm -f "$PLIST" || echo "error: could not remove the plist: $PLIST" >&2
+    rm -rf "$RUNTIME" || echo "error: could not remove the runtime directory: $RUNTIME" >&2
     echo "       Run the install command again." >&2
 }
 
