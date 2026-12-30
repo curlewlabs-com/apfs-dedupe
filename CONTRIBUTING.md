@@ -45,8 +45,13 @@ inspection, `test/test_prefilter.py`, which covers the clone-id prefilter, and
 `test/test_report.sh`, which covers how the engine's reader takes `fclones`'
 report and the prefilter's shared file, `test/test_apply.sh`, which checks
 the engine's dry-run against `lib/apply.py`, `test/test_apply_start.sh`,
-which covers the checks the engine's apply makes before its first swap, and
-`test/test_file_ops.sh`, which covers the file operations a swap is made of.
+which covers the checks the engine's apply makes before its first swap,
+`test/test_file_ops.sh`, which covers the file operations a swap is made of,
+`test/test_apply_paired.sh`, which applies the engine and `lib/apply.py` to
+two identical trees and compares what each prints and leaves, and
+`test/test_apply_swap.sh`, which covers the engine's swaps with a call
+failing at each step, writers arriving at each moment, scans that cannot be
+relied on, and the bounds of a batch.
 The integration test needs **macOS 15+** (it exercises real `clonefile` /
 `CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), Python
 3.12 or newer as `python3` (`brew install python`), and Apple's Command Line

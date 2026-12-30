@@ -1,0 +1,785 @@
+#!/bin/sh
+# What the compiled engine's apply does from its first swap to the end of a
+# run, in the cases that need a library from test/inject: a call that fails
+# at each step of one swap and of its settlement, writers that arrive at each
+# moment a swap has, scans that cannot be relied on, and the bounds of a
+# batch. test_apply_paired.sh covers the cases that need no injection,
+# against lib/apply.py.
+#
+# A swap displaces a user's file, so each case guards a way it could lose
+# what the file held: a failure that leaves the duplicate changed or a file
+# of the run's beside it, a writer whose write lands in a file the run then
+# deletes, a scan that missed a writer and still let a swap stand, or a
+# batch that waits past its bounds holding swaps unsettled. The texts each
+# case expects are lib/apply.py's for the same event.
+#
+# Run by test/test.sh: sh test/test_apply_swap.sh ENGINE BUILT, the engine
+# under test and the directory holding the built libraries and test helpers.
+# shellcheck disable=SC2016  # hook lines carry the hook's own $1..$4, unexpanded
+set -eu
+
+ENGINE=$1
+BUILT=$2
+WORK=$(mktemp -d /private/tmp/apfsdedupe-swap.XXXXXX)
+# shellcheck disable=SC2329  # invoked indirectly via the trap below
+cleanup() {
+    exec 7>&- 2>/dev/null || true
+    chflags -R nouchg "$WORK" 2>/dev/null || true
+    chmod -R -N "$WORK" 2>/dev/null || true
+    chmod -R u+rwx "$WORK" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+FAILED=0
+pass() { printf 'PASS: %s\n' "$1"; }
+fail() {
+    printf 'FAIL: %s\n' "$1"
+    FAILED=1
+}
+assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
+    if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
+}
+
+head -c 5000 /dev/urandom >"$WORK/content"
+printf 'NEW' >"$WORK/new"
+
+# fresh [DUP...]: a new run directory $R: the tree $T holding the canonical a
+# and the duplicates DUP (b by default), each a copy of a, with metadata of
+# its own the swap must carry over; the report on them in $IN; an empty state
+# directory $STATE; the work directory $W, not made yet. Each duplicate's
+# snapshot line, less its storage, is kept in $R/before.DUP.
+RUN=0
+fresh() {
+    RUN=$((RUN + 1))
+    R="$WORK/run$RUN"
+    T="$R/tree"
+    W="$R/work"
+    STATE="$R/state"
+    IN="$R/in"
+    OUT="$R/out"
+    ERR="$R/err"
+    mkdir -p "$T" "$STATE"
+    cat "$WORK/content" >"$T/a"
+    [ $# -gt 0 ] || set -- b
+    files="\"$T/a\""
+    for d in "$@"; do
+        cat "$WORK/content" >"$T/$d"
+        chmod 640 "$T/$d"
+        xattr -w user.note "the duplicate's own" "$T/$d"
+        chflags hidden "$T/$d"
+        chmod +a "everyone allow read" "$T/$d"
+        touch -t 202401020304.05 "$T/$d"
+        files="$files,\"$T/$d\""
+    done
+    printf '{"groups":[{"files":[%s]}]}' "$files" >"$IN"
+    for d in "$@"; do
+        meta "$d" >"$R/before.$d"
+    done
+}
+
+# meta DUP: DUP's snapshot line in $T, less which files share its storage.
+meta() { "$BUILT/snapshot" "$T" | grep "^'$1' " | sed 's/ share=.*//'; }
+
+# injected LIBS ARGS...: the engine's apply --apply --verbose on $IN with the
+# libraries LIBS (names in test/inject, separated by spaces) loaded and $STATE
+# as their state, into $OUT and $ERR, status in RC. The streams are then
+# written with $R as R, each random work-file name as NAME, and without the
+# lines that change between runs: the inspection line, and the note on the
+# processes a run without root could not read.
+injected() {
+    libs=''
+    for lib in $1; do
+        libs="$libs${libs:+:}$BUILT/$lib.dylib"
+    done
+    shift
+    RC=0
+    DYLD_INSERT_LIBRARIES="$libs" INJECT_STATE="$STATE" "$ENGINE" apply --apply --verbose \
+        --work-dir "$W" "$@" <"$IN" >"$OUT.raw" 2>"$ERR.raw" || RC=$?
+    for stream in "$OUT" "$ERR"; do
+        sed -e "s|$R|R|g" -e 's/\.apfsdedupe-[0-9a-f]\{32\}/.apfsdedupe-NAME/g' "$stream.raw" \
+            | grep -v -e '^checking [0-9]* files' -e '^note: not running as root' \
+                -e '^      A file one of them' >"$stream" || true
+    done
+}
+
+# names DIR: the names in DIR, one line, in order.
+# shellcheck disable=SC2012  # every name is the test's or the run's own, plain ASCII
+names() { ls -A "$1" | tr '\n' ' ' | sed 's/ $//'; }
+
+# work_files: the names in $W.
+work_files() { names "$W"; }
+
+# kept_named LABEL: the one file in $W is the one the warning names.
+kept_named() {
+    named=$(grep '^warning: ' "$ERR.raw" | grep -o '\.apfsdedupe-[0-9a-f]\{32\}' | head -n 1)
+    assert_eq "$1: the warning names the file left in the work directory" "$named" "$(work_files)"
+}
+
+# ---- a failure at each step of one swap and of its settlement ----
+
+# The fault hook: each line of the state file fail-at, "FUNCTION PATTERN K
+# ERRNO", fails the Kth call of FUNCTION whose NAME (inject.h) matches the
+# shell pattern PATTERN, with ERRNO; seen.LINE counts those calls.
+cat >"$WORK/fault-hook" <<'EOF'
+line=0
+while read -r fn pattern k err; do
+    line=$((line + 1))
+    [ "$2" = "$fn" ] || continue
+    case $4 in
+    $pattern) ;;
+    *) continue ;;
+    esac
+    if [ "$1" = before ]; then
+        n=$(($(cat "$INJECT_STATE/seen.$line" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$INJECT_STATE/seen.$line"
+        if [ "$n" = "$k" ]; then echo "$err" >"$INJECT_STATE/$fn-errno"; fi
+    else
+        rm -f "$INJECT_STATE/$fn-errno"
+    fi
+done <"$INJECT_STATE/fail-at"
+exit 0
+EOF
+
+# fault LABEL WORK DUP_STATE EXPECTED FAULT...: a run on a fresh tree with
+# each FAULT ("FUNCTION PATTERN K ERRNO") made. Then: every fault was reached;
+# stderr is EXPECTED; the tree holds a and b only; b's bytes are a's and its
+# metadata what it was before the run; and $W holds WORK files, the one a
+# warning names if there is one. The calls each case counts are listed in
+# the order the engine makes them, in swap.c.
+fault() {
+    label=$1
+    want_work=$2
+    want_err=$3
+    shift 3
+    fresh
+    cp "$WORK/fault-hook" "$STATE/hook"
+    : >"$STATE/fail-at"
+    for f in "$@"; do
+        echo "$f" >>"$STATE/fail-at"
+        echo "${f%% *}" >>"$STATE/hook-on"
+    done
+    injected files
+    line=0
+    reached=yes
+    for f in "$@"; do
+        line=$((line + 1))
+        k=${f#* * }
+        k=${k%% *}
+        [ "$(cat "$STATE/seen.$line" 2>/dev/null || echo 0)" -ge "$k" ] || reached=no
+    done
+    assert_eq "fault: $label: the call was made, and failed" "$reached" yes
+    assert_eq "fault: $label: reported as lib/apply.py reports it" "$RC:$(cat "$ERR")" "$want_err"
+    assert_eq "fault: $label: the duplicate's bytes and metadata are as they were, alone beside a" \
+        "$(names "$T") $(cmp -s "$T/a" "$T/b" && echo same):$(meta b)" \
+        "a b same:$(cat "$R/before.b")"
+    assert_eq "fault: $label: the work directory holds what the run says" \
+        "$(work_files | wc -w | tr -d ' ')" "$want_work"
+    if [ "$want_work" = 1 ]; then kept_named "fault: $label"; fi
+}
+
+EIO_B="skip R/tree/b: [Errno 5] Input/output error"
+# The probe opens, closes and removes two work files of its own, which come
+# first in those calls' counts on work files. The duplicate b's calls by
+# descriptor count its inspection's open, fstat and close first.
+fault "opening the duplicate to look at it again" 0 "0:$EIO_B: 'b'" \
+    "openat b 1 5"
+fault "its flags" 0 "0:$EIO_B" "fstat */tree/b 2 5"
+fault "its ACL" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 1 5"
+fault "closing it" 0 "0:$EIO_B" "close */tree/b 2 5"
+fault "the canonical's flags" 0 "0:$EIO_B: 'R/tree/a'" "lstat */tree/a 2 5"
+fault "the clone" 0 "0:$EIO_B" "clonefileat * 1 5"
+fault "opening the duplicate" 0 "0:$EIO_B: 'b'" "openat b 2 5"
+fault "opening the clone" 0 "0:$EIO_B: '.apfsdedupe-NAME'" "openat .apfsdedupe-* 3 5"
+fault "the duplicate's identity" 0 "0:$EIO_B" "fstat */tree/b 3 5"
+fault "the byte compare" 0 "0:$EIO_B" "read */tree/b 1 5"
+fault "the last protection check" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 2 5"
+fault "the metadata copy" 0 "0:$EIO_B" "fcopyfile * 1 5"
+fault "reading the creation time" 0 "0:$EIO_B" "fgetattrlist */tree/b 1 5"
+# The metadata copy sets attributes on the clone itself before the engine
+# sets its creation time.
+fault "setting the creation time, refused" 0 \
+    "0:skip R/tree/b: [Errno 13] cannot set the creation time: Permission denied; left as it is" \
+    "fsetattrlist */.apfsdedupe-* 2 13"
+fault "setting the creation time" 0 \
+    "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
+    "fsetattrlist */.apfsdedupe-* 2 5"
+fault "the duplicate's id" 0 "0:$EIO_B" "fstat */tree/b 6 5"
+fault "closing the clone" 0 "0:$EIO_B" "close */.apfsdedupe-* 3 5"
+fault "closing the duplicate" 0 "0:$EIO_B" "close */tree/b 3 5"
+fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
+fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
+warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
+    "renameatx_np * 1 5" "unlinkat .apfsdedupe-* 3 1"
+
+# After the exchange the path holds the clone, which carries the duplicate's
+# metadata, and the original waits in the work directory.
+kept() {
+    printf '0:warning: R/tree/b: could not settle it: %s. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.\nskip R/tree/b: could not settle it: %s' "$1" "$1"
+}
+fault "settling: the original's id" 1 "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" \
+    "fstatat .apfsdedupe-* 1 5"
+fault "settling: the path's id" 1 "$(kept "[Errno 5] Input/output error: 'b'")" "fstatat b 1 5"
+fault "settling: opening the original" 1 "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" \
+    "openat .apfsdedupe-* 4 5"
+fault "settling: opening the path" 1 "$(kept "[Errno 5] Input/output error: 'b'")" "openat b 3 5"
+fault "settling: the byte compare" 1 "$(kept "[Errno 5] Input/output error")" "read */tree/b 3 5"
+fault "settling: closing the path" 1 "$(kept "[Errno 5] Input/output error")" "close */tree/b 4 5"
+fault "settling: closing the original" 1 "$(kept "[Errno 5] Input/output error")" \
+    "close */.apfsdedupe-* 4 5"
+fault "settling: removing the original" 1 \
+    "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" "unlinkat .apfsdedupe-* 3 5"
+# lib/apply.py lets this one escape as a traceback; the engine stops with a
+# line, having settled the swap.
+fault "settling: closing the parent directory" 0 \
+    "1:error: cannot close a directory the run opened: [Errno 5] Input/output error" \
+    "close */tree 1 5"
+
+# A close that fails after a skip was counted is a failure of its own step,
+# counted again, as lib/apply.py counts it.
+fresh
+printf 'X' | dd of="$T/b" bs=1 seek=4999 conv=notrunc 2>/dev/null
+cp "$WORK/fault-hook" "$STATE/hook"
+echo "close */tree/b 3 5" >"$STATE/fail-at"
+echo close >"$STATE/hook-on"
+injected files
+assert_eq "fault: a close failing after a skip counts the file again, as lib/apply.py does" \
+    "$RC:$(cat "$ERR"):$(grep '^skipped' "$OUT")" \
+    "0:skip R/tree/b: changed since scan, no longer identical to R/tree/a
+$EIO_B:skipped: 2 files"
+
+# ---- writers ----
+
+# Every writer here gets its standard input from a fifo the test holds open
+# on descriptor 7, and leaves, writing if its mode does, when that closes.
+open_writers() {
+    mkfifo "$R/w.in"
+    exec 7<>"$R/w.in"
+}
+end_writers() {
+    exec 7>&-
+    wait
+}
+
+# start MODE FILE, in a hook: a writer, in place when the hook returns.
+cat >"$WORK/start" <<'EOF'
+out="$R/w.out.${2##*/}"
+mkfifo "$out"
+"$BUILT/writer" "$1" "$2" <"$R/w.in" >"$out" 7>&- &
+read -r _ <"$out"
+EOF
+export BUILT
+
+# A duplicate already open for writing is left to its writer, whose later
+# write lands at the path.
+fresh
+open_writers
+mkfifo "$R/w.out"
+"$BUILT/writer" append "$T/b" <"$R/w.in" >"$R/w.out" 7>&- &
+read -r _ <"$R/w.out"
+ino=$(stat -f %i "$T/b")
+injected ""
+end_writers
+assert_eq "writer: one holding the duplicate open for writing keeps it, and its write lands" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(tail -c 3 "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: open for writing by another process:$ino:NEW:"
+
+# A process holding the duplicate open only for reading writes nothing, and
+# does not stop the swap.
+fresh
+open_writers
+mkfifo "$R/w.out"
+"$BUILT/writer" read "$T/b" <"$R/w.in" >"$R/w.out" 7>&- &
+read -r _ <"$R/w.out"
+ino=$(stat -f %i "$T/b")
+injected ""
+end_writers
+assert_eq "writer: one holding the duplicate open only for reading does not stop the swap" \
+    "$RC:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files)" \
+    "0::swapped:"
+# The run made two scans, the look and the batch's, and the note counts each
+# process it could not read once: no more than the processes there are, with
+# room for those started during the run.
+if [ "$(id -u)" != 0 ]; then
+    unread=$(sed -n 's/^note: not running as root, so \([0-9]*\) processes.*/\1/p' "$OUT.raw")
+    if [ -n "$unread" ] && [ "$unread" -le $(($(ps -A -o pid= | wc -l) + 20)) ]; then
+        pass "unread: the note counts each process it could not read once ($unread)"
+    else
+        fail "unread: the note counts more processes than there are ($unread)"
+    fi
+fi
+
+# A writer with the file mapped writable and its descriptor closed can still
+# write; only the look, which walks memory maps, sees it.
+fresh
+open_writers
+mkfifo "$R/w.out"
+"$BUILT/writer" scribble "$T/b" <"$R/w.in" >"$R/w.out" 7>&- &
+read -r _ <"$R/w.out"
+ino=$(stat -f %i "$T/b")
+injected ""
+end_writers
+assert_eq "writer: one mapping the duplicate writable, its descriptor closed, keeps it" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: open for writing by another process:$ino:NEW:"
+
+# One that opens the duplicate after the look, just before the exchange,
+# holds the original: the swap is put back, and its write lands at the path.
+fresh
+open_writers
+ino=$(stat -f %i "$T/b")
+cat >"$STATE/hook" <<EOF
+R='$R'
+[ "\$1 \$2 \$3" = "before renameatx_np 1" ] && . "$WORK/start" append "$T/b"
+exit 0
+EOF
+echo renameatx_np >"$STATE/hook-on"
+injected files
+end_writers
+assert_eq "writer: one arriving just before the exchange gets the original back, and its write" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(tail -c 3 "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: changed or held open during the swap; restored:$ino:NEW:"
+
+# One that opens the path just after the exchange holds the clone, which the
+# swap leaves there: the swap stands, and the write lands at the path.
+fresh
+open_writers
+ino=$(stat -f %i "$T/b")
+cat >"$STATE/hook" <<EOF
+R='$R'
+[ "\$1 \$2 \$3" = "after renameatx_np 1" ] && . "$WORK/start" append "$T/b"
+exit 0
+EOF
+echo renameatx_np >"$STATE/hook-on"
+injected files
+end_writers
+assert_eq "writer: one arriving just after the exchange keeps the clone, and its write lands" \
+    "$RC:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(tail -c 3 "$T/b"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
+    "0::swapped:NEW::1 files"
+
+# The original written before the exchange and the clone opened after it:
+# the original is put back, and the clone, which its writer may still write
+# to, is kept and named.
+fresh
+open_writers
+cat >"$STATE/hook" <<EOF
+R='$R'
+case "\$1 \$2 \$3" in
+"before renameatx_np 1") printf X >>"$T/b" ;;
+"after renameatx_np 1") . "$WORK/start" append "$T/b" ;;
+esac
+exit 0
+EOF
+echo renameatx_np >"$STATE/hook-on"
+injected files
+end_writers
+kept_file="$W/$(work_files)"
+assert_eq "writer: on the clone after a changed original, the original is put back and the clone kept" \
+    "$RC:$(cat "$ERR"):$(tail -c 1 "$T/b"):$(tail -c 3 "$kept_file"):$(head -c 5000 "$kept_file" | cmp -s - "$T/a" && echo clone)" \
+    "0:warning: R/tree/b: the original was put back, and a process had the clone open for writing. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the original was put back, and a process had the clone open for writing:X:NEW:clone"
+kept_named "writer: on the clone after a changed original"
+
+# ---- the path or the original changing around the exchange ----
+
+# content FILE: what FILE holds: "a" for the canonical's bytes, NEW, or
+# "other".
+content() {
+    if cmp -s "$1" "$T/a"; then
+        echo a
+    elif cmp -s "$1" "$WORK/new"; then
+        echo NEW
+    else
+        echo other
+    fi
+}
+
+# changed LABEL HOOK_CASE...: a run whose hook does each "WHEN FUNCTION N)
+# ACTION" given, in which $T, $W and $R are this run's and $NEW holds NEW;
+# LABEL names the case where it is called.
+changed() {
+    shift
+    fresh
+    {
+        printf "T='%s' W='%s' R='%s' NEW='%s'\n" "$T" "$W" "$R" "$WORK/new"
+        printf 'case "$1 $2 $3" in\n'
+        for c in "$@"; do printf '%s ;;\n' "$c"; done
+        printf 'esac\nexit 0\n'
+    } >"$STATE/hook"
+    printf '%s\n' lstat openat clonefileat renameatx_np fstatat >"$STATE/hook-on"
+    injected files
+}
+
+changed "the directory at the exchange" '"before renameatx_np 1") ls -A "$T" | tr "\n" " " >"$R/listing"'
+assert_eq "change: at the exchange, the duplicate's directory holds nothing of the run's" \
+    "$RC:$(cat "$R/listing")" "0:a b "
+
+# The calls these cases count: lstat 1 and 2 inspect a and b, 3 is b's fresh
+# look and 4 the canonical's check in the swap; openat 1 and 2 are the
+# probe's, 3 the look at b in the swap and 4 the open of b the swap copies
+# from.
+
+changed "replaced after inspection" '"before lstat 3") rm "$T/b"; cat "$T/a" >"$T/b"'
+assert_eq "change: a file saved over the duplicate after its inspection is judged afresh, and swapped" \
+    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" "0:::1 files"
+
+changed "linked after inspection" '"before lstat 3") ln "$T/b" "$R/elsewhere"'
+assert_eq "change: a link made after inspection is found by the fresh look" \
+    "$RC:$(cat "$ERR"):$(work_files)" \
+    "0:skip R/tree/b: hard-linked (2 links); cloning would break the link and reclaim nothing:"
+
+changed "the canonical locked" '"before lstat 4") chflags uchg "$T/a"'
+assert_eq "change: a canonical made immutable after inspection stops the swap before the clone" \
+    "$RC:$(cat "$ERR"):$(work_files)" \
+    "0:skip R/tree/b: its canonical R/tree/a is now immutable or undeletable; skipped without cloning:"
+
+changed "replaced after the look" '"before openat 4") rm "$T/b"; cat "$T/a" >"$T/b"'
+assert_eq "change: a file saved over the duplicate after the swap's look is left as it is" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: replaced since it was checked; left as it is:a:"
+
+changed "locked after the look" '"before clonefileat 1") chflags uchg "$T/b"'
+assert_eq "change: a duplicate made immutable after the swap's look is left as it is" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: immutable or undeletable; left as it is:a:"
+
+changed "replaced before the exchange" '"before renameatx_np 1") rm "$T/b"; cat "$NEW" >"$T/b"'
+assert_eq "change: a file saved over the duplicate just before the exchange is put back" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: changed or held open during the swap; restored:NEW:"
+
+changed "written in place before the exchange" \
+    '"before renameatx_np 1") printf NEW | dd of="$T/b" conv=notrunc 2>/dev/null'
+assert_eq "change: a write in place just before the exchange is put back at the path" \
+    "$RC:$(cat "$ERR"):$(head -c 3 "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: changed or held open during the swap; restored:NEW:"
+
+changed "replaced after the exchange" '"after renameatx_np 1") rm "$T/b"; cat "$NEW" >"$T/b"'
+assert_eq "change: a file saved over the clone stays, and the swap is not counted" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
+    "0:skip R/tree/b: written after the swap; left as written:NEW::0 files"
+
+changed "both changed after the exchange" \
+    '"after renameatx_np 1") rm "$T/b"; cat "$NEW" >"$T/b"; f=$(echo "$W"/.apfsdedupe-*); printf X >>"$f"'
+assert_eq "change: with both sides changed, the save stays and the original is kept" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(tail -c 1 "$W"/.apfsdedupe-*)" \
+    "0:warning: R/tree/b: the path changed during the swap, and the original changed. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the path changed during the swap, and the original changed:NEW:X"
+kept_named "change: with both sides changed"
+
+# A save over the path between settlement's first look at it (fstatat call
+# 2, after the original's) and its compare: the compare reads the save, and
+# the original is kept rather than removed.
+changed "saved during settlement" '"after fstatat 2") rm "$T/b"; cat "$NEW" >"$T/b"'
+assert_eq "change: a save during settlement stays at the path, and the original is kept" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(content "$W"/.apfsdedupe-*)" \
+    "0:warning: R/tree/b: the path changed during settlement, and the original was kept. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the path changed during settlement, and the original was kept:NEW:a"
+kept_named "change: a save during settlement"
+
+# The bytes of the original changed in place after the exchange with its
+# inode, size and modification time as they were, so only the compare can
+# see it; the test checks that the id was kept.
+changed "the original's bytes, its id unchanged" \
+    '"after renameatx_np 1") f=$(echo "$W"/.apfsdedupe-*); stat -f "%i %Fm %z" "$f" >"$R/id.before"; touch -r "$f" "$R/when"; printf NEW | dd of="$f" conv=notrunc 2>/dev/null; touch -m -r "$R/when" "$f"; stat -f "%i %Fm %z" "$f" >"$R/id.after"'
+assert_eq "change: bytes changed with the id kept are found by the compare and put back" \
+    "$RC:$(cat "$ERR"):$(head -c 3 "$T/b"):$(work_files):$(cmp -s "$R/id.before" "$R/id.after" && echo same-id)" \
+    "0:skip R/tree/b: changed or held open during the swap; restored:NEW::same-id"
+
+# ---- faults in putting a swap back ----
+
+# rollback LABEL WORK FAULT: the original written in place before the
+# exchange, so settlement puts it back, with FAULT made.
+rollback() {
+    fresh
+    cp "$WORK/fault-hook" "$STATE/fault"
+    cat >"$STATE/hook" <<EOF
+[ "\$1 \$2 \$3" = "before renameatx_np 1" ] && printf X >>"$T/b"
+. "\$INJECT_STATE/fault" "\$@"
+EOF
+    echo "$3" >"$STATE/fail-at"
+    printf '%s\n' renameatx_np "${3%% *}" | sort -u >"$STATE/hook-on"
+    injected files
+    assert_eq "put back: $1: kept, and reported as lib/apply.py reports it" \
+        "$RC:$(work_files | wc -w | tr -d ' '):$(grep -c '^warning: R/tree/b: could not settle it: \[Errno 5\]' "$ERR")" \
+        "0:$2:1"
+}
+rollback "sampling the path again" 1 "fstatat b 2 5"
+assert_eq "put back: sampling the path again: the path still holds the clone" \
+    "$(cmp -s "$T/a" "$T/b" && echo clone)" clone
+rollback "the exchange back" 1 "renameatx_np * 2 5"
+assert_eq "put back: the exchange back: the path still holds the clone" \
+    "$(cmp -s "$T/a" "$T/b" && echo clone)" clone
+rollback "the clone's id" 1 "fstatat .apfsdedupe-* 2 5"
+assert_eq "put back: the clone's id: the original is back, and the clone kept" \
+    "$(tail -c 1 "$T/b"):$(cmp -s "$T/a" "$W"/.apfsdedupe-* && echo clone)" "X:clone"
+rollback "removing the clone" 1 "unlinkat .apfsdedupe-* 3 5"
+assert_eq "put back: removing the clone: the original is back, and the clone kept" \
+    "$(tail -c 1 "$T/b"):$(cmp -s "$T/a" "$W"/.apfsdedupe-* && echo clone)" "X:clone"
+
+# nth WHEN FILE K ACTION: a hook line doing ACTION just WHEN (before or
+# after) the Kth lstat of FILE. A file's first lstat is its inspection, and
+# a duplicate's second its fresh look before its swap.
+nth() {
+    counter="$R/n.$1.${2##*/}"
+    printf 'if [ "$1 $2 $4" = "%s lstat %s" ]; then n=$(($(cat "%s" 2>/dev/null || echo 0) + 1)); echo "$n" >"%s"; if [ "$n" = %s ]; then %s; fi; fi\n' \
+        "$1" "$2" "$counter" "$counter" "$3" "$4"
+}
+
+# ---- scans that cannot be relied on ----
+
+# AS_ROOT, in a hook: from here on, the process table as root sees it,
+# every process readable. Set once the work directory has passed its checks,
+# which would refuse one owned by another user than root.
+AS_ROOT='[ "$1 $2 $3" = "after flock 1" ] && echo 0 >"$INJECT_STATE/euid" && : >"$INJECT_STATE/as-root"'
+
+# As root, a batch's scan that could not read one process, a process of the
+# test's own: each swap in it is put back, its clone kept since nothing showed
+# it unwritten, the duplicates after it are not tried, the report names the
+# process, and the run exits 71. The process turns unreadable at c's fresh
+# look, after b's swap, and the clock moves there, so d finds the batch due.
+fresh b c d
+open_writers
+printf 'idle' >"$R/idle"
+mkfifo "$R/w.out"
+"$BUILT/writer" read "$R/idle" <"$R/w.in" >"$R/w.out" 7>&- &
+read -r idle_pid <"$R/w.out"
+{
+    echo "$AS_ROOT"
+    nth after "$T/c" 2 "echo $idle_pid >'$STATE/blind-pid'; echo 250000000 >'$STATE/clock'"
+    echo "exit 0"
+} >"$STATE/hook"
+printf '%s\n' flock lstat >"$STATE/hook-on"
+ino=$(stat -f %i "$T/b")
+injected "files procs clock"
+end_writers
+assert_eq "unreliable: as root, a process the batch's scan cannot read stops the run with 71" \
+    "$RC:$(cat "$ERR")" \
+    "71:warning: a scan for open files could not be relied on, so this run replaces no more files. Each file it swapped and cannot verify is put back or kept, with a warning naming what to check, and the summary says what could not be checked.
+warning: R/tree/b: the original was put back, and processes could not be checked for writers to the clone. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the original was put back, and processes could not be checked for writers to the clone
+warning: R/tree/c: the original was put back, and processes could not be checked for writers to the clone. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/c: the original was put back, and processes could not be checked for writers to the clone
+skip R/tree/d: not swapped: the run stopped replacing files"
+assert_eq "unreliable: the report names the process and what was left" \
+    "$(sed -n '/^warning: a scan/,$p' "$OUT")" \
+    "warning: a scan for open files could not be relied on, so this run stopped replacing files:
+  pid $idle_pid (writer): Operation not permitted
+  Each swap it could not verify has a warning above naming a file in the work directory to check, and 1 more files were left as they were, so this run may have reclaimed less.
+  This should not happen. A failure that keeps happening is worth investigating: please report it with the lines above."
+assert_eq "unreliable: the originals are back at their paths, the clones kept, d untouched" \
+    "$(stat -f %i "$T/b"):$(work_files | wc -w | tr -d ' '):$(meta d | cmp -s - "$R/before.d" && echo same)" \
+    "$ino:2:same"
+
+# A look as root that cannot read any process's memory map: nothing is
+# swapped, and the report lists the first processes and counts the rest.
+fresh b c
+# lstat call 3 is the inspection of c, after the probe and before the look.
+cat >"$STATE/hook" <<EOF
+$AS_ROOT
+[ "\$1 \$2 \$3" = "before lstat 3" ] && echo 1 >"$STATE/maps-errno"
+exit 0
+EOF
+printf '%s\n' flock lstat >"$STATE/hook-on"
+ino=$(stat -f %i "$T/b")
+injected "files procs"
+assert_eq "unreliable: as root, a look that cannot read memory maps swaps nothing, and exits 71" \
+    "$RC:$(grep -c '^skip .*: not swapped: the run stopped replacing files$' "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
+    "71:2:$ino:"
+listed=$(sed -n 's/^  pid \([0-9]*\) .*/\1/p' "$OUT")
+assert_eq "unreliable: the processes are listed in pid order" "$listed" "$(echo "$listed" | sort -n)"
+assert_eq "unreliable: the report shows the first processes and counts the rest" \
+    "$(grep -c '^  pid [0-9]* (.*): cannot read its memory map: Operation not permitted$' "$OUT"):$(grep -c '^  \.\.\.and [1-9][0-9]* more$' "$OUT")" \
+    "20:1"
+
+# Without root, a batch's scan that cannot list processes at all.
+fresh
+cat >"$STATE/hook" <<EOF
+[ "\$1 \$2 \$3" = "after renameatx_np 1" ] && echo 12 >"$STATE/list-errno"
+exit 0
+EOF
+echo renameatx_np >"$STATE/hook-on"
+injected "files procs"
+assert_eq "unreliable: a process list that fails stops the run with 71, and says why" \
+    "$RC:$(grep -c '^warning: R/tree/b: the original was put back, and processes could not be checked' "$ERR"):$(sed -n '2p' "$OUT.raw" | sed -n '/^warning: a scan/p' | wc -l | tr -d ' '):$(grep -x '  could not list processes: Cannot allocate memory' "$OUT")" \
+    "71:1:0:  could not list processes: Cannot allocate memory"
+
+# ---- the bounds of a batch ----
+
+# Settled once its oldest swap has waited a quarter of a second, before the
+# next duplicate is tried. The clock moves at c's fresh look, after b's swap
+# and before c's, and d's fresh look counts the swaps still pending: none,
+# and not a nanosecond sooner, both.
+for at in 249999999:2 250000000:0; do
+    fresh b c d
+    {
+        nth after "$T/c" 2 "echo ${at%:*} >'$STATE/clock'"
+        nth before "$T/d" 2 "ls -A '$W' | wc -l | tr -d ' ' >>'$R/counts'"
+        echo "exit 0"
+    } >"$STATE/hook"
+    printf '%s\n' lstat >"$STATE/hook-on"
+    injected "files clock"
+    assert_eq "batch: settled when its oldest swap has waited 250 ms (clock ${at%:*} ns)" \
+        "$RC:$(cat "$R/counts"):$(work_files)" "0:${at#*:}:"
+done
+
+# Settled before the next file's inspection, so a batch does not wait out a
+# group's inspection: in the second group, the clock moves at x's inspection,
+# and y is inspected with the first group's swap settled.
+fresh
+cat "$WORK/content" >"$T/x"
+cat "$WORK/content" >"$T/y"
+printf '{"groups":[{"files":["%s","%s"]},{"files":["%s","%s"]}]}' "$T/a" "$T/b" "$T/x" "$T/y" >"$IN"
+{
+    printf '[ "$1 $2 $4" = "after lstat %s" ] && echo 250000000 >"%s/clock"\n' "$T/x" "$STATE"
+    printf '[ "$1 $2 $4" = "before lstat %s" ] && ls -A "%s" | wc -l | tr -d " " >>"%s/counts"\n' "$T/y" "$W" "$R"
+    echo "exit 0"
+} >"$STATE/hook"
+echo lstat >"$STATE/hook-on"
+injected "files clock"
+assert_eq "batch: due, it is settled before the next file is inspected" \
+    "$RC:$(head -n 1 "$R/counts")" "0:0"
+
+# Settled before the next duplicate when the duplicate between is skipped:
+# c is gone at its fresh look, where the clock moves, and d's fresh look
+# finds the batch settled.
+fresh b c d
+{
+    nth before "$T/c" 2 "rm '$T/c'"
+    nth after "$T/c" 2 "echo 250000000 >'$STATE/clock'"
+    nth before "$T/d" 2 "ls -A '$W' | wc -l | tr -d ' ' >>'$R/counts'"
+    echo "exit 0"
+} >"$STATE/hook"
+echo lstat >"$STATE/hook-on"
+injected "files clock"
+assert_eq "batch: due during a skipped duplicate, it is settled before the next is looked at" \
+    "$RC:$(cat "$R/counts"):$(grep -c '^skip R/tree/c: ' "$ERR")" "0:0:1"
+
+# Full at SETTLE_MAX_PENDING swaps with the clock still: 259 duplicates are
+# settled as 128, 128 and the 3 the end of the report leaves.
+fresh
+files="\"$T/a\""
+i=0
+while [ "$i" -lt 259 ]; do
+    i=$((i + 1))
+    cat "$WORK/content" >"$T/d$i"
+    files="$files,\"$T/d$i\""
+done
+printf '{"groups":[{"files":[%s]}]}' "$files" >"$IN"
+{
+    printf '[ "$1 $2" = "before clonefileat" ] && : >"%s/armed"\n' "$R"
+    printf '[ "$1 $2" = "before proc_listpids" ] && [ -e "%s/armed" ] && ls -A "%s" | wc -l | tr -d " " >>"%s/counts"\n' "$R" "$W" "$R"
+    echo "exit 0"
+} >"$STATE/hook"
+printf '%s\n' clonefileat proc_listpids >"$STATE/hook-on"
+injected "files procs clock"
+assert_eq "batch: full at 128 swaps, each batch is settled against a scan of its own" \
+    "$RC:$(tr '\n' ' ' <"$R/counts"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
+    "0:128 128 3 ::259 files"
+
+# The look is made again once 300 seconds have passed since the last: a
+# mapping made after the first look is seen by the second, at 300 s exactly.
+for at in 299999999999:swapped 300000000000:kept; do
+    fresh b c
+    open_writers
+    ino=$(stat -f %i "$T/c")
+    cat >"$STATE/hook" <<EOF
+R='$R'
+if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
+    echo ${at%:*} >"$STATE/clock"
+    . "$WORK/start" map "$T/c"
+    : >"$R/armed"
+fi
+if [ "\$1 \$2" = "before proc_listpids" ] && [ -e "$R/armed" ]; then
+    ls -A "$W" | wc -l | tr -d ' ' >>"$R/counts"
+fi
+exit 0
+EOF
+    printf '%s\n' renameatx_np proc_listpids >"$STATE/hook-on"
+    injected "files procs clock"
+    end_writers
+    outcome=swapped
+    if [ "$(stat -f %i "$T/c")" = "$ino" ] && grep -qx 'skip R/tree/c: open for writing by another process' "$ERR"; then
+        outcome=kept
+    fi
+    assert_eq "look: made again at 300 s, not before (clock ${at%:*} ns)" "$RC:$outcome" "0:${at#*:}"
+    if [ "${at#*:}" = kept ]; then
+        # The batch's scan, with b pending, then the look, with nothing.
+        assert_eq "look: the batch is settled before the look is made" "$(tr '\n' ' ' <"$R/counts")" "1 0 "
+    fi
+done
+
+# A look that fails after a batch settled cleanly: the swap it settled
+# stands, and nothing after it is swapped. The clock passes the look's
+# interval at b's exchange; the first process list after is the batch's
+# scan, at c's refusal check, and the second the look's, which fails.
+fresh b c
+cat >"$STATE/hook" <<EOF
+if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
+    echo 300000000000 >"$STATE/clock"
+    : >"$R/armed"
+fi
+if [ "\$1 \$2" = "before proc_listpids" ] && [ -e "$R/armed" ]; then
+    echo x >>"$R/lists"
+    [ "\$(wc -l <"$R/lists")" -eq 2 ] && echo 12 >"$STATE/list-errno"
+fi
+exit 0
+EOF
+printf '%s\n' renameatx_np proc_listpids >"$STATE/hook-on"
+injected "files procs clock"
+assert_eq "unreliable: a look that fails after a clean batch keeps that batch's swap, and swaps no more" \
+    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
+    "71:warning: a scan for open files could not be relied on, so this run replaces no more files. Each file it swapped and cannot verify is put back or kept, with a warning naming what to check, and the summary says what could not be checked.
+skip R/tree/c: not swapped: the run stopped replacing files
+progress: 3 of 3 files checked (100%), 1 cloned, 1 skipped, 5m00s elapsed::1 files"
+
+# ---- the swap's anchor, and a second run ----
+
+# The duplicate's directory renamed, and a symlink to another put at its
+# name, just after the swap opened it: every step goes through the open
+# directory, so the clone lands in the renamed one and the other is not
+# touched.
+fresh
+mkdir "$R/src" "$R/elsewhere"
+mv "$T/a" "$R/src/a"
+cat "$WORK/content" >"$R/elsewhere/b"
+printf '{"groups":[{"files":["%s","%s"]}]}' "$R/src/a" "$T/b" >"$IN"
+cat >"$STATE/hook" <<EOF
+[ "\$1 \$2 \$4" = "after open $T" ] && mv "$T" "$R/moved" && ln -s "$R/elsewhere" "$T"
+exit 0
+EOF
+echo open >"$STATE/hook-on"
+ino=$(stat -f %i "$R/elsewhere/b")
+injected files
+assert_eq "anchor: a swap stays in the directory it opened when its name is replaced by a symlink" \
+    "$RC:$(cat "$ERR"):$("$BUILT/fileops" shares "$R/src/a" "$R/moved/b"):$(stat -f %i "$R/elsewhere/b"):$(names "$R/moved")" \
+    "0::ok shares:$ino:b"
+
+# A second apply started while the first holds a displaced original in the
+# work directory does nothing and says so; once the first is done, one runs.
+fresh
+printf '{"groups":[]}' >"$R/empty"
+cat >"$STATE/hook" <<EOF
+if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
+    rc=0
+    "$ENGINE" apply --apply --work-dir "$W" <"$R/empty" >"$R/second.out" 2>"$R/second.err" || rc=\$?
+    ls -A "$W" | wc -l | tr -d ' ' >"$R/second.held"
+    echo "\$rc" >"$R/second.rc"
+fi
+exit 0
+EOF
+echo renameatx_np >"$STATE/hook-on"
+injected files
+assert_eq "second run: started while the first holds a displaced original, it does nothing" \
+    "$RC:$(cat "$R/second.rc"):$(cat "$R/second.held"):$(sed "s|$R|R|g" "$R/second.err")" \
+    "0:0:1:note: another apfs-dedupe run is applying in this scope (it holds R/work); this run did nothing."
+cat "$WORK/content" >"$T/x"
+cat "$WORK/content" >"$T/y"
+ino=$(stat -f %i "$T/y")
+printf '{"groups":[{"files":["%s","%s"]}]}' "$T/x" "$T/y" >"$R/next"
+second_rc=0
+"$ENGINE" apply --apply --work-dir "$W" <"$R/next" >/dev/null 2>&1 || second_rc=$?
+assert_eq "second run: once the first is done, a run proceeds and swaps" \
+    "$second_rc:$([ "$(stat -f %i "$T/y")" != "$ino" ] && echo swapped)" "0:swapped"
+
+[ "$FAILED" -eq 0 ]

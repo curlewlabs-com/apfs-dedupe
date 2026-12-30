@@ -9,8 +9,7 @@
 # follows symlinks, in a work directory someone else could reach, beside
 # another apply, or with a scan that does not see a writer. Cases without an
 # injection library also run lib/apply.py on the same input and require the
-# same status and stderr, as far as the engine goes: once its checks pass it
-# refuses with one more line, where lib/apply.py goes on to apply an empty
+# same status, stdout and stderr; once the checks pass, both apply an empty
 # report. Cases that need a library from test/inject run the engine alone.
 #
 # Run by test/test.sh: sh test/test_apply_start.sh ENGINE PYTHON_ENGINE BUILT,
@@ -46,7 +45,6 @@ ERR="$WORK/err"
 STATE="$WORK/state"
 mkdir "$STATE"
 printf '{"groups":[]}' >"$IN"
-REFUSED="error: the writer probe passed, but this engine cannot replace files yet; --apply is not available in it yet."
 PROBE_FAILED="error: the writer probe could not verify open file and writable mapping detection. Refusing to apply because a swap could lose a writer's data."
 
 # engine ARGS...: the engine's apply on $IN, into $OUT and $ERR, status in RC.
@@ -68,10 +66,9 @@ injected() {
         2>"$ERR" || RC=$?
 }
 
-# both LABEL ARGS...: engine ARGS, and lib/apply.py ARGS on the same input.
-# Where the engine refused after its checks passed, lib/apply.py's status is
-# 0 and its stderr the engine's without the refusal; otherwise the two give
-# the same status and stderr. Random probe names are compared as one name.
+# both LABEL ARGS...: engine ARGS, and lib/apply.py ARGS on the same input;
+# the two must give the same status, stdout and stderr. Random probe names are
+# compared as one name.
 both() {
     label=$1
     shift
@@ -79,17 +76,13 @@ both() {
     py_rc=0
     python3 -B "$PYENGINE" "$@" <"$IN" >"$WORK/py.out" 2>"$WORK/py.err" || py_rc=$?
     probe='s/\.apfsdedupe-[0-9a-f]\{32\}/.apfsdedupe-NAME/g'
-    if [ "$RC" = 2 ] && [ "$(tail -n1 "$ERR")" = "$REFUSED" ]; then
-        want_rc=0
-        sed '$d' "$ERR" | sed "$probe" >"$WORK/c.err"
-    else
-        want_rc=$RC
-        sed "$probe" "$ERR" >"$WORK/c.err"
-    fi
-    if [ "$want_rc" = "$py_rc" ] && sed "$probe" "$WORK/py.err" | cmp -s - "$WORK/c.err"; then
+    sed "$probe" "$ERR" >"$WORK/c.err"
+    if [ "$RC" = "$py_rc" ] && cmp -s "$OUT" "$WORK/py.out" \
+        && sed "$probe" "$WORK/py.err" | cmp -s - "$WORK/c.err"; then
         pass "$label: as lib/apply.py"
     else
         fail "$label: differs from lib/apply.py (status $RC against $py_rc)"
+        diff "$WORK/py.out" "$OUT" || true
         sed "$probe" "$WORK/py.err" | diff - "$WORK/c.err" || true
     fi
 }
@@ -105,7 +98,7 @@ for case in "14.7.1|1" "15.0|2" "26.1|2" "abc|1" "15a|1" "|1"; do
     if [ "${case#*|}" = 1 ]; then
         assert_eq "version: '${case%|*}' is refused" "$RC:$(cat "$ERR")" "1:$VERSION_ERROR"
     else
-        assert_eq "version: '${case%|*}' is accepted" "$RC:$(tail -n1 "$ERR")" "2:$REFUSED"
+        assert_eq "version: '${case%|*}' is accepted" "$RC:$(cat "$ERR")" "0:"
     fi
 done
 printf 'kern.osproductversion=14.7\n' >"$STATE/sysctl"
@@ -204,15 +197,15 @@ for case in \
     "31 $NEEDED $uid 448|$NOT_WHOLE|shorter than its fixed part" \
     "4097 $NEEDED $uid 448|$NOT_WHOLE|longer than the buffer" \
     "32 $((NEEDED & ~0x20000)) $uid 448|$NOT_WHOLE|without the mode" \
-    "32 $NEEDED $uid 448|$REFUSED|without a security record, private" \
+    "32 $NEEDED $uid 448||without a security record, private" \
     "32 $NEEDED $uid 456|$NOT_PRIVATE|with group access" \
     "32 $NEEDED $((uid + 1)) 448|$NOT_PRIVATE|with another owner" \
     "39 $S $uid 448 8 44 $MAGIC 0|$NOT_WHOLE|too short for the record's reference" \
     "84 $S $uid 448 7 44 $MAGIC 0|$NOT_WHOLE|with the record starting inside the fixed part" \
     "84 $S $uid 448 8 43 $MAGIC 0|$NOT_WHOLE|with a record shorter than its header" \
     "83 $S $uid 448 8 44 $MAGIC 0|$NOT_WHOLE|with a record running past what was filled" \
-    "84 $S $uid 448 8 44 $MAGIC 0|$REFUSED|with no ACL entries" \
-    "84 $S $uid 448 8 44 $MAGIC 4294967295|$REFUSED|marked as having no ACL" \
+    "84 $S $uid 448 8 44 $MAGIC 0||with no ACL entries" \
+    "84 $S $uid 448 8 44 $MAGIC 4294967295||marked as having no ACL" \
     "84 $S $uid 448 8 44 $MAGIC 1|$HAS_ACL|with one ACL entry" \
     "84 $S $uid 448 8 44 1 0|$HAS_ACL|with another magic number" \
     "84 $S $((uid + 1)) 448 8 44 1 0|$NOT_PRIVATE|of another owner and with an ACL"; do
@@ -283,7 +276,7 @@ done
 # call that reports more than its buffer holds is one that filled it.
 echo 1048576 >"$STATE/full-below"
 injected procs --apply --work-dir "$d/probe"
-assert_eq "probe: passes when every list has to be read again" "$RC:$(cat "$ERR")" "2:$REFUSED"
+assert_eq "probe: passes when every list has to be read again" "$RC:$(cat "$ERR")" "0:"
 rm "$STATE/full-below"
 
 # ---- what an earlier run left ----

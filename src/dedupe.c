@@ -22,12 +22,22 @@
  *     be neither swapped in nor removed.
  *
  * The plan and its totals use the sizes from the inspection.
+ *
+ * An apply checks whether the batch is due before each duplicate, and for a
+ * duplicate that passes these checks takes a fresh lstat, since the
+ * inspection could be seconds old, and runs the candidate checks again on
+ * it. The look (swaps.c) then goes by its inode, and only the look catches a
+ * writer that mapped a file and closed its descriptor. Then the duplicate's
+ * parent directory is opened, refusing a symlink in any component, and every
+ * step of the swap is anchored on it (swap.c).
  */
 #include "dedupe.h"
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 
+#include "file_ops.h"
 #include "human.h"
 #include "protect.h"
 #include "quote.h"
@@ -91,7 +101,7 @@ static bool protected(const struct path *dup, const struct stat *st, const struc
 }
 
 void dedupe_group(const struct path *files, size_t count, const struct inspection *inspected,
-                  struct skips *skips, struct totals *t) {
+                  struct swaps *swaps, struct skips *skips, struct totals *t) {
     const struct path *canonical = &files[0];
     const struct inspection *ci = &inspected[0];
     if (ci->error != 0) {
@@ -113,6 +123,9 @@ void dedupe_group(const struct path *files, size_t count, const struct inspectio
     for (size_t i = 1; i < count; i++) {
         const struct path *dup = &files[i];
         const struct inspection *seen = &inspected[i];
+        if (swaps != NULL) {
+            settle_due(swaps);
+        }
         if (seen->error != 0) {
             struct failure f = failure_named(seen->error, dup->bytes, dup->len);
             skip_failure(skips, dup, "", &f);
@@ -132,15 +145,34 @@ void dedupe_group(const struct path *files, size_t count, const struct inspectio
         if (protected(dup, &seen->st, canonical, canonical_locked, skips)) {
             continue;
         }
-        fputs("would clone ", stdout);
-        print_path(stdout, canonical->bytes, canonical->len);
-        fputs(" -> ", stdout);
-        print_path(stdout, dup->bytes, dup->len);
-        fputs("  (", stdout);
-        print_space(stdout, logical, allocated);
-        fputs(")\n", stdout);
-        t->cloned++;
-        t->reclaimed_logical += logical;
-        t->reclaimed_allocated += allocated;
+        if (swaps == NULL) {
+            fputs("would clone ", stdout);
+            print_path(stdout, canonical->bytes, canonical->len);
+            fputs(" -> ", stdout);
+            print_path(stdout, dup->bytes, dup->len);
+            fputs("  (", stdout);
+            print_space(stdout, logical, allocated);
+            fputs(")\n", stdout);
+            t->cloned++;
+            t->reclaimed_logical += logical;
+            t->reclaimed_allocated += allocated;
+            continue;
+        }
+        struct stat fresh;
+        if (lstat(dup->bytes, &fresh) != 0) {
+            struct failure f = failure_named(errno, dup->bytes, dup->len);
+            skip_failure(skips, dup, "", &f);
+            continue;
+        }
+        if (!clone_candidate(dup, &fresh, &ci->st, skips) || refuses(swaps, dup, &fresh)) {
+            continue;
+        }
+        int dirfd;
+        struct failure f;
+        if (!open_parent_dir(dup, &dirfd, &f)) {
+            skip_failure(skips, dup, "cannot open parent dir: ", &f);
+            continue;
+        }
+        swap_in(swaps, canonical, dirfd, dup, &fresh, logical, allocated);
     }
 }

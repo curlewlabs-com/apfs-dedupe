@@ -21,12 +21,13 @@ libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
 that is not on APFS, for the wrapper and, at install time, the installer.
 `with-cache-lock` and `clear-cache` (`src/cache_lock.c`) hold and clear
 `fclones`' hash cache, for the wrapper and the uninstall, as described under
-[Re-runs](#re-runs-hashing-only-what-changed). `apply` (`src/apply.c`) is so
-far the apply's dry-run: it prints the plan and summary `lib/apply.py` prints
-for the same report, byte for byte. With `--apply` it makes the checks an
-apply starts with, the work directory (`src/work_dir.c`) and the writer probe
-(`src/writer_scan.c`) among them, then refuses, so the wrapper still runs
-`lib/apply.py`. The engine reads no file beside
+[Re-runs](#re-runs-hashing-only-what-changed). `apply` (`src/apply.c`) is the
+apply, a port of `lib/apply.py` that prints what it prints for the same
+report and leaves the same tree: without `--apply` the plan, and with it the
+checks an apply starts with, the work directory (`src/work_dir.c`) and the
+writer probe (`src/writer_scan.c`) among them, then the swaps
+(`src/swap.c`, `src/swaps.c`) as [Concurrent writers](#concurrent-writers)
+describes. The wrapper still runs `lib/apply.py`. The engine reads no file beside
 itself, and nothing it reads from its environment decides what it trusts, so a
 build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
@@ -69,10 +70,13 @@ would clone. `writers` runs one writer scan through `src/writer_scan.c` and
 writes every file and blind spot it found and whether the scan can be relied
 on, where the apply shows only what it decides from them, and `writer` is a
 second process that holds a file open for writing or only for reading, or maps
-one writable, for a scan to find or pass over. `fileops` runs one of the file
-operations a swap is made of (`src/file_ops.c`) on files a test names, for
-`test/test_file_ops.sh`. The helpers run on that build in both of the suite's
-runs. The engine itself carries no subcommand that only a test uses.
+one writable, for a scan to find or pass over, and can write through either
+as it leaves. `fileops` runs one of the file operations a swap is made of
+(`src/file_ops.c`) on files a test names, for `test/test_file_ops.sh`, and
+`snapshot` writes everything about a tree an apply could change, so
+`test/test_apply_paired.sh` can require the tree the engine leaves to be the
+one `lib/apply.py` leaves. The helpers run on that build in both of the
+suite's runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
 from there. A sanitizer build is never installed: it is slower, and its runtime
@@ -119,8 +123,9 @@ so a test can change the filesystem at an exact moment between two calls.
 Each library replaces the calls of one area, is named for it, and lists in its
 header comment the files it reads: `clock.c` moves the clock, `sysctl.c`
 answers as another Mac would, `files.c` gives the hook for the file-system
-calls and the file states and failures no test can make for real, such as a
-dataless file or a malformed attribute record, and `procs.c` the process
+calls a swap makes, a failure of any of them, and the file states no test can
+make for real, such as a dataless file or a malformed attribute record, and
+`procs.c` the process
 table views no test can make, such as a failed process list or what root
 sees. A state file is named for what it does, and one is added only
 for a case no existing file can express: there is no general language for

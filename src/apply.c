@@ -1,9 +1,8 @@
 /*
- * apply: reads fclones' JSON report on stdin and, so far, prints the plan of
- * clones a run would make, with its summary on stdout and the run's progress
- * and per-file skips on stderr. Without --apply it changes nothing. With
- * --apply it makes the checks an apply starts with, then refuses: replacing
- * files is still lib/apply.py's, which the wrapper runs.
+ * apply: reads fclones' JSON report on stdin and replaces each duplicate it
+ * holds with an APFS clone of its group's first file, or without --apply
+ * prints the plan of clones it would make; the summary goes on stdout, and
+ * the run's progress, warnings and per-file skips on stderr.
  *
  * Options, each a whole word with its value as the next argument:
  *
@@ -13,8 +12,7 @@
  *   --scan-seconds N, --files-scanned N
  *                      how long the wrapper's fclones scan took and how many
  *                      files it considered, for the summary's first line
- *   --apply            replace files; so far only the checks before the
- *                      first swap are made, then it refuses
+ *   --apply            replace files; without it nothing is changed
  *   --work-dir DIR     the private directory an apply works in, required
  *                      with --apply (see work_dir.c)
  *   --report-busy      exit 75 rather than 0 when another run holds the work
@@ -26,11 +24,18 @@
  * out of the same scope for as long as this process lives, without waiting;
  * proving the writer scan works (writer_scan.c); and noting what an earlier
  * run left in the work directory, which is never removed automatically. Each
- * failure is one line and status 1.
+ * failure is one line and status 1. Then the report is read.
  *
  * Files are inspected in report order, a whole group before any of its
  * duplicates is planned, on the one thread (docs/architecture.md,
- * "Inspecting files").
+ * "Inspecting files"); an apply checks whether its batch of swaps is due
+ * before each inspection (swaps.c). At the end an apply settles what is
+ * pending, and after its summary says what it could not check. It exits 71,
+ * EX_OSERR, when a scan for open files could not be relied on and it stopped
+ * replacing files: nothing is wrong with what it did, but it is not the run a
+ * status of 0 promises, and a caller that sees only the status has no
+ * warning to read. A write to standard output that failed is reported last,
+ * with status 1, or 71 if the run stopped.
  */
 #include <errno.h>
 #include <inttypes.h>
@@ -53,6 +58,7 @@
 #include "quote.h"
 #include "report.h"
 #include "skips.h"
+#include "swaps.h"
 #include "work_dir.h"
 #include "writer_scan.h"
 
@@ -136,6 +142,7 @@ static bool parse_options(int argc, char **argv, struct options *o) {
 
 static void print_summary(const struct options *o, const struct report *r, const struct totals *t,
                           const struct skips *skips) {
+    /* Each stays within 2^64: a total cannot pass the report's files or their sizes. */
     if (o->has_scan_seconds) {
         if (o->has_files_scanned) {
             fputs("scanned: ", stdout);
@@ -165,7 +172,7 @@ static void print_summary(const struct options *o, const struct report *r, const
         print_space(stdout, t->already_shared_logical, t->already_shared_allocated);
         printf(" across %" PRIu64 " files\n", t->already_shared);
     }
-    fputs("would reclaim: ", stdout);
+    fputs(o->apply ? "reclaimed: " : "would reclaim: ", stdout);
     print_space(stdout, t->reclaimed_logical, t->reclaimed_allocated);
     printf(" across %" PRIu64 " files\n", t->cloned);
     print_skips(stdout, skips);
@@ -181,53 +188,58 @@ static int cannot_use_work_dir(const char *work, const struct failure *f) {
 }
 
 /*
- * The checks an apply makes before it reads the report. Returns the exit
- * status: each check that fails has its own line, and when all of them pass
- * the apply still refuses, since replacing files is not here yet. The work
- * directory's descriptor, and its lock, are held until the process ends.
+ * The checks an apply makes before it reads the report. Returns true with
+ * *WORK_FD open on the work directory, and locked, when they all pass;
+ * otherwise false, with *STATUS the exit status, each check that failed
+ * having written its own line. The descriptor, and with it the lock, are
+ * held until the process ends.
  */
-static int start_apply(const struct options *o) {
+static bool start_apply(const struct options *o, int *work_fd, int *status) {
+    *status = 1;
     if (macos_major() < 15) {
         fputs("error: --apply requires macOS 15+ for symlink-safe cloning (CLONE_NOFOLLOW_ANY, "
               "absent before macOS 15).\n",
               stderr);
-        return 1;
+        return false;
     }
     if (o->work_dir == NULL) {
         fputs("error: --apply requires --work-dir.\n", stderr);
-        return 1;
+        return false;
     }
     const char *work = o->work_dir;
     struct failure f;
-    int work_fd;
-    if (!open_work_dir(work, &work_fd, &f)) {
-        return cannot_use_work_dir(work, &f);
+    if (!open_work_dir(work, work_fd, &f)) {
+        cannot_use_work_dir(work, &f);
+        return false;
     }
-    if (flock(work_fd, LOCK_EX | LOCK_NB) != 0) {
-        /* The errors lib/apply.py caught as BlockingIOError, which flock gives only the first of.
-         */
+    if (flock(*work_fd, LOCK_EX | LOCK_NB) != 0) {
+        /* The errors lib/apply.py caught as BlockingIOError; flock gives only the first. */
         if (errno != EWOULDBLOCK && errno != EALREADY && errno != EINPROGRESS) {
             f = failure_of(errno);
-            return cannot_use_work_dir(work, &f);
+            cannot_use_work_dir(work, &f);
+            return false;
         }
         fputs("note: another apfs-dedupe run is applying in this scope (it holds ", stderr);
         print_path(stderr, work, strlen(work));
         fputs("); this run did nothing.\n", stderr);
-        return o->report_busy ? EX_TEMPFAIL : 0;
+        *status = o->report_busy ? EX_TEMPFAIL : 0;
+        return false;
     }
     bool works;
-    if (!writer_scan_works(work_fd, &works, &f)) {
-        return cannot_use_work_dir(work, &f);
+    if (!writer_scan_works(*work_fd, &works, &f)) {
+        cannot_use_work_dir(work, &f);
+        return false;
     }
     if (!works) {
         fputs("error: the writer probe could not verify open file and writable mapping "
               "detection. Refusing to apply because a swap could lose a writer's data.\n",
               stderr);
-        return 1;
+        return false;
     }
     size_t leftovers;
-    if (!count_entries(work_fd, &leftovers, &f)) {
-        return cannot_use_work_dir(work, &f);
+    if (!count_entries(*work_fd, &leftovers, &f)) {
+        cannot_use_work_dir(work, &f);
+        return false;
     }
     if (leftovers != 0) {
         fprintf(stderr, "note: %zu file(s) in ", leftovers);
@@ -239,10 +251,7 @@ static int start_apply(const struct options *o) {
               "has released it (lsof on the file is one way to look for holders).\n",
               stderr);
     }
-    fputs("error: the writer probe passed, but this engine cannot replace files yet; --apply is "
-          "not available in it yet.\n",
-          stderr);
-    return 2;
+    return true;
 }
 
 int apply(int argc, char **argv) {
@@ -251,11 +260,12 @@ int apply(int argc, char **argv) {
         fputs(USAGE, stderr);
         return 2;
     }
-    if (o.apply) {
-        return start_apply(&o);
-    }
     /* The per-file lines are written in pieces; a line at a time keeps each whole. */
     setvbuf(stderr, NULL, _IOLBF, 0);
+    int work_fd = -1, status;
+    if (o.apply && !start_apply(&o, &work_fd, &status)) {
+        return status;
+    }
 
     struct report r;
     if (!read_report(&r, o.shared)) {
@@ -274,32 +284,52 @@ int apply(int argc, char **argv) {
     }
 
     struct skips skips = {.verbose = o.verbose};
+    struct swaps *swaps = NULL;
+    if (o.apply) {
+        swaps = alloc_array(1, sizeof *swaps);
+        swaps_start(swaps, work_fd, o.work_dir, o.verbose, &skips);
+    }
     struct totals t = {0};
     struct progress p;
-    progress_start(&p, file_count, &skips);
+    progress_start(&p, file_count, &skips, swaps != NULL ? &swaps->run.cloned : NULL);
     struct inspection *inspected = alloc_array(largest, sizeof *inspected);
     for (size_t g = 0; g < r.group_count; g++) {
         const struct path *files = &r.files[r.groups[g].first];
         size_t count = r.groups[g].count;
         for (size_t i = 0; i < count; i++) {
+            if (swaps != NULL) {
+                settle_due(swaps);
+            }
             inspect(&files[i], &inspected[i]);
         }
-        dedupe_group(files, count, inspected, &skips, &t);
+        dedupe_group(files, count, inspected, swaps, &skips, &t);
         for (size_t i = 0; i < count; i++) {
             inspection_free(&inspected[i]);
         }
         progress_advance(&p, count);
     }
     free(inspected);
+    if (swaps != NULL) {
+        flush(swaps);
+        t.cloned += swaps->run.cloned;
+        t.reclaimed_logical += swaps->run.reclaimed_logical;
+        t.reclaimed_allocated += swaps->run.reclaimed_allocated;
+    }
 
     print_summary(&o, &r, &t, &skips);
+    bool stopped = false;
+    if (swaps != NULL) {
+        print_blind_report(stdout, swaps, skips.counts[SKIP_UNVERIFIED]);
+        stopped = swaps_stopped(swaps);
+    }
     /*
      * The write that failed may be an earlier one, whose errno is gone, so
      * the line names no cause.
      */
     if (fflush(stdout) != 0 || ferror(stdout)) {
-        fputs("error: could not write the plan to standard output\n", stderr);
-        return 1;
+        fprintf(stderr, "error: could not write the %s to standard output\n",
+                o.apply ? "summary" : "plan");
+        return stopped ? EX_OSERR : 1;
     }
-    return 0;
+    return stopped ? EX_OSERR : 0;
 }

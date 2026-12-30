@@ -3,77 +3,245 @@
  * the moments between the engine's file-system calls and the file states and
  * failures no test can make on demand.
  *
- * Replaced: lstat, flock, readdir, fgetattrlist.
+ * Replaced: lstat, fstat, fstatat, open, openat, close, read, unlinkat,
+ * flock, readdir, fgetattrlist, fsetattrlist, fcopyfile, clonefileat,
+ * renameatx_np, acl_get_fd_np.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
- *   hook, hook-on      the hook, as inject.h describes it, on lstat and
- *                      readdir. NAME is lstat's path, and "-" for readdir.
+ *   hook, hook-on      the hook, as inject.h describes it, on any of them.
+ *                      NAME is the path or name the call was given; for a
+ *                      call given a descriptor, the path the descriptor is
+ *                      open on (fcntl F_GETPATH), or "-" if it has none; for
+ *                      fcopyfile, the destination's; for readdir, "-".
+ *   FUNCTION-errno     an errno, for any FUNCTION above: while the file is
+ *                      there, each call of FUNCTION fails with it and does
+ *                      nothing. A hook that writes the file before the call
+ *                      it picks and removes it after fails that one call.
  *   dataless           paths, one per line. A successful lstat of one of them
  *                      adds SF_DATALESS to st_flags, as for a file whose
  *                      bytes a cloud provider has evicted, which only a
  *                      signed-in cloud account can make for real.
- *   flock-errno        an errno: flock fails with it.
- *   readdir-errno      an errno: readdir fails with it, returning NULL.
  *   getattrlist-reply  hex digits: fgetattrlist succeeds and fills the
  *                      caller's buffer with these bytes, not the kernel's
  *                      record, so a test can hand the engine a record no
  *                      filesystem writes.
  */
+#include <copyfile.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/acl.h>
 #include <sys/attr.h>
+#include <sys/clonefile.h>
 #include <sys/file.h>
+#include <sys/param.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "inject.h"
 
-static unsigned long lstat_calls, readdir_calls;
 static bool hook_running;
 
-static int lstat_as_set(const char *path, struct stat *st) {
-    if (hook_running) {
-        return lstat(path, st);
+/* What one replaced call needs to run its hook after the real call. */
+struct call {
+    const char *function;
+    const char *name;
+    unsigned long n;
+};
+
+/*
+ * Starts call C of FUNCTION, counted in *COUNT: runs the hook before it, and
+ * returns true, with *ERROR set, when FUNCTION-errno says it is to fail.
+ */
+static bool begin(struct call *c, const char *function, const char *name, unsigned long *count,
+                  int *error) {
+    c->function = function;
+    c->name = name;
+    c->n = ++*count;
+    run_hook("before", function, c->n, name, &hook_running);
+    char file[64];
+    snprintf(file, sizeof file, "%s-errno", function);
+    long long value;
+    if (state_number(file, &value)) {
+        *error = (int)value;
+        return true;
     }
-    unsigned long n = ++lstat_calls;
-    run_hook("before", "lstat", n, path, &hook_running);
-    int result = lstat(path, st);
+    return false;
+}
+
+/* Ends call C, whose result is RESULT: runs the hook after it, leaving errno as the call set it. */
+static int end(const struct call *c, int result) {
     int saved = errno;
-    if (result == 0 && state_has_line("dataless", path)) {
-        st->st_flags |= SF_DATALESS;
-    }
-    run_hook("after", "lstat", n, path, &hook_running);
+    run_hook("after", c->function, c->n, c->name, &hook_running);
     errno = saved;
     return result;
 }
 
-static int flock_as_set(int fd, int operation) {
-    long long error;
-    if (state_number("flock-errno", &error)) {
-        errno = (int)error;
-        return -1;
-    }
-    return flock(fd, operation);
+/* Whether a call is to go straight through: a hook is running, or no test is listening. */
+static bool passing(void) {
+    return hook_running || !inject_started || getenv("INJECT_STATE") == NULL;
 }
 
+static const char *fd_name(int fd, char buf[MAXPATHLEN]) {
+    int saved = errno;
+    bool named = fcntl(fd, F_GETPATH, buf) == 0;
+    errno = saved;
+    return named ? buf : "-";
+}
+
+#define FAIL_OR(call_, error_, real_) ((call_) ? (errno = (error_), -1) : (real_))
+
+static unsigned long lstat_calls;
+static int lstat_as_set(const char *path, struct stat *st) {
+    if (passing()) {
+        return lstat(path, st);
+    }
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "lstat", path, &lstat_calls, &error), error, lstat(path, st));
+    if (result == 0 && state_has_line("dataless", path)) {
+        st->st_flags |= SF_DATALESS;
+    }
+    return end(&c, result);
+}
+
+static unsigned long fstat_calls;
+static int fstat_as_set(int fd, struct stat *st) {
+    if (passing()) {
+        return fstat(fd, st);
+    }
+    char buf[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result =
+        FAIL_OR(begin(&c, "fstat", fd_name(fd, buf), &fstat_calls, &error), error, fstat(fd, st));
+    return end(&c, result);
+}
+
+static unsigned long fstatat_calls;
+static int fstatat_as_set(int dirfd, const char *name, struct stat *st, int flags) {
+    if (passing()) {
+        return fstatat(dirfd, name, st, flags);
+    }
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fstatat", name, &fstatat_calls, &error), error,
+                         fstatat(dirfd, name, st, flags));
+    return end(&c, result);
+}
+
+static unsigned long open_calls;
+static int open_as_set(const char *path, int flags, ...) {
+    va_list args;
+    va_start(args, flags);
+    int mode = (flags & O_CREAT) != 0 ? va_arg(args, int) : 0;
+    va_end(args);
+    if (passing()) {
+        return open(path, flags, mode);
+    }
+    struct call c;
+    int error;
+    int result =
+        FAIL_OR(begin(&c, "open", path, &open_calls, &error), error, open(path, flags, mode));
+    return end(&c, result);
+}
+
+static unsigned long openat_calls;
+static int openat_as_set(int dirfd, const char *name, int flags, ...) {
+    va_list args;
+    va_start(args, flags);
+    int mode = (flags & O_CREAT) != 0 ? va_arg(args, int) : 0;
+    va_end(args);
+    if (passing()) {
+        return openat(dirfd, name, flags, mode);
+    }
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "openat", name, &openat_calls, &error), error,
+                         openat(dirfd, name, flags, mode));
+    return end(&c, result);
+}
+
+static unsigned long close_calls;
+static int close_as_set(int fd) {
+    if (passing()) {
+        return close(fd);
+    }
+    char buf[MAXPATHLEN];
+    struct call c;
+    int error;
+    /* A close that fails here leaves the descriptor open, unlike a real one; the run ends soon
+     * after. */
+    int result =
+        FAIL_OR(begin(&c, "close", fd_name(fd, buf), &close_calls, &error), error, close(fd));
+    return end(&c, result);
+}
+
+static unsigned long read_calls;
+static ssize_t read_as_set(int fd, void *buf, size_t size) {
+    if (passing()) {
+        return read(fd, buf, size);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    if (begin(&c, "read", fd_name(fd, name), &read_calls, &error)) {
+        errno = error;
+        int result = -1;
+        return end(&c, result);
+    }
+    ssize_t got = read(fd, buf, size);
+    int saved = errno;
+    run_hook("after", c.function, c.n, c.name, &hook_running);
+    errno = saved;
+    return got;
+}
+
+static unsigned long unlinkat_calls;
+static int unlinkat_as_set(int dirfd, const char *name, int flags) {
+    if (passing()) {
+        return unlinkat(dirfd, name, flags);
+    }
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "unlinkat", name, &unlinkat_calls, &error), error,
+                         unlinkat(dirfd, name, flags));
+    return end(&c, result);
+}
+
+static unsigned long flock_calls;
+static int flock_as_set(int fd, int operation) {
+    if (passing()) {
+        return flock(fd, operation);
+    }
+    char buf[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "flock", fd_name(fd, buf), &flock_calls, &error), error,
+                         flock(fd, operation));
+    return end(&c, result);
+}
+
+static unsigned long readdir_calls;
 static struct dirent *readdir_as_set(DIR *dir) {
-    if (hook_running) {
+    if (passing()) {
         return readdir(dir);
     }
-    unsigned long n = ++readdir_calls;
-    run_hook("before", "readdir", n, "-", &hook_running);
-    long long error;
-    struct dirent *entry;
-    if (state_number("readdir-errno", &error)) {
-        errno = (int)error;
-        entry = NULL;
+    struct call c;
+    int error;
+    struct dirent *entry = NULL;
+    if (begin(&c, "readdir", "-", &readdir_calls, &error)) {
+        errno = error;
     } else {
         entry = readdir(dir);
     }
     int saved = errno;
-    run_hook("after", "readdir", n, "-", &hook_running);
+    run_hook("after", c.function, c.n, c.name, &hook_running);
     errno = saved;
     return entry;
 }
@@ -88,10 +256,11 @@ static int hex_digit(char c) {
     return -1;
 }
 
-static int fgetattrlist_as_set(int fd, void *list, void *buf, size_t size, unsigned int options) {
+/* Fills BUF, SIZE bytes, from the hex digits in getattrlist-reply; false if it is absent. */
+static bool reply_as_set(void *buf, size_t size) {
     char hex[16384];
     if (!read_state("getattrlist-reply", hex, sizeof hex)) {
-        return fgetattrlist(fd, list, buf, size, options);
+        return false;
     }
     unsigned char *out = buf;
     size_t n = 0;
@@ -105,25 +274,120 @@ static int fgetattrlist_as_set(int fd, void *list, void *buf, size_t size, unsig
         p += 2;
     }
     memset(out + n, 0, size - n);
-    return 0;
+    return true;
 }
 
-__attribute__((used, section("__DATA,__interpose"))) static const struct {
-    int (*replacement)(const char *, struct stat *);
-    int (*replacee)(const char *, struct stat *);
-} interpose_lstat = {lstat_as_set, lstat};
+static unsigned long fgetattrlist_calls;
+static int fgetattrlist_as_set(int fd, void *list, void *buf, size_t size, unsigned int options) {
+    if (passing()) {
+        return fgetattrlist(fd, list, buf, size, options);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result;
+    if (begin(&c, "fgetattrlist", fd_name(fd, name), &fgetattrlist_calls, &error)) {
+        errno = error;
+        result = -1;
+    } else if (reply_as_set(buf, size)) {
+        result = 0;
+    } else {
+        result = fgetattrlist(fd, list, buf, size, options);
+    }
+    return end(&c, result);
+}
 
-__attribute__((used, section("__DATA,__interpose"))) static const struct {
-    int (*replacement)(int, int);
-    int (*replacee)(int, int);
-} interpose_flock = {flock_as_set, flock};
+static unsigned long fsetattrlist_calls;
+static int fsetattrlist_as_set(int fd, void *list, void *buf, size_t size, unsigned int options) {
+    if (passing()) {
+        return fsetattrlist(fd, list, buf, size, options);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fsetattrlist", fd_name(fd, name), &fsetattrlist_calls, &error),
+                         error, fsetattrlist(fd, list, buf, size, options));
+    return end(&c, result);
+}
 
-__attribute__((used, section("__DATA,__interpose"))) static const struct {
-    struct dirent *(*replacement)(DIR *);
-    struct dirent *(*replacee)(DIR *);
-} interpose_readdir = {readdir_as_set, readdir};
+static unsigned long fcopyfile_calls;
+static int fcopyfile_as_set(int from, int to, copyfile_state_t state, copyfile_flags_t flags) {
+    if (passing()) {
+        return fcopyfile(from, to, state, flags);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fcopyfile", fd_name(to, name), &fcopyfile_calls, &error), error,
+                         fcopyfile(from, to, state, flags));
+    return end(&c, result);
+}
 
-__attribute__((used, section("__DATA,__interpose"))) static const struct {
-    int (*replacement)(int, void *, void *, size_t, unsigned int);
-    int (*replacee)(int, void *, void *, size_t, unsigned int);
-} interpose_fgetattrlist = {fgetattrlist_as_set, fgetattrlist};
+static unsigned long clonefileat_calls;
+static int clonefileat_as_set(int src_dirfd, const char *src, int dst_dirfd, const char *dst,
+                              uint32_t flags) {
+    if (passing()) {
+        return clonefileat(src_dirfd, src, dst_dirfd, dst, flags);
+    }
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "clonefileat", dst, &clonefileat_calls, &error), error,
+                         clonefileat(src_dirfd, src, dst_dirfd, dst, flags));
+    return end(&c, result);
+}
+
+static unsigned long renameatx_np_calls;
+static int renameatx_np_as_set(int from_dirfd, const char *from, int to_dirfd, const char *to,
+                               unsigned int flags) {
+    if (passing()) {
+        return renameatx_np(from_dirfd, from, to_dirfd, to, flags);
+    }
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "renameatx_np", from, &renameatx_np_calls, &error), error,
+                         renameatx_np(from_dirfd, from, to_dirfd, to, flags));
+    return end(&c, result);
+}
+
+static unsigned long acl_get_fd_np_calls;
+static acl_t acl_get_fd_np_as_set(int fd, acl_type_t type) {
+    if (passing()) {
+        return acl_get_fd_np(fd, type);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    acl_t acl = NULL;
+    if (begin(&c, "acl_get_fd_np", fd_name(fd, name), &acl_get_fd_np_calls, &error)) {
+        errno = error;
+    } else {
+        acl = acl_get_fd_np(fd, type);
+    }
+    int saved = errno;
+    run_hook("after", c.function, c.n, c.name, &hook_running);
+    errno = saved;
+    return acl;
+}
+
+#define INTERPOSE(replacement, replacee)                                                           \
+    __attribute__((used, section("__DATA,__interpose"))) static const struct {                     \
+        const void *with;                                                                          \
+        const void *of;                                                                            \
+    } interpose_##replacee = {(const void *)(replacement), (const void *)(replacee)}
+
+INTERPOSE(lstat_as_set, lstat);
+INTERPOSE(fstat_as_set, fstat);
+INTERPOSE(fstatat_as_set, fstatat);
+INTERPOSE(open_as_set, open);
+INTERPOSE(openat_as_set, openat);
+INTERPOSE(close_as_set, close);
+INTERPOSE(read_as_set, read);
+INTERPOSE(unlinkat_as_set, unlinkat);
+INTERPOSE(flock_as_set, flock);
+INTERPOSE(readdir_as_set, readdir);
+INTERPOSE(fgetattrlist_as_set, fgetattrlist);
+INTERPOSE(fsetattrlist_as_set, fsetattrlist);
+INTERPOSE(fcopyfile_as_set, fcopyfile);
+INTERPOSE(clonefileat_as_set, clonefileat);
+INTERPOSE(renameatx_np_as_set, renameatx_np);
+INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);

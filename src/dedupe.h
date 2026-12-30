@@ -11,6 +11,7 @@
 #include "inspect.h"
 #include "path.h"
 #include "skips.h"
+#include "swaps.h"
 
 /*
  * What the run did, or in a dry-run would do. cloned and reclaimed_* are the
@@ -25,12 +26,13 @@ struct totals {
 };
 
 /*
- * Plans the group FILES[0, COUNT), whose files INSPECTED describes in the
- * same order: a "would clone" line on stdout for each duplicate that would be
- * cloned from FILES[0], a skip for each one left as it is, and all of it
- * added to T.
+ * Clones the group FILES[0, COUNT), whose files INSPECTED describes in the
+ * same order, through SWAPS, or with SWAPS NULL plans to: a "would clone"
+ * line on stdout for each duplicate that would be cloned from FILES[0], a
+ * skip for each one left as it is, and the plan added to T. An apply's
+ * clones are counted on SWAPS as each batch settles.
  */
 void dedupe_group(const struct path *files, size_t count, const struct inspection *inspected,
-                  struct skips *skips, struct totals *t);
+                  struct swaps *swaps, struct skips *skips, struct totals *t);
 
 #endif

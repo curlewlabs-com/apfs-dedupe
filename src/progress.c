@@ -16,10 +16,12 @@
 
 static const uint64_t PROGRESS_NS = 60 * UINT64_C(1000000000);
 
-void progress_start(struct progress *p, uint64_t total, const struct skips *skips) {
+void progress_start(struct progress *p, uint64_t total, const struct skips *skips,
+                    const uint64_t *cloned) {
     p->total = total;
     p->done = 0;
     p->skips = skips;
+    p->cloned = cloned;
     p->started_ns = monotonic_ns();
     p->next_ns = p->started_ns + PROGRESS_NS;
 }
@@ -31,10 +33,12 @@ void progress_advance(struct progress *p, uint64_t files) {
         return;
     }
     p->next_ns = now + PROGRESS_NS;
-    fprintf(stderr,
-            "progress: %" PRIu64 " of %" PRIu64 " files checked (%" PRIu64 "%%), %" PRIu64
-            " skipped, ",
-            p->done, p->total, p->done * 100 / p->total, skips_total(p->skips));
+    fprintf(stderr, "progress: %" PRIu64 " of %" PRIu64 " files checked (%" PRIu64 "%%), ", p->done,
+            p->total, p->done * 100 / p->total);
+    if (p->cloned != NULL) {
+        fprintf(stderr, "%" PRIu64 " cloned, ", *p->cloned);
+    }
+    fprintf(stderr, "%" PRIu64 " skipped, ", skips_total(p->skips));
     print_duration(stderr, (int64_t)((now - p->started_ns) / UINT64_C(1000000000)));
     fputs(" elapsed\n", stderr);
 }
