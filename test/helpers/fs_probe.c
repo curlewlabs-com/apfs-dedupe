@@ -74,7 +74,7 @@ static int punch(const char *path, off_t offset, off_t length) {
 static int mmap_write(const char *path, off_t offset) {
     int fd = open(path, O_RDWR);
     struct stat st;
-    if (fd < 0 || fstat(fd, &st) != 0 || offset >= st.st_size) {
+    if (fd < 0 || fstat(fd, &st) != 0 || offset < 0 || offset >= st.st_size) {
         fprintf(stderr, "fs_probe: cannot map %s\n", path);
         return 1;
     }

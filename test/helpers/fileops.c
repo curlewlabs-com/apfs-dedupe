@@ -23,6 +23,7 @@
  *   extents FILE                  how many extents the inspection mapped, or
  *                                 "unmapped"
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -67,7 +68,10 @@ int main(int argc, char **argv) {
             return result(false, &f);
         }
         struct stat st;
-        fstat(fd, &st);
+        if (fstat(fd, &st) != 0) {
+            f = failure_of(errno);
+            return result(false, &f);
+        }
         printf("ok %" PRId32 " %" PRIu64 "\n", st.st_dev, (uint64_t)st.st_ino);
         return 0;
     }
