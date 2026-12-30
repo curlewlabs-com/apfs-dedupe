@@ -1,5 +1,3 @@
-__pycache__/
-*.pyc
 .apfsdedupe-*
 .DS_Store
 /build/

@@ -1,10 +1,9 @@
 name: CI
 
 # Gate every PR (and post-merge main) on the checks a contributor runs locally:
-# strict mypy on Linux; on macOS the engine's build with warnings as errors, its
-# formatting, and the real-clonefile integration test; plus the checks every
-# Curlew Labs repository shares, strict pyright among them. See README
-# "Development".
+# on macOS the engine's build with warnings as errors, its formatting, and the
+# real-clonefile integration test; plus the checks every Curlew Labs repository
+# shares. See README "Development".
 on:
   push:
     branches: [main]
@@ -19,21 +18,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # renovate: datasource=python-version depName=python
-          python-version: "3.14.11"
-      - name: Install the pinned tools
-        run: python -m pip install -r requirements-dev.txt
-      - name: mypy (strict)
-        run: mypy
-
   test:
     # The apply uses CLONE_NOFOLLOW_ANY, which Apple's headers do not define
     # before macOS 15, so the symlink-source test cases need a runner at 15 or
@@ -64,13 +48,6 @@ jobs:
         run: |
           /usr/bin/xcrun clang-format --version
           make format-check
-      # The oldest Python the engine supports; test/test.sh runs it as python3.
-      # No updater comment: 3.12.10 is the last 3.12 release setup-python
-      # publishes a macOS build of (later ones are source-only security
-      # releases), so there is no newer pin to propose.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12.10"
       # The runner image ships rustup but not a fixed Rust, so the toolchain
       # that builds fclones is installed at an exact release.
       - name: install Rust
@@ -109,13 +86,12 @@ jobs:
   conclusion:
     # The one check branch protection requires, so adding or renaming a job
     # above needs no settings change - only this list.
-    needs: [lint, test, baseline]
+    needs: [test, baseline]
     runs-on: ubuntu-24.04
     if: always()
     steps:
       - name: Require every job to pass
         env:
-          LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
           BASELINE: ${{ needs.baseline.result }}
-        run: test "$LINT" = success && test "$TEST" = success && test "$BASELINE" = success
+        run: test "$TEST" = success && test "$BASELINE" = success

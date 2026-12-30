@@ -54,7 +54,7 @@ make -s -C "$HERE/.." all test-build
 TREE="$WORK/tree"
 mkdir -p "$TREE/lib"
 cp "$HERE/../apfs-dedupe.sh" "$HERE/../install-daily.sh" "$TREE/"
-cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$TREE/lib/"
+cp "$HERE/../lib/"*.sh "$TREE/lib/"
 cp "$BUILT" "$TREE/lib/"
 ENGINE="$TREE/lib/apfs-dedupe-engine"
 SCRIPT="$TREE/apfs-dedupe.sh"
