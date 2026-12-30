@@ -70,9 +70,9 @@ Like the plan? Add `--apply` to do it (requires macOS 15+):
 
 To sweep every account on the machine, run it as root over the default `/Users`
 scope: `sudo ./apfs-dedupe.sh` (still a dry-run), then `sudo ./apfs-dedupe.sh --apply`.
-A run under `sudo` trusts the checkout and the `fclones` that `PATH` or
-`APFS_DEDUPE_FCLONES` names, where the installed system job runs its own
-root-owned copies.
+A run under `sudo` trusts the checkout and every command the `PATH` it runs
+with finds, `fclones` among them unless `APFS_DEDUPE_FCLONES` names one, where
+the installed system job runs its own root-owned copies.
 
 ## Why not just `fclones dedupe`?
 

@@ -17,7 +17,10 @@
  * set, and renameatx_np name nothing.
  *
  * The metadata copy: fcopyfile carries the mode, owner, flags, the access and
- * modification times and the extended attributes but one. Its attribute pass
+ * modification times and the extended attributes but two. In a run without
+ * root it cannot carry com.apple.provenance: where the system puts one on a
+ * file, by the process that made it, the clone has the engine's whatever the
+ * source had, and it can be neither removed nor set. Its attribute pass
  * skips com.apple.quarantine, in clearing the destination's and in copying
  * the source's, and the quarantine library then gives the clone the source's
  * record with its time and agent rewritten, or nothing when the source has
