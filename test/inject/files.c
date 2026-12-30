@@ -13,7 +13,9 @@
  * attribute goes straight through: fcopyfile sets the others on the clone
  * first, as many as the file has, and the system adds attributes of its own
  * to some files a process makes and not others, so a count over them all
- * would differ from Mac to Mac.
+ * would differ from Mac to Mac. fsetattrlist is taken only for a list that
+ * names the creation time alone, for the same reason: fcopyfile sets the
+ * clone's other times with it, in as many calls as its release makes.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -300,7 +302,9 @@ static int fgetattrlist_as_set(int fd, void *list, void *buf, size_t size, unsig
 
 static unsigned long fsetattrlist_calls;
 static int fsetattrlist_as_set(int fd, void *list, void *buf, size_t size, unsigned int options) {
-    if (passing()) {
+    const struct attrlist *a = list;
+    if (passing() || a->commonattr != ATTR_CMN_CRTIME || a->fileattr != 0 || a->dirattr != 0 ||
+        a->volattr != 0 || a->forkattr != 0) {
         return fsetattrlist(fd, list, buf, size, options);
     }
     char name[MAXPATHLEN];

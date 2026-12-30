@@ -217,11 +217,11 @@ fault "the byte compare" 0 "0:$EIO_B" "read */tree/b 1 5"
 fault "the last protection check" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 2 5"
 fault "the metadata copy" 0 "0:$EIO_B" "fcopyfile * 1 5"
 fault "reading the creation time" 0 "0:$EIO_B" "fgetattrlist */tree/b 1 5"
-# The metadata copy sets attributes on the clone itself before the engine
-# sets its creation time.
+# The library counts only sets of the creation time alone (see its header),
+# so the engine's set on the clone is the first.
 fault "setting the creation time, refused" 0 \
     "0:skip R/tree/b: [Errno 13] cannot set the creation time: Permission denied; left as it is" \
-    "fsetattrlist */.apfsdedupe-* 2 13"
+    "fsetattrlist */.apfsdedupe-* 1 13"
 # A refusal is the ACL case, counted as protected since Full Disk Access is no
 # remedy for it; any other failure keeps its ordinary count rather than pass
 # for a protection.
@@ -230,7 +230,7 @@ assert_eq "fault: setting the creation time, refused: counted as protected" \
   1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 fault "setting the creation time" 0 \
     "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
-    "fsetattrlist */.apfsdedupe-* 2 5"
+    "fsetattrlist */.apfsdedupe-* 1 5"
 assert_eq "fault: setting the creation time: counted as not examined, not as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
   1  could not be examined"
