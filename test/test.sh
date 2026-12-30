@@ -105,7 +105,7 @@ mt_before=$(mtime "$d/dup")
 born_before=$(born "$d/dup")
 report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 
-if [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
+if [ -f "$d/dup" ] && [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
 if cmp -s "$d/canon" "$d/dup"; then pass "apply: content identical after clone"; else fail "apply: content differs after clone"; fi
 assert_eq "apply: mode preserved" "$(perms "$d/dup")" "600"
 assert_eq "apply: mtime preserved" "$(mtime "$d/dup")" "$mt_before"
@@ -2159,7 +2159,7 @@ assert_eq "work dir: an apply that starts while another holds originals stops, r
 assert_eq "work dir: the stopped apply swapped nothing" "$(ino "$d/dup2")" "$ino2_before"
 rc=0
 report "$d/canon2" "$d/dup2" | "$ENGINE" apply --apply --work-dir "$d/work" >/dev/null 2>&1 || rc=$?
-if [ "$rc" -eq 0 ] && [ "$(ino "$d/dup2")" != "$ino2_before" ]; then
+if [ "$rc" -eq 0 ] && [ -f "$d/dup2" ] && [ "$(ino "$d/dup2")" != "$ino2_before" ]; then
     pass "work dir: once the other run has ended, the apply goes ahead"
 else
     fail "work dir: the apply did not go ahead once the other run had ended (rc=$rc)"

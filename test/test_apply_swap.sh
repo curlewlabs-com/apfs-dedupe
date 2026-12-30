@@ -119,6 +119,17 @@ names() { ls -A "$1" | tr '\n' ' ' | sed 's/ $//'; }
 # work_files: the names in $W.
 work_files() { names "$W"; }
 
+# swapped_from FILE INO: "swapped" if FILE is there with an inode other than
+# INO, "same" if with INO, "gone" if it cannot be read: a file that is gone
+# must not read as swapped for having no inode to match.
+swapped_from() {
+    _ino=$(stat -f %i "$1" 2>/dev/null) || {
+        echo gone
+        return
+    }
+    if [ "$_ino" = "$2" ]; then echo same; else echo swapped; fi
+}
+
 # kept_named LABEL: the one file in $W is the one the warning names.
 kept_named() {
     named=$(grep '^warning: ' "$ERR.raw" | grep -o '\.apfsdedupe-[0-9a-f]\{32\}' | head -n 1)
@@ -371,7 +382,7 @@ echo "$$" >"$STATE/blind-pid"
 injected procs
 end_writers
 assert_eq "writer: one holding the duplicate open only for reading does not stop the swap" \
-    "$RC:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files)" \
+    "$RC:$(cat "$ERR"):$(swapped_from "$T/b" "$ino"):$(work_files)" \
     "0::swapped:"
 assert_eq "unread: the note counts each process it could not read once" \
     "$(sed -n 's/^note: not running as root, so \([0-9]*\) processes.*/\1/p' "$OUT.raw")" 1
@@ -444,7 +455,7 @@ echo renameatx_np >"$STATE/hook-on"
 injected files
 end_writers
 assert_eq "writer: one arriving just after the exchange keeps the clone, and its write lands" \
-    "$RC:$WRITER:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(tail -c 3 "$T/b"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
+    "$RC:$WRITER:$(cat "$ERR"):$(swapped_from "$T/b" "$ino"):$(tail -c 3 "$T/b"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
     "0:0::swapped:NEW::1 files"
 
 # The original written before the exchange and the clone opened after it:
@@ -514,8 +525,8 @@ assert_eq "change: at the exchange, the duplicate's directory holds nothing of t
 changed "replaced after inspection" \
     '"before lstat 3") rm "$T/b"; cat "$T/a" >"$T/b"; stat -f %i "$T/b" >"$R/saved"'
 assert_eq "change: a file saved over the duplicate after its inspection is judged afresh, and swapped" \
-    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //'):$([ -s "$R/saved" ] && [ "$(stat -f %i "$T/b")" != "$(cat "$R/saved")" ] && echo saved-then-swapped)" \
-    "0:::1 files:saved-then-swapped"
+    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //'):$([ -s "$R/saved" ] && swapped_from "$T/b" "$(cat "$R/saved")")" \
+    "0:::1 files:swapped"
 
 changed "linked after inspection" '"before lstat 3") ln "$T/b" "$R/elsewhere"'
 assert_eq "change: a link made after inspection is found by the fresh look" \
@@ -951,10 +962,10 @@ EOF
     injected "files procs clock"
     end_writers
     held=$(grep -cx 'skip R/tree/c: open for writing by another process' "$ERR" || true)
-    case "$([ "$(stat -f %i "$T/c")" = "$ino" ] && echo same || echo new):$held" in
-        new:0) outcome=swapped ;;
+    case "$(swapped_from "$T/c" "$ino"):$held" in
+        swapped:0) outcome=swapped ;;
         same:1) outcome=kept ;;
-        *) outcome="neither (inode $(stat -f %i "$T/c"), was $ino; $held skip lines)" ;;
+        *) outcome="neither ($(swapped_from "$T/c" "$ino"), $held skip lines)" ;;
     esac
     assert_eq "look: made again at 300 s, not before (clock ${at%:*} ns)" "$RC:$WRITER:$outcome" \
         "0:0:${at#*:}"
@@ -990,7 +1001,7 @@ printf '%s\n' renameatx_np proc_listpids >"$STATE/hook-on"
 injected "files procs clock"
 end_writers
 assert_eq "look: a duplicate saved again and mapped before the look is left as it is, and the batch's swap stands" \
-    "$RC:$WRITER:$(cat "$ERR"):$(stat -f %i "$T/c"):$(head -c 3 "$T/c"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files):$(sed -n '/^reclaimed/,$p' "$OUT")" \
+    "$RC:$WRITER:$(cat "$ERR"):$(stat -f %i "$T/c"):$(head -c 3 "$T/c"):$(swapped_from "$T/b" "$ino"):$(work_files):$(sed -n '/^reclaimed/,$p' "$OUT")" \
     "0:0:skip R/tree/c: replaced since it was checked; left as it is
 progress: 3 of 3 files checked (100%), 1 cloned, 1 skipped, 5m00s elapsed:$(cat "$R/saved"):NEW:swapped::reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
 skipped: 1 files
