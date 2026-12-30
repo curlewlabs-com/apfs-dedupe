@@ -295,6 +295,10 @@ assert_eq "compare: a duplicate whose bytes differ is skipped before the exchang
 
 # Every writer here gets its standard input from a fifo the test holds open
 # on descriptor 7, and leaves, writing if its mode does, when that closes.
+# A writer the test starts is its child, which wait waits for. One a hook
+# starts is the hook's, so its exit status comes down the fifo w.done, and
+# end_writers reads it into WRITER, "none" if no hook started one: a case
+# reads what that writer wrote only after it has exited.
 open_writers() {
     mkfifo "$R/w.in"
     exec 7<>"$R/w.in"
@@ -302,13 +306,19 @@ open_writers() {
 end_writers() {
     exec 7>&-
     wait
+    WRITER=none
+    if [ -p "$R/w.done" ]; then read -r WRITER <"$R/w.done"; fi
 }
 
-# start MODE FILE, in a hook: a writer, in place when the hook returns.
+# start MODE FILE, in a hook: a writer, in place when the hook returns. One
+# hook starts one writer.
 cat >"$WORK/start" <<'EOF'
 out="$R/w.out.${2##*/}"
-mkfifo "$out"
-"$BUILT/writer" "$1" "$2" <"$R/w.in" >"$out" 7>&- &
+mkfifo "$out" "$R/w.done"
+{
+    "$BUILT/writer" "$1" "$2" <"$R/w.in" >"$out"
+    echo "$?" >"$R/w.done"
+} 7>&- &
 read -r _ <"$out"
 EOF
 export BUILT
@@ -388,8 +398,8 @@ echo lstat >"$STATE/hook-on"
 injected files
 end_writers
 assert_eq "writer: one mapping a file saved over the duplicate after its inspection keeps it, and its write lands" \
-    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
-    "0:skip R/tree/b: open for writing by another process:$(cat "$R/saved"):NEW:"
+    "$RC:$WRITER:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
+    "0:0:skip R/tree/b: open for writing by another process:$(cat "$R/saved"):NEW:"
 
 # One that opens the duplicate after the look, just before the exchange,
 # holds the original: the swap is put back, and its write lands at the path.
@@ -405,8 +415,8 @@ echo renameatx_np >"$STATE/hook-on"
 injected files
 end_writers
 assert_eq "writer: one arriving just before the exchange gets the original back, and its write" \
-    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(tail -c 3 "$T/b"):$(work_files)" \
-    "0:skip R/tree/b: changed or held open during the swap; restored:$ino:NEW:"
+    "$RC:$WRITER:$(cat "$ERR"):$(stat -f %i "$T/b"):$(tail -c 3 "$T/b"):$(work_files)" \
+    "0:0:skip R/tree/b: changed or held open during the swap; restored:$ino:NEW:"
 
 # One that opens the path just after the exchange holds the clone, which the
 # swap leaves there: the swap stands, and the write lands at the path.
@@ -422,8 +432,8 @@ echo renameatx_np >"$STATE/hook-on"
 injected files
 end_writers
 assert_eq "writer: one arriving just after the exchange keeps the clone, and its write lands" \
-    "$RC:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(tail -c 3 "$T/b"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
-    "0::swapped:NEW::1 files"
+    "$RC:$WRITER:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(tail -c 3 "$T/b"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" \
+    "0:0::swapped:NEW::1 files"
 
 # The original written before the exchange and the clone opened after it:
 # the original is put back, and the clone, which its writer may still write
@@ -443,8 +453,8 @@ injected files
 end_writers
 kept_file="$W/$(work_files)"
 assert_eq "writer: on the clone after a changed original, the original is put back and the clone kept" \
-    "$RC:$(cat "$ERR"):$(tail -c 1 "$T/b"):$(tail -c 3 "$kept_file"):$(head -c 5000 "$kept_file" | cmp -s - "$T/a" && echo clone)" \
-    "0:warning: R/tree/b: the original was put back, and a process had the clone open for writing. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+    "$RC:$WRITER:$(cat "$ERR"):$(tail -c 1 "$T/b"):$(tail -c 3 "$kept_file"):$(head -c 5000 "$kept_file" | cmp -s - "$T/a" && echo clone)" \
+    "0:0:warning: R/tree/b: the original was put back, and a process had the clone open for writing. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
 skip R/tree/b: the original was put back, and a process had the clone open for writing:X:NEW:clone"
 kept_named "writer: on the clone after a changed original"
 
@@ -915,7 +925,8 @@ EOF
     if [ "$(stat -f %i "$T/c")" = "$ino" ] && grep -qx 'skip R/tree/c: open for writing by another process' "$ERR"; then
         outcome=kept
     fi
-    assert_eq "look: made again at 300 s, not before (clock ${at%:*} ns)" "$RC:$outcome" "0:${at#*:}"
+    assert_eq "look: made again at 300 s, not before (clock ${at%:*} ns)" "$RC:$WRITER:$outcome" \
+        "0:0:${at#*:}"
     if [ "${at#*:}" = kept ]; then
         # The batch's scan, with b pending, then the look, with nothing.
         assert_eq "look: the batch is settled before the look is made" "$(tr '\n' ' ' <"$R/counts")" "1 0 "
@@ -948,8 +959,8 @@ printf '%s\n' renameatx_np proc_listpids >"$STATE/hook-on"
 injected "files procs clock"
 end_writers
 assert_eq "look: a duplicate saved again and mapped before the look is left as it is, and the batch's swap stands" \
-    "$RC:$(cat "$ERR"):$(stat -f %i "$T/c"):$(head -c 3 "$T/c"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files):$(sed -n '/^reclaimed/,$p' "$OUT")" \
-    "0:skip R/tree/c: replaced since it was checked; left as it is
+    "$RC:$WRITER:$(cat "$ERR"):$(stat -f %i "$T/c"):$(head -c 3 "$T/c"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files):$(sed -n '/^reclaimed/,$p' "$OUT")" \
+    "0:0:skip R/tree/c: replaced since it was checked; left as it is
 progress: 3 of 3 files checked (100%), 1 cloned, 1 skipped, 5m00s elapsed:$(cat "$R/saved"):NEW:swapped::reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
 skipped: 1 files
   1  changed between the scan and the clone"
