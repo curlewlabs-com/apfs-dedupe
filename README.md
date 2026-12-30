@@ -21,7 +21,7 @@ you opt into changes with `--apply`.**
 
 ```sh
 xcode-select --install                    # Apple's Command Line Tools: clang and make
-brew install fclones python               # Python 3.12 or newer, as python3 on PATH
+brew install fclones
 git clone https://github.com/curlewlabs-com/apfs-dedupe.git
 cd apfs-dedupe
 make                                      # builds the engine, lib/apfs-dedupe-engine
@@ -134,7 +134,10 @@ files can't be modified in any case (they would simply error and be skipped).
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - Apply can lose a metadata edit (including changes to extended attributes,
   ACLs, and resource forks) made between the metadata copy and the swap, or
-  split a hard link created between the last link-count check and the swap.
+  split a hard link created between the last link-count check and the swap. A
+  metadata edit made by path while a swap is pending lands on the clone, and is
+  lost if the swap is then undone and the clone removed, since the clone's
+  recorded inode, modification time and size do not show it.
 - **Reports allocated space separately from logical bytes.** Sparse and
   APFS-compressed files can be much larger logically than the blocks they occupy,
   so summaries lead with the estimated allocated bytes reclaimed and keep the
@@ -212,7 +215,7 @@ What can still go wrong:
 - **Reads during a swap.** Until a swap is settled, a reader of the path can see the
   version from before a concurrent write. That is normally a fraction of a
   second, but the run checks only between steps. Cloning and comparing a large
-  file or waiting for a worker's chunk of inspections can add its own length.
+  file, or inspecting one, can add its own length.
   Settling a batch compares each swap's bytes in turn, so large files settled
   first add theirs.
 
@@ -260,17 +263,13 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 
 ## Requirements
 
-Requires macOS on Apple silicon (APFS), `fclones`, **Python 3.12 or newer**
-(for example `brew install python`), and Apple's Command Line Tools to build
-the engine with `make` (`xcode-select --install`; Xcode includes them). CLI and per-user scheduling take
-`python3` from `PATH` when it is new enough, and
-otherwise look for one in Homebrew's prefixes (`/opt/homebrew/bin`, then
-`/usr/local/bin`). The `/usr/bin/python3` macOS ships is older; if nothing newer
-is found, both refuse with a message naming where they looked. `--apply` additionally requires **macOS
-15+**: it uses `CLONE_NOFOLLOW_ANY` for symlink-safe path resolution, which
-Apple's headers first define in macOS 15, and refuses to run on older systems.
-Dry-run uses none of that and works on any macOS version.
-Every scope must be on an APFS volume, including in dry-run mode.
+Requires macOS on Apple silicon (APFS), `fclones`, and Apple's Command Line
+Tools to build the engine with `make` (`xcode-select --install`; Xcode includes
+them); every run uses the engine, dry-run included. The tool is built and tested
+on macOS 15 and later. `--apply` checks for **macOS 15+** itself: it uses
+`CLONE_NOFOLLOW_ANY` for symlink-safe path resolution, which Apple's headers
+first define in macOS 15, and refuses to run on older systems. Every scope must
+be on an APFS volume, including in dry-run mode.
 
 ## Usage
 
@@ -502,7 +501,8 @@ with `sudo`, including any libraries the scanner loads. The nightly job uses
 the checked root-owned copy on the startup disk. To update the job after
 rebuilding the checkout or updating `fclones`, run the same install command
 again. A preflight refusal leaves the existing job in place. If installation
-fails after stopping the old job, retry the install command.
+fails after stopping the old job, the installer removes the plist and the
+incomplete copy; retry the install command.
 
 System uninstall removes the job and its installed copy. It uses the engine
 beside the installer to clear root's hash cache. If that engine is missing or
@@ -542,7 +542,6 @@ make WERROR=-Werror                          # the engine, with every compiler w
 make format-check                            # the C sources against .clang-format (make format fixes)
 sh test/test.sh                              # integration tests (macOS 15+, real clonefile, fclones)
 sh test/test.sh release                      # the same, on the engine users run
-pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
 
 The engine's C source is in `src/`; see
@@ -551,16 +550,9 @@ The engine's C source is in `src/`; see
 and undefined-behaviour sanitizers; `sh test/test.sh release` runs the one
 `make` puts in `lib/` instead. CI runs both.
 
-`requirements-dev.txt` pins mypy; use the same one, since another release can
-report differently. CI also runs the checks every Curlew Labs repository shares
+CI also runs the checks every Curlew Labs repository shares
 ([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)): among them
-shellcheck, shfmt, ruff, prettier and strict pyright, under this repository's `pyproject.toml`
-and `.editorconfig`.
-
-`lib/apply.py` brands path strings as `FullPath` vs `Basename` (distinct
-`NewType`s), so a directory-relative component can't be passed - or logged - where
-a resolvable path belongs; mypy and pyright (both strict) enforce it. All of
-these run in CI on every PR.
+shellcheck, shfmt and prettier, with shfmt reading `.editorconfig`.
 
 ## License
 
