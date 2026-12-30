@@ -339,30 +339,25 @@ assert_eq "writer: one holding the duplicate open for writing keeps it, and its 
 
 # A process holding the duplicate open only for reading writes nothing, and
 # does not stop the swap.
+# The process table is the one root sees, every process readable but the
+# reader, which neither of the run's two scans, the look and the batch's,
+# can read. Without root that is accepted, and the note counts the reader
+# once.
 fresh
 open_writers
 mkfifo "$R/w.out"
 "$BUILT/writer" read "$T/b" <"$R/w.in" >"$R/w.out" 7>&- &
-read -r _ <"$R/w.out"
+read -r reader_pid <"$R/w.out"
 ino=$(stat -f %i "$T/b")
-injected ""
+: >"$STATE/as-root"
+echo "$reader_pid" >"$STATE/blind-pid"
+injected procs
 end_writers
 assert_eq "writer: one holding the duplicate open only for reading does not stop the swap" \
     "$RC:$(cat "$ERR"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files)" \
     "0::swapped:"
-# The run made two scans, the look and the batch's, each blind to the same
-# processes of other users, and the note counts each of them once: about as
-# many as one scan by the writers helper finds, with room for processes that
-# came or went between the two, and well short of twice as many.
-if [ "$(id -u)" != 0 ]; then
-    unread=$(sed -n 's/^note: not running as root, so \([0-9]*\) processes.*/\1/p' "$OUT.raw")
-    one_scan=$("$BUILT/writers" | grep -c '^blind ' || true)
-    if [ -n "$unread" ] && [ "$unread" -le $((one_scan + 20)) ] && [ "$unread" -ge $((one_scan - 20)) ]; then
-        pass "unread: the note counts each process it could not read once"
-    else
-        fail "unread: the note counts $unread processes where one scan finds $one_scan"
-    fi
-fi
+assert_eq "unread: the note counts each process it could not read once" \
+    "$(sed -n 's/^note: not running as root, so \([0-9]*\) processes.*/\1/p' "$OUT.raw")" 1
 
 # A writer with the file mapped writable and its descriptor closed can still
 # write; only the look, which walks memory maps, sees it.
