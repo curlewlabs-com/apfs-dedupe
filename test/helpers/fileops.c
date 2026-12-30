@@ -4,7 +4,8 @@
  * result on one line: "ok" with what it found, or "fail" and the failure as
  * the engine would print it. test/test_file_ops.sh runs it, to reach each
  * operation's edge cases before an apply calls them, which an apply on real
- * files reaches only some of; make test-build builds it from the engine's
+ * files reaches only some of, and test/test.sh runs shares and extents on
+ * the files its apply cases make; make test-build builds it from the engine's
  * sources with the sanitizers. Each directory or file argument is opened by
  * path first, as the apply opens them before it calls the operation.
  *
@@ -19,6 +20,8 @@
  *   id DIR NAME                   file_id_at
  *   protection FILE               fd_protection on FILE opened read-only
  *   shares A B                    whether two inspections share every extent
+ *   extents FILE                  how many extents the inspection mapped, or
+ *                                 "unmapped"
  */
 #include <fcntl.h>
 #include <inttypes.h>
@@ -144,6 +147,17 @@ int main(int argc, char **argv) {
         inspect(&a, &ia);
         inspect(&b, &ib);
         puts(same_extents(&ia, &ib) ? "ok shares" : "ok separate");
+        return 0;
+    }
+    if (strcmp(op, "extents") == 0 && argc == 3) {
+        struct path file = path_of(argv[2]);
+        struct inspection in;
+        inspect(&file, &in);
+        if (in.mapped) {
+            printf("ok %zu\n", in.extent_count);
+        } else {
+            puts("ok unmapped");
+        }
         return 0;
     }
     fputs("usage: fileops OPERATION ARG... (see test/helpers/fileops.c)\n", stderr);

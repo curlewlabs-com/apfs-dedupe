@@ -70,6 +70,7 @@ test-build:
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/writers test/helpers/writers.c \
 		$(SCAN)
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/test/writer test/helpers/writer.c
+	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/test/lock test/helpers/lock.c
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/fileops test/helpers/fileops.c \
 		$(FILE_OPS)
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/snapshot test/helpers/snapshot.c \
