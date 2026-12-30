@@ -456,9 +456,9 @@ as_they_were "read-only: a canonical 444 and a duplicate 444" 444 444
 as_they_were "read-only: a canonical 444 and a duplicate 644" 444 644
 as_they_were "read-only: a canonical 555 and a duplicate 555" 555 555
 
-# Compressed files, which hold their bytes apart from the data stream, so a
-# clone of one whose compressed flag is cleared reads as empty, and the
-# metadata copy gives the clone the duplicate's flags. Neither the walk nor
+# Compressed files, which hold their bytes apart from the data stream: no
+# clone is made from a compressed canonical (dedupe.c says why), and a
+# compressed duplicate of a plain canonical is cloned. Neither the walk nor
 # the inspection can make a compressed file, so the pairs are clones and
 # plain copies of one: ditto compresses a copy of generated text where it
 # can, and failing that an application's compressed file on this volume is
@@ -500,18 +500,29 @@ if [ -f "$z/source" ]; then
     inode_now() { if [ "$(stat -f %i "$t/$1")" = "$(cat "$z/$1.ino")" ]; then echo kept; else echo replaced; fi; }
     is_compressed() { if compressed "$t/$1"; then echo compressed; else echo plain; fi; }
     assert_eq "compressed: a plain duplicate of a compressed canonical is left as it is, and why said" \
-        "$rc:$(inode_now mixed-duplicate):$(is_compressed mixed-duplicate):$(cmp -s "$z/source" "$t/mixed-duplicate" && echo same):$(ls -A "$z/work"):$(grep -c "^skip $t/mixed-duplicate: its canonical is compressed and it is not; skipped without cloning\$" "$z/err"):$(grep -c '^  1  not compressed, and their canonical is' "$z/out")" \
+        "$rc:$(inode_now mixed-duplicate):$(is_compressed mixed-duplicate):$(cmp -s "$z/source" "$t/mixed-duplicate" && echo same):$(ls -A "$z/work"):$(grep -c "^skip $t/mixed-duplicate: its canonical is compressed; skipped without cloning\$" "$z/err"):$(grep -c '^  2  their canonical is compressed' "$z/out")" \
         "0:kept:plain:same::1:1"
-    assert_eq "compressed: a compressed duplicate of a compressed canonical is cloned, still compressed" \
-        "$(inode_now both-duplicate):$(is_compressed both-duplicate):$(cmp -s "$z/source" "$t/both-duplicate" && echo same)" \
-        "replaced:compressed:same"
+    assert_eq "compressed: a compressed duplicate of a compressed canonical is left as it is, and why said" \
+        "$(inode_now both-duplicate):$(is_compressed both-duplicate):$(cmp -s "$z/source" "$t/both-duplicate" && echo same):$(grep -c "^skip $t/both-duplicate: its canonical is compressed; skipped without cloning\$" "$z/err")" \
+        "kept:compressed:same:1"
     assert_eq "compressed: a compressed duplicate of a plain canonical is cloned" \
         "$(inode_now plain-duplicate):$(cmp -s "$z/source" "$t/plain-duplicate" && echo same)" \
         "replaced:same"
+    # A second run changes nothing: the clone made is plain, with an extent
+    # map, so it is counted as saved.
+    for f in mixed-duplicate both-duplicate plain-duplicate; do
+        stat -f %i "$t/$f" >"$z/$f.ino"
+    done
+    rc=0
+    "$ENGINE" apply --apply --work-dir "$z/work" <"$z/in" >"$z/out" 2>"$z/err" || rc=$?
+    assert_eq "compressed: a second run over the pairs clones nothing, and counts the clone as saved" \
+        "$rc:$(inode_now mixed-duplicate):$(inode_now both-duplicate):$(inode_now plain-duplicate):$(grep -c '^reclaimed: .* across 0 files$' "$z/out"):$(grep -c '^already saved by earlier clones: .* across 1 files$' "$z/out")" \
+        "0:kept:kept:kept:1:1"
 else
     pass "compressed: a plain duplicate of a compressed canonical is left as it is, and why said (no compressed file here; skipped)"
-    pass "compressed: a compressed duplicate of a compressed canonical is cloned, still compressed (no compressed file here; skipped)"
+    pass "compressed: a compressed duplicate of a compressed canonical is left as it is, and why said (no compressed file here; skipped)"
     pass "compressed: a compressed duplicate of a plain canonical is cloned (no compressed file here; skipped)"
+    pass "compressed: a second run over the pairs clones nothing, and counts the clone as saved (no compressed file here; skipped)"
 fi
 
 # An empty quarantine record: its size is 0, and a read of capacity 0 is a

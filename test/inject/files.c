@@ -41,6 +41,8 @@
  *   compressed         paths, one per line, as dataless but adding
  *                      UF_COMPRESSED, which no command here sets on a file
  *                      the test can also give a clone of its own.
+ *   plain              paths, one per line, as dataless but clearing
+ *                      UF_COMPRESSED, so a compressed file reads as plain.
  *   getattrlist-reply  hex digits: fgetattrlist succeeds and fills the
  *                      caller's buffer with these bytes, not the kernel's
  *                      record, so a test can hand the engine a record no
@@ -129,6 +131,9 @@ static int lstat_as_set(const char *path, struct stat *st) {
     }
     if (result == 0 && state_has_line("compressed", path)) {
         st->st_flags |= UF_COMPRESSED;
+    }
+    if (result == 0 && state_has_line("plain", path)) {
+        st->st_flags &= ~(uint32_t)UF_COMPRESSED;
     }
     return end(&c, result);
 }

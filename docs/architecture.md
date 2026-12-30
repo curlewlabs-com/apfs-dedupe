@@ -237,12 +237,16 @@ not the engine's to carry: the clone has whatever the system gave it, and
 `fcopyfile` reports success all the same, as for `com.apple.provenance` in a
 run without root, which can be neither removed nor set.
 
-The copy gives the clone the duplicate's flags, compression's among them. A
-compressed file holds its bytes apart from its data stream, and a clone of one
-whose compressed flag is cleared reads as empty. So a compressed canonical is
-cloned only for a compressed duplicate: a plain duplicate of a compressed
-canonical is left as it is, and counted. The plan checks the inspection's
-flags, and the swap checks again on the clone and the duplicate it has open.
+No clone is made from a compressed canonical: its duplicate, compressed or
+not, is left as it is, and counted. A compressed file has no extent map, so a
+compressed clone made on an earlier run is not recognised as one (see
+[Skipping files already cloned on an earlier run](#skipping-files-already-cloned-on-an-earlier-run)) and would be made again
+on every run, its space reported again; and since the copy gives the clone the
+duplicate's flags, a clone for a plain duplicate would have its compressed
+flag cleared, and a compressed file holds its bytes apart from its data
+stream, so it would read as empty. A compressed duplicate of a plain canonical
+is cloned, and its clone is plain. The plan checks the inspection's flags, and
+the swap checks again on the clone it made.
 
 ### 3. Fail-safe
 

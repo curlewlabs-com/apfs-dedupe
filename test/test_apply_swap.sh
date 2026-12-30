@@ -329,11 +329,10 @@ assert_eq "fault: a quarantine record that grows before it is read: the duplicat
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files):$(cat "$R/queries")" \
     "0:skip R/tree/b: [Errno 34] Result too large:$ino:$qrec::1"
 
-# The swap goes by the flags of what it has open, not the inspection's: here
-# the library tells the inspection a plain duplicate is compressed, so only
-# the swap's own check, on the clone of a compressed canonical and the
-# duplicate's descriptor, leaves it as it is (test_apply_trees.sh has the
-# pairs, and how a compressed file is found).
+# The swap goes by the flags of the clone it made, not the inspection's: here
+# the library tells the inspection a compressed canonical is plain, so only
+# the swap's own check, on the clone, leaves its duplicate as it is
+# (test_apply_trees.sh has the pairs, and how a compressed file is found).
 zsource=""
 for app in /Applications/*.app; do
     found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
@@ -343,15 +342,15 @@ for app in /Applications/*.app; do
     fi
 done
 fresh
-if [ -n "$zsource" ] && rm -f "$T/a" && cp -c "$zsource" "$T/a" && cat "$zsource" >"$T/b"; then
+if [ -n "$zsource" ] && rm -f "$T/a" "$T/b" && cp -c "$zsource" "$T/a" && cp -c "$zsource" "$T/b"; then
     ino=$(stat -f %i "$T/b")
-    echo "$T/b" >"$STATE/compressed"
+    echo "$T/a" >"$STATE/plain"
     injected files
-    assert_eq "compressed: the swap leaves a plain duplicate of a compressed canonical, whatever the inspection read" \
+    assert_eq "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read" \
         "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
-        "0:skip R/tree/b: its canonical is compressed and it is not; left as it is:$ino:"
+        "0:skip R/tree/b: its canonical is compressed; left as it is:$ino:"
 else
-    pass "compressed: the swap leaves a plain duplicate of a compressed canonical, whatever the inspection read (no compressed file here; skipped)"
+    pass "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read (no compressed file here; skipped)"
 fi
 
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"

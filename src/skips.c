@@ -25,8 +25,9 @@ static const char *const LABELS[SKIP_KINDS] = {
     [SKIP_IN_USE] = "open for writing by another process",
     [SKIP_UNVERIFIED] = "not tried: the run stopped replacing files (see the warning below)",
     [SKIP_DATALESS] = "cloud-evicted (a clone would re-download them)",
-    [SKIP_COMPRESSED] = "not compressed, and their canonical is (a clone given their flags would "
-                        "read as empty)",
+    [SKIP_COMPRESSED_CANONICAL] =
+        ("their canonical is compressed (a clone of it would be made again on every run, "
+         "and one given a plain file's flags would read as empty)"),
     [SKIP_PROTECTED] = ("protected: immutable, append-only or undeletable, or an ACL entry "
                         "denies deleting them or changing their attributes, they or their "
                         "canonical, or their owner, group, mode or ACL could not be given to a "
