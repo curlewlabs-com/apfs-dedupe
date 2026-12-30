@@ -109,9 +109,11 @@ each call to a function the test names, with the call's number and its path,
 so a test can change the filesystem at an exact moment between two calls.
 Each library replaces the calls of one area, is named for it, and lists in its
 header comment the files it reads: `clock.c` moves the clock, `sysctl.c`
-answers as another Mac would, and `files.c` gives the hook for the
-file-system calls and the file states no test can make for real, such as a
-dataless file. A state file is named for what it does, and one is added only
+answers as another Mac would, `files.c` gives the hook for the file-system
+calls and the file states and failures no test can make for real, such as a
+dataless file or a malformed attribute record, and `procs.c` the process
+table views no test can make, such as a failed process list or what root
+sees. A state file is named for what it does, and one is added only
 for a case no existing file can express: there is no general language for
 describing faults, so a reader of a test finds what it injects in the files
 the test writes and the headers of the libraries it loads.

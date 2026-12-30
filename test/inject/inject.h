@@ -23,6 +23,7 @@
 #ifndef INJECT_H
 #define INJECT_H
 
+#include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -49,7 +50,10 @@ __attribute__((constructor)) static void inject_start(void) { inject_started = t
 /*
  * Reads the state file NAME into BUF, NUL-terminated, and returns true; or
  * returns false if there is no state directory or no such file. A file that
- * does not fit is a mistake in the test, which stops here.
+ * does not fit is a mistake in the test, which stops here. errno is left as
+ * it was: the engine clears it before some of the calls the libraries
+ * replace and reads it after them, so a state file that is absent must not
+ * show through as their error.
  */
 static inline bool read_state(const char *name, char *buf, size_t size) {
     const char *dir = getenv("INJECT_STATE");
@@ -60,8 +64,10 @@ static inline bool read_state(const char *name, char *buf, size_t size) {
     if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) {
         abort();
     }
+    int saved = errno;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
+        errno = saved;
         return false;
     }
     ssize_t n = read(fd, buf, size);
@@ -70,6 +76,7 @@ static inline bool read_state(const char *name, char *buf, size_t size) {
         abort();
     }
     buf[n] = '\0';
+    errno = saved;
     return true;
 }
 
@@ -89,6 +96,30 @@ static inline bool state_has_line(const char *name, const char *line) {
         p += n + (end != NULL);
     }
     return false;
+}
+
+/* Whether the state file NAME is there, whatever it holds. */
+static inline bool state_present(const char *name) {
+    const char *dir = getenv("INJECT_STATE");
+    char path[1024];
+    if (!inject_started || dir == NULL ||
+        snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) {
+        return false;
+    }
+    int saved = errno;
+    bool present = access(path, F_OK) == 0;
+    errno = saved;
+    return present;
+}
+
+/* Reads the state file NAME as a decimal number into *VALUE; false if it is absent. */
+static inline bool state_number(const char *name, long long *value) {
+    char text[32];
+    if (!read_state(name, text, sizeof text)) {
+        return false;
+    }
+    *value = strtoll(text, NULL, 10);
+    return true;
 }
 
 static inline void hook_failed(const char *when, const char *function, const char *n) {
