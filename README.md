@@ -149,8 +149,9 @@ files can't be modified in any case (they would simply error and be skipped).
   redirect a root clone into an arbitrary location. The canonical is opened the
   same way, checked, and cloned from that descriptor with `fclonefileat`.
 - **Fails safe.** Immutable, append-only or undeletable files, files whose ACL
-  denies deleting them or changing their attributes, and files the run cannot
-  read or whose directory it cannot write are skipped, never forced: the
+  denies deleting them, or denies the user running the apply (never root)
+  changing their attributes, and files the run cannot read or whose directory
+  it cannot write are skipped, never forced: the
   summary counts them by reason, and `--verbose` names each. So is a duplicate
   whose owner, group, mode or ACL its clone did not take, as happens without
   root for a file another account owns, and one whose canonical is

@@ -16,7 +16,8 @@
  * A file whose map cannot be read whole has none, and is cloned as if it were
  * not shared: an empty file, any open or fcntl failure (a compressed file
  * whose bytes live in an attribute gives ENOTSUP, a protected one EPERM), a
- * run of zero, or a walk that does not end exactly at the size fstat gave.
+ * run of zero, or a walk that does not end exactly at the size fstat gave;
+ * but no duplicate of a compressed canonical is cloned (dedupe.c).
  * The map is read with fcntl alone and never read(), so it cannot pull a
  * cloud file's bytes down. The open refuses only a symlink as the last
  * component: a symlinked directory here can only make a map unreadable,

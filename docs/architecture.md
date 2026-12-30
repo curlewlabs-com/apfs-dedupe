@@ -544,7 +544,9 @@ is why re-running over an already-deduped tree is cheap whatever the file sizes.
 
 "Unknown" - map nothing, clone normally - covers an empty file and any extent the kernel
 will not map: a transparently compressed (decmpfs) file whose bytes live in an xattr
-rather than the data fork (`ENOTSUP`), a SIP-protected file, `ERANGE`, etc. That
+rather than the data fork (`ENOTSUP`; but a duplicate of a compressed canonical is
+not cloned at all, see [Copying the duplicate's metadata](#2-copying-the-duplicates-metadata-including-acls)),
+a SIP-protected file, `ERANGE`, etc. That
 fail-safe is why the check is safe to run in a dry-run: it is `fcntl`-only - it never
 `read()`s, so it will not fault a dataless iCloud file down from the cloud - opens
 read-only, and falls back to "clone normally" on any error.
