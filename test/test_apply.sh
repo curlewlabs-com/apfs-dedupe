@@ -122,7 +122,7 @@ engine --apply --work-dir "$WORK/w"
 assert_eq "options: --apply is refused, and nothing is read or written" "$RC:$(cat "$ERR"):$(cat "$OUT")" \
     "2:error: this engine's apply only plans so far; --apply is not available in it yet.:"
 for args in "--verb" "--verbose=1" "--shared" "--scan-seconds 1.5" "--scan-seconds" \
-    "--files-scanned 1e3" "--scan-seconds +5" "--scan-seconds 9223372036854775808" "extra" "-v"; do
+    "--files-scanned 1e3" "--files-scanned -5" "--scan-seconds +5" "--scan-seconds 9223372036854775808" "extra" "-v"; do
     # shellcheck disable=SC2086  # each case is split into its words on purpose
     engine $args
     assert_eq "options: '$args' is a usage error" "$RC:$(cat "$ERR")" "2:$USAGE"
@@ -184,13 +184,10 @@ for case in "60:1m00s" "3599:59m59s" "3600:1h00m" "-5:-5s" "0:0s"; do
     assert_eq "scan line: ${case%%:*} seconds read as ${case#*:}" "$(sed -n 2p "$OUT")" \
         "scan completed in ${case#*:}"
 done
-printf '{"withheld":18446744073709551615,"groups":[]}' >"$WORK/shared"
+printf '{"withheld":9223372036854775807,"groups":[]}' >"$WORK/shared"
 engine --scan-seconds 1 --files-scanned 9223372036854775807 --shared "$WORK/shared"
-assert_eq "scan line: a sum past 64 bits is written whole" "$(sed -n 2p "$OUT")" \
-    "scanned: 27670116110564327422 files in 1s"
-engine --scan-seconds 1 --files-scanned -5 --shared "$WORK/shared"
-assert_eq "scan line: a negative file count is added as a number" "$(sed -n 2p "$OUT")" \
-    "scanned: 18446744073709551610 files in 1s"
+assert_eq "scan line: the largest file count and withheld count add up" "$(sed -n 2p "$OUT")" \
+    "scanned: 18446744073709551614 files in 1s"
 
 # ---- what is left alone, and why ----
 

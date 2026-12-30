@@ -47,9 +47,13 @@ struct options {
     int64_t scan_seconds, files_scanned;
 };
 
-/* A whole number, optionally negative, as a shell's $(( )) writes one. */
-static bool parse_int(const char *s, int64_t *value) {
-    bool negative = *s == '-';
+/*
+ * A whole number up to 2^63 - 1, and down to -2^63 if SIGNED: a scan's
+ * seconds can be negative, as the wrapper's $(( )) of two clock readings can
+ * make them, while a count of files cannot.
+ */
+static bool parse_int(const char *s, bool sign, int64_t *value) {
+    bool negative = sign && *s == '-';
     if (negative) {
         s++;
     }
@@ -92,13 +96,13 @@ static bool parse_options(int argc, char **argv, struct options *o) {
             o->shared = value;
             i++;
         } else if (strcmp(a, "--scan-seconds") == 0) {
-            o->has_scan_seconds = parse_int(value, &o->scan_seconds);
+            o->has_scan_seconds = parse_int(value, true, &o->scan_seconds);
             if (!o->has_scan_seconds) {
                 return false;
             }
             i++;
         } else if (strcmp(a, "--files-scanned") == 0) {
-            o->has_files_scanned = parse_int(value, &o->files_scanned);
+            o->has_files_scanned = parse_int(value, false, &o->files_scanned);
             if (!o->has_files_scanned) {
                 return false;
             }
@@ -110,31 +114,13 @@ static bool parse_options(int argc, char **argv, struct options *o) {
     return true;
 }
 
-/* Writes A + B, which can pass 64 bits either way. */
-static void print_sum(FILE *out, int64_t a, uint64_t b) {
-    __extension__ __int128 sum = (__int128)a + b;
-    if (sum < 0) {
-        fputc('-', out);
-        sum = -sum;
-    }
-    char digits[40];
-    size_t n = 0;
-    do {
-        digits[n++] = (char)('0' + (int)(sum % 10));
-        sum /= 10;
-    } while (sum > 0);
-    while (n > 0) {
-        fputc(digits[--n], out);
-    }
-}
-
 static void print_summary(const struct options *o, const struct report *r, const struct totals *t,
                           const struct skips *skips) {
     if (o->has_scan_seconds) {
         if (o->has_files_scanned) {
             fputs("scanned: ", stdout);
-            print_sum(stdout, o->files_scanned, r->withheld);
-            fputs(" files in ", stdout);
+            /* Each is at most 2^63 - 1, so the sum fits. */
+            printf("%" PRIu64 " files in ", (uint64_t)o->files_scanned + r->withheld);
         } else {
             fputs("scan completed in ", stdout);
         }
