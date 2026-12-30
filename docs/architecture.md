@@ -409,42 +409,32 @@ and undone, which is as long as its batch waits and its settlement takes.
 cloning a tree entirely. It does not cover `fclones`' hash cache, which a run writes
 and clears past 4 GiB even inside a scope or an excluded tree; `--no-cache` does.
 
-## Inspecting on threads
+## Inspecting files
 
 Most of a repeat run is reading: an `lstat` and an extent map for every file, to find
-the few that are not already clones. Those calls wait on the disk and release the GIL,
-so they run on a thread pool, and the apply is what stays serial. Nothing that changes
-a file runs on a thread.
+the few that are not already clones. The engine does that reading on its one thread,
+a file at a time in report order, and takes all of a group's inspections before it
+plans or applies any of the group's duplicates. Nothing it reads is kept beyond the
+group.
 
-**One thread per efficiency core, or one without them.** launchd runs the scheduled
-job as a background process, which macOS keeps on those cores, so that is the capacity
-it has. A background run is held back far more by that priority than by anything
-threads can fix, and the priority stays, because a nightly job the user does not
-notice is worth more than a shorter one.
+**One thread, because more would buy little.** The calls wait on the kernel, and a
+scheduled run is a background job, which macOS holds back far more than threads could
+make up for; the priority stays, because a nightly job the user does not notice is
+worth more than a shorter one. Inspecting on threads would shorten such a run by
+minutes at night, for more processor time and memory and for threads in a program that
+replaces files. An inspection is a function of one path that shares nothing, so the
+question can be reopened if numbers from real runs say otherwise. `lib/apply.py`, which
+the wrapper still runs, reads ahead on a thread per efficiency core.
 
-**An inspection only ever decides to leave a file alone.** It can be seconds old when
-the apply reaches it. That is harmless for the skip decisions: a file wrongly skipped
-is picked up on the next run. It is not harmless for anything else, so a duplicate on
-its way to a swap gets a fresh `lstat` on the main thread and its checks run again.
-`refuses` goes by inode and is the only check that sees a writer whose fd is closed, so
-a stale inode there would miss it. For the same reason the swap goes ahead only if
-the duplicate it opens is still the inode those checks judged: a file saved over the
-path since then is left for the next run. Most duplicates never reach that line, so
-this gives back little of the speedup.
-
-**Inspection stays close behind the apply.** Work is handed out in small tasks with a
-bounded queue, in file order rather than by group, since one group can hold most of a
-report. The bound keeps a large report from being queued in memory twice. It does not
-keep every result fresh: all of a group's inspections are taken before any of its
-duplicates is applied, so in a large group an inspection can be as old as the time
-the group takes, minutes rather than seconds. That costs nothing in safety, because an
-inspection only ever leaves a file alone and a duplicate on its way to a swap is
-looked at again, as above.
-
-The compiled engine's dry-run inspects in the same order, a whole group at a time,
-on its one thread. Measured on a large report it took about as long as the
-threaded Python, with much less processor time, so it gets threads only if a
-measurement shows they pay.
+**An inspection only ever decides to leave a file alone.** In a large group it can be
+minutes old when the apply reaches a file, since the whole group is inspected first.
+That is harmless for the skip decisions: a file wrongly skipped is picked up on the
+next run. It is not harmless for anything else, so a duplicate on its way to a swap
+gets a fresh `lstat` and its checks run again. `refuses` goes by inode and is the only
+check that sees a writer whose fd is closed, so a stale inode there would miss it. For
+the same reason the swap goes ahead only if the duplicate it opens is still the inode
+those checks judged: a file saved over the path since then is left for the next run.
+Most duplicates never reach that line, so the second look costs little.
 
 ## Skipping files already cloned on an earlier run
 

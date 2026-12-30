@@ -7,10 +7,12 @@
 # skips every file the apply must not touch, under the reason the summary
 # gives, and counts what it would reclaim as the apply would. Each case
 # without an injection library also runs lib/apply.py on the same input and
-# requires the same status, stdout and stderr byte for byte; the expected
-# text is written out as well, so the cases keep their meaning when the
-# Python is gone. Cases that need a library from test/inject (a dataless
-# file, another Mac's sysctls, a moving clock) run the engine alone.
+# requires the same status, stdout and stderr byte for byte, apart from the
+# checking line, where lib/apply.py also names its thread count and the
+# engine, which inspects on one thread, does not. The expected text is
+# written out as well, so the cases keep their meaning when the Python is
+# gone. Cases that need a library from test/inject (a dataless
+# file, a moving clock, a hook) run the engine alone.
 #
 # Run by test/test.sh: sh test/test_apply.sh ENGINE PYTHON_ENGINE INJECT,
 # the engine under test, lib/apply.py beside it, and the directory holding
@@ -39,15 +41,6 @@ fail() {
 assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
     if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
 }
-
-# The worker count lib/apply.py chooses on this Mac, as its checking line gives it.
-levels=$(sysctl -n hw.nperflevels 2>/dev/null || echo 0)
-workers=1
-if [ "$levels" -ge 2 ]; then
-    workers=$(sysctl -n "hw.perflevel$((levels - 1)).logicalcpu" 2>/dev/null || echo 1)
-    [ "$workers" -ge 1 ] || workers=1
-fi
-if [ "$workers" = 1 ]; then THREADS="1 thread"; else THREADS="$workers threads"; fi
 
 IN="$WORK/in"
 OUT="$WORK/out"
@@ -83,7 +76,9 @@ both() {
     shift
     engine "$@"
     py_rc=0
-    python3 -B "$PYENGINE" "$@" <"$IN" >"$WORK/py.out" 2>"$WORK/py.err" || py_rc=$?
+    python3 -B "$PYENGINE" "$@" <"$IN" >"$WORK/py.out" 2>"$WORK/py.threads" || py_rc=$?
+    sed 's/^\(checking [0-9]* files in [0-9]* groups\) on [0-9]* threads*\.\.\.$/\1.../' \
+        "$WORK/py.threads" >"$WORK/py.err"
     if [ "$RC" = "$py_rc" ] && cmp -s "$OUT" "$WORK/py.out" && cmp -s "$ERR" "$WORK/py.err"; then
         pass "$label: the same as lib/apply.py"
     else
@@ -236,7 +231,7 @@ skipped: 7 files
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
 EOF
 expect "$ERR" "skips: each verbose line names the file and the check" <<EOF
-checking 12 files in 1 groups on $THREADS...
+checking 12 files in 1 groups...
 skip $d/missing: [Errno 2] No such file or directory: '$d/missing'
 skip $d/linked: hard-linked (2 links); cloning would break the link and reclaim nothing
 skip $d/uchg: immutable or undeletable; skipped without cloning
@@ -259,7 +254,7 @@ report "$d/gone" "$d/plain" -- "$d/dir" "$d/plain" -- "$d/locked-canonical" "$d/
     >"$IN"
 both "canonical: missing, a directory, immutable" --verbose
 expect "$ERR" "canonical: a missing one ends its group; an immutable one protects each duplicate" <<EOF
-checking 7 files in 3 groups on $THREADS...
+checking 7 files in 3 groups...
 skip $d/gone: cannot stat (skipping group): [Errno 2] No such file or directory: '$d/gone'
 skip $d/plain: its canonical $d/locked-canonical is immutable or undeletable; skipped without cloning
 skip $d/file: its canonical $d/locked-canonical is immutable or undeletable; skipped without cloning
@@ -310,12 +305,12 @@ not re-hashed: 3 files already sharing storage with an identical file
 would reclaim: 16.0 KiB allocated (8.0 B logical) across 4 files
 EOF
 
-# ---- inspection order and the worker count (I9-I13, I16, I18, I20) ----
+# ---- inspection order (I9-I13, I16, I18, I20) ----
 
 # Three groups over 64 x 5 + 3 files, so the files cross every multiple of
 # the chunk lib/apply.py's threads took, with a symlink and a missing path
-# among them: the plan is lib/apply.py's, whichever count of threads that
-# used, and the same with one worker as with three.
+# among them: the plan is lib/apply.py's, whatever count of threads that
+# used.
 d="$WORK/many"
 mkdir "$d"
 set --
@@ -339,36 +334,10 @@ assert_eq "order: every duplicate but the symlink and the missing one is planned
     "318|would reclaim: 1.2 MiB allocated (2.2 KiB logical) across 318 files
 skipped: 1 files
   1  could not be examined"
+assert_eq "order: the checking line counts files and groups" "$(head -n1 "$ERR")" \
+    "checking 323 files in 3 groups..."
 STATE="$WORK/state"
 mkdir "$STATE"
-printf 'hw.nperflevels=2\nhw.perflevel1.logicalcpu=1\n' >"$STATE/sysctl"
-cp "$OUT" "$WORK/plan-before"
-injected sysctl --verbose
-cp "$OUT" "$WORK/plan-one"
-sed 1d "$ERR" >"$WORK/err-one"
-printf 'hw.nperflevels=2\nhw.perflevel1.logicalcpu=3\n' >"$STATE/sysctl"
-injected sysctl --verbose
-assert_eq "order: one worker and three give the same plan" \
-    "$(cmp -s "$WORK/plan-one" "$OUT" && cmp -s "$WORK/plan-before" "$OUT" && sed 1d "$ERR" | cmp -s - "$WORK/err-one" && echo same)" \
-    "same"
-assert_eq "order: the checking line names the worker count" "$(head -n1 "$ERR")" \
-    "checking 323 files in 3 groups on 3 threads..."
-
-# I1-I5: lib/apply.py's worker count, from the sysctls of other Macs.
-cp "$WORK/plain" "$IN"
-for case in "hw.nperflevels=|1 thread" "hw.nperflevels=1|1 thread" \
-    "hw.nperflevels=2 hw.perflevel1.logicalcpu=4|4 threads" \
-    "hw.nperflevels=3 hw.perflevel2.logicalcpu=2 hw.perflevel1.logicalcpu=6|2 threads" \
-    "hw.nperflevels=2 hw.perflevel1.logicalcpu=|1 thread" \
-    "hw.nperflevels=2 hw.perflevel1.logicalcpu=0|1 thread" \
-    "hw.nperflevels=0|1 thread"; do
-    # shellcheck disable=SC2086  # one sysctl line for each word
-    printf '%s\n' ${case%%|*} >"$STATE/sysctl"
-    injected sysctl
-    assert_eq "workers: ${case%%|*} gives ${case#*|}" "$(cat "$ERR")" \
-        "checking 2 files in 1 groups on ${case#*|}..."
-done
-rm "$STATE/sysctl"
 
 printf '{"groups":[]}' >"$IN"
 both "empty report"
@@ -389,7 +358,7 @@ printf '%s\n' "$d/d" >"$STATE/dataless"
 report "$d/c" "$d/d" "$d/e" -- "$d/d" "$d/c" >"$IN"
 injected files --verbose
 expect "$ERR" "dataless: a duplicate is skipped, and a canonical ends its group" <<EOF
-checking 5 files in 2 groups on $THREADS...
+checking 5 files in 2 groups...
 skip $d/d: dataless (cloud-evicted); skipped to avoid forcing a download
 skip $d/d: dataless (cloud-evicted); skipping group to avoid forcing a download
 EOF
@@ -444,7 +413,7 @@ esac
 EOF
 injected "files clock"
 expect "$ERR" "progress: a line once a minute has passed, without a clone count in a dry-run" <<EOF
-checking 10 files in 5 groups on $THREADS...
+checking 10 files in 5 groups...
 progress: 6 of 10 files checked (60%), 1 skipped, 1m00s elapsed
 progress: 10 of 10 files checked (100%), 1 skipped, 1h03m elapsed
 EOF

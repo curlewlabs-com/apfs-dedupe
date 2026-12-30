@@ -17,10 +17,8 @@
  *                      the apply's own; accepted, and --apply refused
  *
  * Files are inspected in report order, a whole group before any of its
- * duplicates is planned, on the main thread: one at a time is fast enough
- * that threads would add their complexity for little (docs/architecture.md,
- * "Inspecting on threads"). The worker count is still read and announced,
- * as the line a log reader knows, from the sysctls lib/apply.py read.
+ * duplicates is planned, on the one thread (docs/architecture.md,
+ * "Inspecting files").
  */
 #include <errno.h>
 #include <inttypes.h>
@@ -35,7 +33,6 @@
 #include "failure.h"
 #include "human.h"
 #include "inspect.h"
-#include "machine.h"
 #include "memory.h"
 #include "progress.h"
 #include "report.h"
@@ -197,10 +194,8 @@ int apply(int argc, char **argv) {
             largest = r.groups[g].count;
         }
     }
-    int workers = inspect_workers();
     if (file_count != 0) {
-        fprintf(stderr, "checking %" PRIu64 " files in %zu groups on %d thread%s...\n", file_count,
-                r.group_count, workers, workers != 1 ? "s" : "");
+        fprintf(stderr, "checking %" PRIu64 " files in %zu groups...\n", file_count, r.group_count);
     }
 
     struct skips skips = {.verbose = o.verbose};
