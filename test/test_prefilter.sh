@@ -493,8 +493,10 @@ assert_eq "check: a control character in a scope's name is escaped in the reason
 # ---- --min, end to end ----
 # A size admitted here must be one fclones admits too, or a withheld file
 # would be one fclones never hashed: a unit's binary value, the larger, is
-# taken for one letter. Each pair sits in its own directory, so the sets
-# come out in the order the directories are walked.
+# taken for one letter. Each value is run through fclones over the same
+# pairs as well, and no withheld file may be one it leaves out. Each pair
+# sits in its own directory, so the sets come out in the order the
+# directories are walked.
 s="$WORK/sizes"
 for size in 99999 100000 1048575 1048576; do
     mkdir -p "$s/$size"
@@ -507,6 +509,11 @@ for min in "100000:100000 1048575 1048576 " "1M:1048576 " "1MiB:1048576 " "1mb:1
     "1048577:"; do
     prefilter --scope "$s" --min "${min%%:*}"
     assert_eq "min: --min '${min%%:*}' withholds sets of these sizes" "$rc:$(lens)" "0:${min#*:}"
+    fclones group --no-ignore --hidden --min "${min%%:*}" --format json "$s" >"$WORK/report" \
+        2>/dev/null
+    group_files "$WORK/report" 0 | sort >"$WORK/kept"
+    assert_eq "min: --min '${min%%:*}' withholds no file fclones leaves out" \
+        "$(withheld | comm -23 - "$WORK/kept")" ""
 done
 # Digits and then a unit, and nothing else: whitespace anywhere is not read,
 # and a value not read sends the run to the plain walk, the safe side.
