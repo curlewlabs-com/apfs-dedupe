@@ -78,21 +78,21 @@ static bool holds(const struct identity *ids, size_t count, struct identity id) 
 struct scope_check check_scopes(char *const *scopes, size_t count) {
     unsigned char *buf = alloc_array(BULK_BUFFER, 1);
     struct listing l = {0};
-    struct scope_check result = {SCOPES_OK, NULL, NULL, 0};
+    struct scope_check result = {SCOPES_OK, NULL, NULL, 0, NULL, 0};
     dev_t dev = 0;
     bool two_volumes = false;
     for (size_t i = 0; i < count && result.problem == SCOPES_OK; i++) {
         struct stat st;
         if (!describable(scopes[i], strlen(scopes[i]))) {
-            result = (struct scope_check){SCOPE_NOT_DESCRIBABLE, scopes[i], NULL, 0};
+            result = (struct scope_check){SCOPE_NOT_DESCRIBABLE, scopes[i], NULL, 0, NULL, 0};
         } else if (lstat(scopes[i], &st) != 0) {
-            result = (struct scope_check){SCOPE_UNLISTABLE, scopes[i], NULL, errno};
+            result = (struct scope_check){SCOPE_UNLISTABLE, scopes[i], NULL, errno, NULL, 0};
         } else {
             two_volumes = two_volumes || (i > 0 && st.st_dev != dev);
             dev = st.st_dev;
             int error = list_dir(scopes[i], buf, &l);
             if (error != 0) {
-                result = (struct scope_check){SCOPE_UNLISTABLE, scopes[i], NULL, error};
+                result = (struct scope_check){SCOPE_UNLISTABLE, scopes[i], NULL, error, NULL, 0};
             }
         }
     }
@@ -102,7 +102,7 @@ struct scope_check check_scopes(char *const *scopes, size_t count) {
         return result;
     }
     if (two_volumes) {
-        return (struct scope_check){SCOPES_ON_TWO_VOLUMES, NULL, NULL, 0};
+        return (struct scope_check){SCOPES_ON_TWO_VOLUMES, NULL, NULL, 0, NULL, 0};
     }
 
     /* Each scope once, without trailing slashes ("/" stays), in the order given. */
@@ -123,6 +123,8 @@ struct scope_check check_scopes(char *const *scopes, size_t count) {
             distinct[n++][len] = '\0';
         }
     }
+    result.accepted = distinct;
+    result.accepted_count = n;
     if (n < 2) {
         return result;
     }
@@ -131,11 +133,11 @@ struct scope_check check_scopes(char *const *scopes, size_t count) {
     for (size_t i = 0; i < n; i++) {
         int error = 0;
         if (!ancestors(distinct[i], &ids[i], &id_count[i], &error)) {
-            return (struct scope_check){SCOPE_UNRESOLVABLE, distinct[i], NULL, error};
+            return (struct scope_check){SCOPE_UNRESOLVABLE, distinct[i], NULL, error, NULL, 0};
         }
         for (size_t k = 0; k < i; k++) {
             if (holds(ids[i], id_count[i], ids[k][0]) || holds(ids[k], id_count[k], ids[i][0])) {
-                return (struct scope_check){SCOPES_OVERLAP, distinct[i], distinct[k], 0};
+                return (struct scope_check){SCOPES_OVERLAP, distinct[i], distinct[k], 0, NULL, 0};
             }
         }
     }

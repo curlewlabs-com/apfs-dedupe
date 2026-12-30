@@ -20,6 +20,10 @@ struct scope_check {
     const char *scope; /* as given, or without trailing slashes for the last three */
     const char *other;
     int error;
+    /* With SCOPES_OK, the scopes to walk: each once, without trailing slashes
+     * ("/" stays), in the order given. */
+    char **accepted;
+    size_t accepted_count;
 };
 
 /* The first problem with the COUNT scopes at SCOPES, which are kept until the run ends. */

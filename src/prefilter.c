@@ -143,9 +143,12 @@ static void say_quoted(const char *before, const char *s, const char *after) {
     fputs(after, stderr);
 }
 
-/* The first reason the prefilter cannot run with these arguments, said on stderr; or 0. */
+/*
+ * The first reason the prefilter cannot run with these arguments, said on
+ * stderr; or 0, with the scopes to walk in *ACCEPTED.
+ */
 static int check(char *const *scopes, size_t scope_count, const char *min, uint64_t *min_size,
-                 char *const *excludes, size_t exclude_count) {
+                 char *const *excludes, size_t exclude_count, struct scope_check *accepted) {
     if (!parse_min(min, min_size)) {
         say_quoted("cannot read --min ", min, "");
         return cannot_run();
@@ -159,6 +162,7 @@ static int check(char *const *scopes, size_t scope_count, const char *min, uint6
     struct scope_check c = check_scopes(scopes, scope_count);
     switch (c.problem) {
     case SCOPES_OK:
+        *accepted = c;
         return 0;
     case SCOPE_NOT_DESCRIBABLE:
         say_quoted("cannot give fclones the scope ", c.scope, " on stdin");
@@ -222,7 +226,8 @@ int prefilter(int argc, char **argv) {
         return 2;
     }
     uint64_t min_size;
-    int status = check(scopes, scope_count, min, &min_size, excludes, exclude_count);
+    struct scope_check accepted;
+    int status = check(scopes, scope_count, min, &min_size, excludes, exclude_count, &accepted);
     if (status != 0) {
         return status;
     }
@@ -233,7 +238,7 @@ int prefilter(int argc, char **argv) {
     struct excludes x;
     excludes_init(&x, excludes, exclude_count);
     struct walk_result r;
-    int error = walk_scopes(scopes, scope_count, min_size, &x, &r);
+    int error = walk_scopes(accepted.accepted, accepted.accepted_count, min_size, &x, &r);
     if (error != 0) {
         fprintf(stderr, "error: cannot examine %s: %s\n", r.failed_scope, strerror(error));
         return 1;

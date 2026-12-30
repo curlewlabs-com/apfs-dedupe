@@ -367,6 +367,16 @@ if [ -d "/System/Volumes/Data$m" ]; then
 else
     pass "multi-scope: no firmlink path to the scratch directory (skipped)"
 fi
+# A scope written through a symlink inside another scope's text is not inside
+# it: here a/out leads to elsewhere, so a/out/c is its own directory, and its
+# files are walked and can form a set with a's.
+mkdir -p "$m/elsewhere/c" "$m/x"
+ln -s "$m/elsewhere" "$m/x/out"
+body 65536 >"$m/x/y"
+cp -c "$m/x/y" "$m/elsewhere/c/z"
+prefilter --scope "$m/x" --scope "$m/x/out/c" --min 1
+assert_eq "multi-scope: a scope through a symlink inside another's text is walked" "$rc:$(shared)" \
+    "0:{\"withheld\": 1, \"groups\": [{\"file_len\": 65536, \"files\": [\"$m/x/y\", \"$m/x/out/c/z\"]}]}"
 for accepted in "one scope:$m/a" "the same text twice:$m/a $m/a" "a trailing slash:$m/a $m/a/" \
     "a sibling whose name extends another's:$m/a $m/ab"; do
     set --

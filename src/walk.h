@@ -28,8 +28,9 @@ struct walk_result {
 bool describable(const char *name, size_t len);
 
 /*
- * Walks the COUNT scopes, which check_scopes accepted, offering files of at
- * least MIN_SIZE bytes for withholding unless X might exclude them. Returns
+ * Walks the COUNT scopes check_scopes accepted, as they are and in that
+ * order, offering files of at least MIN_SIZE bytes for withholding unless X
+ * might exclude them. Returns
  * 0, or the errno with which the scope in out->failed_scope could not be
  * examined.
  */

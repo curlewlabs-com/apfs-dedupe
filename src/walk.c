@@ -394,56 +394,12 @@ static void offer_paths(struct walk *w, struct dir **scopes, size_t scope_count,
     free(kept);
 }
 
-static int by_length(const void *pa, const void *pb) {
-    const char *a = *(char *const *)pa, *b = *(char *const *)pb;
-    size_t alen = strlen(a), blen = strlen(b);
-    if (alen != blen) {
-        return alen < blen ? -1 : 1;
-    }
-    return strcmp(a, b);
-}
-
-/*
- * The scopes, each without trailing slashes ("/" stays), once each, shorter
- * first, and none inside another, so no directory is walked twice: a file
- * recorded twice would form a clone set with itself.
- */
-static size_t normalize_scopes(char *const *scopes, size_t count, char **out) {
-    for (size_t i = 0; i < count; i++) {
-        size_t len = strlen(scopes[i]);
-        while (len > 1 && scopes[i][len - 1] == '/') {
-            len--;
-        }
-        out[i] = copy_bytes(scopes[i], len);
-    }
-    qsort(out, count, sizeof *out, by_length);
-    size_t kept = 0;
-    for (size_t i = 0; i < count; i++) {
-        bool inside = false;
-        size_t len = strlen(out[i]);
-        for (size_t k = 0; k < kept && !inside; k++) {
-            size_t klen = strlen(out[k]);
-            inside = strcmp(out[k], "/") == 0 ||
-                     (len > klen && out[i][klen] == '/' && memcmp(out[i], out[k], klen) == 0) ||
-                     strcmp(out[k], out[i]) == 0;
-        }
-        if (inside) {
-            free(out[i]);
-        } else {
-            out[kept++] = out[i];
-        }
-    }
-    return kept;
-}
-
 int walk_scopes(char *const *scopes, size_t count, uint64_t min_size, const struct excludes *x,
                 struct walk_result *out) {
     *out = (struct walk_result){0};
-    char **normal = alloc_array(count, sizeof *normal);
-    count = normalize_scopes(scopes, count, normal);
     struct stat st;
-    if (lstat(normal[0], &st) != 0) {
-        out->failed_scope = normal[0];
+    if (lstat(scopes[0], &st) != 0) {
+        out->failed_scope = scopes[0];
         return errno;
     }
     struct walk w = {
@@ -453,7 +409,7 @@ int walk_scopes(char *const *scopes, size_t count, uint64_t min_size, const stru
     };
     struct dir **roots = alloc_array(count, sizeof *roots);
     for (size_t i = 0; i < count; i++) {
-        roots[i] = new_dir(&w, NULL, normal[i], strlen(normal[i]));
+        roots[i] = new_dir(&w, NULL, scopes[i], strlen(scopes[i]));
     }
     unsigned char *buf = alloc_array(BULK_BUFFER, 1);
     struct listing l = {0};
