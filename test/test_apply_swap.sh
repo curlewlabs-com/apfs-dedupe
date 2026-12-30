@@ -473,9 +473,9 @@ assert_eq "change: at the exchange, the duplicate's directory holds nothing of t
     "$RC:$(cat "$R/listing")" "0:a b "
 
 # The calls these cases count: lstat 1 and 2 inspect a and b, 3 is b's fresh
-# look and 4 the canonical's check in the swap; openat 1 and 2 are the
-# probe's, 3 the look at b in the swap and 4 the open of b the swap copies
-# from.
+# look and 4 the canonical's check in the swap; openat 1 is the work
+# directory's, opened in its parent, 2 and 3 are the probe's, 4 the look at b
+# in the swap and 5 the open of b the swap copies from.
 
 changed "replaced after inspection" '"before lstat 3") rm "$T/b"; cat "$T/a" >"$T/b"'
 assert_eq "change: a file saved over the duplicate after its inspection is judged afresh, and swapped" \
@@ -525,7 +525,7 @@ assert_eq "change: a canonical that is no longer a regular file stops the swap b
 # while, so a regression fails the case rather than hanging the suite; once
 # the engine is done the test ends the guard.
 changed "a fifo at the look" \
-    '"before openat 3") rm "$T/b"; mkfifo "$T/b"; (sleep 30; kill -9 "$PPID") </dev/null >/dev/null 2>&1 & echo $! >"$R/guard"'
+    '"before openat 4") rm "$T/b"; mkfifo "$T/b"; (sleep 30; kill -9 "$PPID") </dev/null >/dev/null 2>&1 & echo $! >"$R/guard"'
 kill "$(cat "$R/guard")" 2>/dev/null || true
 assert_eq "change: a duplicate that became a fifo is left as it is, and no open waits for a writer" \
     "$RC:$(cat "$ERR"):$([ -p "$T/b" ] && echo fifo):$(work_files)" \
@@ -550,7 +550,7 @@ assert_eq "change: a duplicate that became a fifo before the inspection's open i
     "$RC:$(cat "$ERR"):$([ -p "$T/b" ] && echo fifo):$(work_files):$(cat "$OUT")" \
     "0::fifo::reclaimed: 0.0 B allocated (0.0 B logical) across 0 files"
 
-changed "replaced after the look" '"before openat 4") rm "$T/b"; cat "$T/a" >"$T/b"'
+changed "replaced after the look" '"before openat 5") rm "$T/b"; cat "$T/a" >"$T/b"'
 assert_eq "change: a file saved over the duplicate after the swap's look is left as it is" \
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
     "0:skip R/tree/b: replaced since it was checked; left as it is:a:"

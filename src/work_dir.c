@@ -39,6 +39,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "file_ops.h"
+#include "path.h"
+
 enum privacy { PRIVATE, NOT_COMPLETE, NOT_PRIVATE, HAS_ACL };
 
 static uint32_t word_at(const unsigned char *buf, size_t at) {
@@ -92,15 +95,33 @@ static bool read_privacy(int fd, enum privacy *seen, struct failure *f) {
     return true;
 }
 
+/*
+ * The directory is made and opened through its parent's descriptor, opened
+ * refusing a symlink anywhere, so that a symlinked ancestor is refused before
+ * anything is made at its target. A failure names PATH whole, whichever
+ * component it came from. A PATH ending in a slash has an empty last
+ * component, which fails.
+ */
 bool open_work_dir(const char *path, int *fd, struct failure *f) {
     size_t len = strlen(path);
-    if (mkdir(path, 0700) != 0 && errno != EEXIST) {
-        *f = failure_named(errno, path, len);
+    int parent_fd;
+    if (!open_parent_dir(&(struct path){path, len}, &parent_fd, f)) {
+        f->name = path;
+        f->name_len = len;
         return false;
     }
-    *fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    const char *slash = strrchr(path, '/');
+    const char *name = slash == NULL ? path : slash + 1;
+    if (mkdirat(parent_fd, name, 0700) != 0 && errno != EEXIST) {
+        *fd = -1;
+    } else {
+        /* O_NOFOLLOW would fail with ENOTDIR on a symlink opened with O_DIRECTORY. */
+        *fd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    }
+    int error = errno;
+    close(parent_fd);
     if (*fd < 0) {
-        *f = failure_named(errno, path, len);
+        *f = failure_named(error, path, len);
         return false;
     }
     enum privacy seen;

@@ -49,7 +49,8 @@ HEADERS = src/commands.h src/errno_name.h src/failure.h src/human.h src/json.h s
 # What test/helpers/groups.c needs of the engine's sources.
 READER = src/failure.c src/json.c src/memory.c src/quote.c src/report.c src/utf8.c
 # What test/helpers/writers.c needs of them.
-SCAN = src/failure.c src/memory.c src/quote.c src/utf8.c src/work_dir.c src/writer_scan.c
+SCAN = src/failure.c src/file_ops.c src/memory.c src/quote.c src/utf8.c src/work_dir.c \
+	src/writer_scan.c
 # What test/helpers/fileops.c needs of them.
 FILE_OPS = src/failure.c src/file_ops.c src/inspect.c src/memory.c src/protect.c src/quote.c \
 	src/utf8.c

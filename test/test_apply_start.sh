@@ -132,6 +132,13 @@ outcome "work dir: a symlink is refused" 1 \
 outcome "work dir: one under a symlinked directory is refused" 1 \
     "error: cannot use work directory $d/link/../real: [Errno 62] Too many levels of symbolic links: '$d/link/../real'" \
     "" --apply --work-dir "$d/link/../real"
+# A work directory that does not exist yet, under a symlinked directory: the
+# run refuses before it makes anything, at the link's target or anywhere.
+outcome "work dir: a new one under a symlinked directory is refused" 1 \
+    "error: cannot use work directory $d/link/new: [Errno 62] Too many levels of symbolic links: '$d/link/new'" \
+    "" --apply --work-dir "$d/link/new"
+assert_eq "work dir: a new one under a symlinked directory is not made at the link's target" \
+    "$(ls -A "$d/real")" ""
 mkdir -m 750 "$d/shared"
 outcome "work dir: one others can reach is refused" 1 \
     "error: cannot use work directory $d/shared: [Errno 1] work directory is not private to this user: '$d/shared'" "" \

@@ -329,7 +329,10 @@ writer a name for the original, even after the writer scan has run.
 Private means owned by the running user, mode 0700, and no ACL entries: an entry,
 set on the directory or inherited from the one above when it was made, can let
 another user into a 0700 directory, so a work directory with any is refused and
-the run stops, leaving the ACL for the operator to deal with. These checks rely
+the run stops, leaving the ACL for the operator to deal with. The directory is
+made and opened through its parent's descriptor, opened refusing a symlink
+anywhere in its path, so a work directory under a symlinked directory is refused
+before anything is made at the link's target. These checks rely
 on the volume honouring ownership: on a volume mounted with "Ignore ownership on
 this volume", macOS can treat another local user as the owner, so a root run
 should not be pointed at one. The engine also holds an exclusive `flock` on the
