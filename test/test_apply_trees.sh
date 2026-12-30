@@ -1,0 +1,459 @@
+#!/bin/sh
+# The compiled engine's apply on trees it really changes: for each tree, the
+# status, stdout and stderr the run gives, and the tree it leaves: every
+# file's bytes, which files share all their storage, mode, owner, flags,
+# times, extended attributes and ACL, and what is left in the work directory
+# (test/helpers/snapshot.c).
+#
+# A swap displaces a user's file, so each case here is a place an apply could
+# go wrong on what a user's tree holds afterwards: a clone that lost its
+# metadata, a file left as it was where it should have been replaced, or
+# replaced where it should have been left, or a work directory left holding a
+# file. Each expectation is what lib/apply.py printed and left for the same
+# tree, which the engine matched until the Python suites were retired.
+# test_apply_swap.sh covers the cases that need an injection library.
+#
+# The trees' contents and times are fixed, so a snapshot is the same on every
+# run. Written out of the streams before the compare: each tree's own path,
+# the probe's random work-file names, and the count of processes a run
+# without root could not read, which changes between two runs; and out of the
+# snapshot, the owner and group, which are whoever runs the suite, and the
+# provenance attribute macOS puts on files some processes make.
+#
+# Run by test/test.sh: sh test/test_apply_trees.sh ENGINE BUILT, the engine
+# under test and the directory holding the built test helpers.
+set -eu
+
+ENGINE=$1
+BUILT=$2
+WORK=$(mktemp -d /private/tmp/apfsdedupe-trees.XXXXXX)
+# shellcheck disable=SC2329  # invoked indirectly via the trap below
+cleanup() {
+    chflags -R nouchg,nouappnd "$WORK" 2>/dev/null || true
+    chmod -R -N "$WORK" 2>/dev/null || true
+    chmod -R u+rwx "$WORK" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+FAILED=0
+pass() { printf 'PASS: %s\n' "$1"; }
+fail() {
+    printf 'FAIL: %s\n' "$1"
+    FAILED=1
+}
+
+# Contents the trees' files are made from: fixed, so the snapshot's hashes
+# are, and a different line in each so the two never match.
+yes 'the contents of the big files' | head -c 1200000 >"$WORK/big"
+yes 'small' | head -c 5000 >"$WORK/small"
+# The times stamp sets are local times; read in one zone, they are the same
+# instants wherever the suite runs.
+TZ=UTC0
+export TZ
+UG="uid=$(id -u) gid=$(stat -f %g "$WORK")"
+
+# stamp FILE [MODE]: FILE's modification and creation times, fixed so every
+# run gets the same, and MODE if given. A file the swap copies metadata from
+# gets times unlike any other's, so a clone that kept the canonical's shows.
+# A modification time set earlier than the creation time moves the creation
+# time back to it, so the earlier time, set first, becomes the creation time.
+STAMP=0
+stamp() {
+    STAMP=$((STAMP + 1))
+    touch -t "2023010$((1 + STAMP % 9))0405.$((10 + STAMP % 50))" "$1"
+    touch -t "20240102030$((STAMP % 10)).$((10 + STAMP % 50))" "$1"
+    if [ $# -gt 1 ]; then chmod "$2" "$1"; fi
+}
+
+# put FILE CONTENT: FILE, holding the shared contents CONTENT, stamped.
+put() {
+    mkdir -p "$(dirname "$1")"
+    cat "$WORK/$2" >"$1"
+    stamp "$1"
+}
+
+# report GROUP...: an fclones report on stdout with one group per argument,
+# each a space-separated list of paths.
+report() {
+    printf '{"groups":['
+    gsep=''
+    for g in "$@"; do
+        printf '%s{"files":[' "$gsep"
+        sep=''
+        for f in $g; do
+            printf '%s"%s"' "$sep" "$f"
+            sep=','
+        done
+        printf ']}'
+        gsep=','
+    done
+    printf ']}'
+}
+
+# Each scenario builds its tree under $1/tree and writes its report to $1/in.
+
+scenario_metadata() {
+    t=$1/tree
+    put "$t/a" big
+    put "$t/b" big
+    put "$t/c" big
+    xattr -w user.note "kept on the clone" "$t/c"
+    xattr -w -x user.bytes "00 01 ff" "$t/c"
+    chmod 640 "$t/c"
+    chflags hidden "$t/c"
+    chmod +a "everyone allow read" "$t/c"
+    put "$t/sub/deeper/d" big
+    chmod 604 "$t/sub/deeper/d"
+    put "$t/s1" small
+    put "$t/s2" small
+    report "$t/a $t/b $t/c $t/sub/deeper/d" "$t/s1 $t/s2" >"$1/in"
+}
+
+scenario_skips() {
+    t=$1/tree
+    put "$t/a" big
+    # Linked elsewhere: a clone would break the link.
+    put "$t/linked" big
+    ln "$t/linked" "$t/other-name"
+    # Protected: immutable, append-only, and an ACL entry that denies
+    # deleting it.
+    put "$t/locked" big
+    chflags uchg "$t/locked"
+    put "$t/append-only" big
+    chflags uappnd "$t/append-only"
+    put "$t/no-delete" big
+    chmod +a "everyone deny delete" "$t/no-delete"
+    # Changed since the scan: the same size, the last byte different, past
+    # the first megabyte the compare reads.
+    put "$t/changed" big
+    printf 'X' | dd of="$t/changed" bs=1 seek=1199999 conv=notrunc 2>/dev/null
+    stamp "$t/changed"
+    # A different size, and gone.
+    put "$t/shorter" small
+    # Unreadable.
+    put "$t/unreadable" big
+    chmod 000 "$t/unreadable"
+    # In a directory the run cannot change, so the swap is refused.
+    put "$t/fixed/dup" big
+    chmod 555 "$t/fixed"
+    # Reached through a symlinked directory.
+    put "$t/real/dup" big
+    ln -s real "$t/via"
+    # A symlink to the canonical, and a directory.
+    ln -s a "$t/link"
+    mkdir "$t/dir"
+    # One cloned among them, so the run is not all skips.
+    put "$t/plain" big
+    report "$t/a $t/linked $t/locked $t/append-only $t/no-delete $t/changed $t/shorter \
+$t/gone $t/unreadable $t/fixed/dup $t/via/dup $t/link $t/dir $t/plain" >"$1/in"
+}
+
+scenario_locked_canonical() {
+    t=$1/tree
+    put "$t/a" big
+    chflags uchg "$t/a"
+    put "$t/b" big
+    put "$t/s1" small
+    put "$t/s2" small
+    chmod +a "everyone deny delete" "$t/s1"
+    report "$t/a $t/b" "$t/s1 $t/s2" >"$1/in"
+}
+
+# An ACL entry on the duplicate denying a change to its attributes, which
+# the clone takes and which then refuses its creation time; and canonicals
+# reached through a symlinked directory, or a symlink themselves.
+scenario_odd() {
+    t=$1/tree
+    put "$t/a" big
+    put "$t/denies" big
+    chmod +a "everyone deny writeattr" "$t/denies"
+    put "$t/plain" big
+    put "$t/real/c" small
+    ln -s real "$t/via"
+    put "$t/d" small
+    ln -s d "$t/to-d"
+    put "$t/e" small
+    report "$t/a $t/denies $t/plain" "$t/via/c $t/d" "$t/to-d $t/e" >"$1/in"
+}
+
+scenario_stats() {
+    t=$1/tree
+    put "$t/a" small
+    put "$t/b" small
+    printf '{"header":{"stats":{"redundant_file_size":5000,"redundant_file_count":1}},' >"$1/in"
+    report "$t/a $t/b" | sed 's/^{//' >>"$1/in"
+}
+
+# More duplicates than a batch holds (swaps.h), twice over and three more,
+# so the run settles full batches and one cut short by the end of the report.
+scenario_many() {
+    t=$1/tree
+    files="$t/a"
+    put "$t/a" small
+    i=0
+    while [ "$i" -lt 259 ]; do
+        i=$((i + 1))
+        cat "$WORK/small" >"$t/d$i"
+        files="$files $t/d$i"
+    done
+    # shellcheck disable=SC2086  # one argument per file, as stamp sets times
+    touch -t 202301020405.06 $files
+    # shellcheck disable=SC2086
+    touch -t 202401020304.05 $files
+    report "$files" >"$1/in"
+}
+
+N=0
+# applied LABEL SCENARIO RUNS [ARGS...]: SCENARIO built in a directory of its
+# own and the engine's --apply run over it RUNS times, with ARGS; the last
+# run must exit 0 with $WORK/want.out and $WORK/want.err as its streams, and
+# leave the tree $WORK/want.snap describes.
+applied() {
+    label=$1
+    scenario=$2
+    runs=$3
+    shift 3
+    N=$((N + 1))
+    STAMP=0
+    root="$WORK/$N"
+    mkdir -p "$root"
+    "scenario_$scenario" "$root"
+    run=0
+    while [ "$run" -lt "$runs" ]; do
+        run=$((run + 1))
+        rc=0
+        "$ENGINE" apply --apply --work-dir "$root/work" "$@" <"$root/in" >"$root/out" 2>"$root/err" \
+            || rc=$?
+    done
+    for stream in out err; do
+        sed -e "s|$root|ROOT|g" \
+            -e 's/\.apfsdedupe-[0-9a-f]\{32\}/.apfsdedupe-NAME/g' \
+            -e 's/^\(note: not running as root, so\) [0-9]* processes/\1 N processes/' \
+            "$root/$stream" >"$root/$stream.n"
+    done
+    "$BUILT/snapshot" "$root" | grep -v -e '^.in. ' -e '^.out' -e '^.err' \
+        | sed -e 's/ xattr:com\.apple\.provenance=[0-9a-f]*//' -e "s/ $UG / uid=U gid=G /" \
+            >"$root.snap"
+    if [ "$rc" = 0 ] && cmp -s "$WORK/want.out" "$root/out.n" && cmp -s "$WORK/want.err" "$root/err.n"; then
+        pass "$label: status 0, and the output expected"
+    else
+        fail "$label: status $rc, or output not the one expected"
+        diff "$WORK/want.out" "$root/out.n" || true
+        diff "$WORK/want.err" "$root/err.n" || true
+    fi
+    if cmp -s "$WORK/want.snap" "$root.snap"; then
+        pass "$label: the tree expected"
+    else
+        fail "$label: the tree is not the one expected"
+        diff "$WORK/want.snap" "$root.snap" || true
+    fi
+}
+
+cat >"$WORK/want.out" <<'EOF'
+cloned ROOT/tree/a -> ROOT/tree/b  (1.1 MiB allocated (1.1 MiB logical))
+cloned ROOT/tree/a -> ROOT/tree/c  (1.1 MiB allocated (1.1 MiB logical))
+cloned ROOT/tree/a -> ROOT/tree/sub/deeper/d  (1.1 MiB allocated (1.1 MiB logical))
+cloned ROOT/tree/s1 -> ROOT/tree/s2  (8.0 KiB allocated (4.9 KiB logical))
+reclaimed: 3.4 MiB allocated (3.4 MiB logical) across 4 files
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 6 files in 2 groups...
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=8 size=256
+'tree/a' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164471.000000000 birth=1672632311.000000000 content=e1a72679ce255525 share=s1
+'tree/b' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164532.000000000 birth=1672718712.000000000 content=e1a72679ce255525 share=s1
+'tree/c' f mode=640 uid=U gid=G flags=8000 links=1 size=1200000 mtime=1704164593.000000000 birth=1672805113.000000000 xattr:user.bytes=d94a37186c0d38bf xattr:user.note=c11f2eca4f889428 acl=!#acl 1;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read; content=e1a72679ce255525 share=s1
+'tree/s1' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164715.000000000 birth=1672977915.000000000 content=627a3ba4110087fa share=s2
+'tree/s2' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164776.000000000 birth=1673064316.000000000 content=627a3ba4110087fa share=s2
+'tree/sub' d mode=755 uid=U gid=G flags=0 links=3 size=96
+'tree/sub/deeper' d mode=755 uid=U gid=G flags=0 links=3 size=96
+'tree/sub/deeper/d' f mode=604 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164654.000000000 birth=1672891514.000000000 content=e1a72679ce255525 share=s1
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "metadata, verbose" metadata 1 --verbose
+
+# The tree is the one the verbose run leaves.
+cat >"$WORK/want.out" <<'EOF'
+reclaimed: 3.4 MiB allocated (3.4 MiB logical) across 4 files
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 6 files in 2 groups...
+EOF
+applied "metadata, quiet" metadata 1
+
+# The second run changes nothing, and has no swap to scan for writers.
+cat >"$WORK/want.out" <<'EOF'
+already saved by earlier clones: 3.4 MiB allocated (3.4 MiB logical) across 4 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 6 files in 2 groups...
+EOF
+applied "metadata, a second run over a tree already done" metadata 2 --verbose
+
+cat >"$WORK/want.out" <<'EOF'
+cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
+reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
+skipped: 10 files
+  2  unreadable (privacy protection or permissions)
+  1  reached through a symlinked path component
+  1  hard-linked elsewhere (a clone would break the link)
+  2  changed between the scan and the clone
+  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  1  could not be examined
+  to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 14 files in 1 groups...
+skip ROOT/tree/linked: hard-linked (2 links); cloning would break the link and reclaim nothing
+skip ROOT/tree/locked: immutable or undeletable; skipped without cloning
+skip ROOT/tree/append-only: immutable or undeletable; skipped without cloning
+skip ROOT/tree/no-delete: an ACL entry denies deleting it; skipped without cloning
+skip ROOT/tree/changed: changed since scan, no longer identical to ROOT/tree/a
+skip ROOT/tree/shorter: changed since scan, no longer identical to ROOT/tree/a
+skip ROOT/tree/gone: [Errno 2] No such file or directory: 'ROOT/tree/gone'
+skip ROOT/tree/unreadable: [Errno 13] Permission denied: 'unreadable'
+skip ROOT/tree/fixed/dup: [Errno 13] Permission denied
+skip ROOT/tree/via/dup: cannot open parent dir: [Errno 62] Too many levels of symbolic links: 'ROOT/tree/via'
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=17 size=544
+'tree/a' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164471.000000000 birth=1672632311.000000000 content=e1a72679ce255525 share=s2
+'tree/append-only' f mode=644 uid=U gid=G flags=4 links=1 size=1200000 mtime=1704164654.000000000 birth=1672891514.000000000 content=e1a72679ce255525 share=-
+'tree/changed' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164837.000000000 birth=1673064316.000000000 content=e1a6f479ce25002f share=-
+'tree/dir' d mode=755 uid=U gid=G flags=0 links=2 size=64
+'tree/fixed' d mode=555 uid=U gid=G flags=0 links=3 size=96
+'tree/fixed/dup' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164420.000000000 birth=1672632320.000000000 content=e1a72679ce255525 share=-
+'tree/link' l mode=755 uid=U gid=G flags=0 links=1 size=1
+'tree/linked' f mode=644 uid=U gid=G flags=0 links=2 size=1200000 mtime=1704164532.000000000 birth=1672718712.000000000 content=e1a72679ce255525 share=s1
+'tree/locked' f mode=644 uid=U gid=G flags=2 links=1 size=1200000 mtime=1704164593.000000000 birth=1672805113.000000000 content=e1a72679ce255525 share=-
+'tree/no-delete' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164715.000000000 birth=1672977915.000000000 acl=!#acl 1;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete; content=e1a72679ce255525 share=-
+'tree/other-name' f mode=644 uid=U gid=G flags=0 links=2 size=1200000 mtime=1704164532.000000000 birth=1672718712.000000000 content=e1a72679ce255525 share=s1
+'tree/plain' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164542.000000000 birth=1672805122.000000000 content=e1a72679ce255525 share=s2
+'tree/real' d mode=755 uid=U gid=G flags=0 links=3 size=96
+'tree/real/dup' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164481.000000000 birth=1672718721.000000000 content=e1a72679ce255525 share=-
+'tree/shorter' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164898.000000000 birth=1673237118.000000000 content=627a3ba4110087fa share=-
+'tree/unreadable' f mode=0 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164959.000000000 birth=1672545919.000000000 content=unreadable share=-
+'tree/via' l mode=755 uid=U gid=G flags=0 links=1 size=4
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "skips, verbose" skips 1 --verbose
+
+# The tree is the one the verbose run leaves.
+cat >"$WORK/want.out" <<'EOF'
+reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
+skipped: 10 files
+  2  unreadable (privacy protection or permissions)
+  1  reached through a symlinked path component
+  1  hard-linked elsewhere (a clone would break the link)
+  2  changed between the scan and the clone
+  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+  1  could not be examined
+  to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
+  re-run with --verbose to list every skipped file
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 14 files in 1 groups...
+EOF
+applied "skips, quiet" skips 1
+
+cat >"$WORK/want.out" <<'EOF'
+cloned ROOT/tree/s1 -> ROOT/tree/s2  (8.0 KiB allocated (4.9 KiB logical))
+reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
+skipped: 1 files
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 4 files in 2 groups...
+skip ROOT/tree/b: its canonical ROOT/tree/a is immutable or undeletable; skipped without cloning
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=6 size=192
+'tree/a' f mode=644 uid=U gid=G flags=2 links=1 size=1200000 mtime=1704164471.000000000 birth=1672632311.000000000 content=e1a72679ce255525 share=-
+'tree/b' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164532.000000000 birth=1672718712.000000000 content=e1a72679ce255525 share=-
+'tree/s1' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164593.000000000 birth=1672805113.000000000 acl=!#acl 1;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete; content=627a3ba4110087fa share=s1
+'tree/s2' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164654.000000000 birth=1672891514.000000000 content=627a3ba4110087fa share=s1
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "a protected canonical, and an ACL entry denying deletion" locked_canonical 1 --verbose
+
+# Every duplicate is cloned, with its own times kept.
+cat >"$WORK/want.out" <<'EOF'
+reclaimed: 2.0 MiB allocated (1.2 MiB logical) across 259 files
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 260 files in 1 groups...
+EOF
+{
+    printf '%s\n' "'tree' d mode=755 uid=U gid=G flags=0 links=262 size=8384" "'tree/a' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164645.000000000 birth=1672632306.000000000 content=627a3ba4110087fa share=s1"
+    i=0
+    while [ "$i" -lt 259 ]; do
+        i=$((i + 1))
+        echo "d$i"
+    done | LC_ALL=C sort | sed "s/.*/'tree\/&' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164645.000000000 birth=1672632306.000000000 content=627a3ba4110087fa share=s1/"
+    printf '%s\n' "'work' d mode=700 uid=U gid=G flags=0 links=2 size=64"
+} >"$WORK/want.snap"
+applied "more duplicates than a batch holds" many 1
+
+cat >"$WORK/want.out" <<'EOF'
+cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
+reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
+skipped: 2 files
+  1  reached through a symlinked path component
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 7 files in 3 groups...
+skip ROOT/tree/denies: [Errno 13] cannot set the creation time: Permission denied; left as it is
+skip ROOT/tree/d: [Errno 62] Too many levels of symbolic links
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=10 size=320
+'tree/a' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164471.000000000 birth=1672632311.000000000 content=e1a72679ce255525 share=s1
+'tree/d' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164715.000000000 birth=1672977915.000000000 content=627a3ba4110087fa share=-
+'tree/denies' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164532.000000000 birth=1672718712.000000000 acl=!#acl 1;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:writeattr; content=e1a72679ce255525 share=-
+'tree/e' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164776.000000000 birth=1673064316.000000000 content=627a3ba4110087fa share=-
+'tree/plain' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164593.000000000 birth=1672805113.000000000 content=e1a72679ce255525 share=s1
+'tree/real' d mode=755 uid=U gid=G flags=0 links=3 size=96
+'tree/real/c' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164654.000000000 birth=1672891514.000000000 content=627a3ba4110087fa share=-
+'tree/to-d' l mode=755 uid=U gid=G flags=0 links=1 size=1
+'tree/via' l mode=755 uid=U gid=G flags=0 links=1 size=4
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "an ACL entry denying attribute changes, and canonicals behind symlinks" odd 1 --verbose
+
+cat >"$WORK/want.out" <<'EOF'
+scanned: 12 files in 1m15s
+duplicates found by fclones: 4.9 KiB logical in 1 files
+reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 2 files in 1 groups...
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=4 size=128
+'tree/a' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164471.000000000 birth=1672632311.000000000 content=627a3ba4110087fa share=s1
+'tree/b' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164532.000000000 birth=1672718712.000000000 content=627a3ba4110087fa share=s1
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "the scan's figures in the summary" stats 1 --scan-seconds 75 --files-scanned 12
+
+[ "$FAILED" -eq 0 ]

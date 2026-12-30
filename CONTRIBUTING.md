@@ -47,8 +47,8 @@ report and the prefilter's shared file, `test/test_apply.sh`, which checks
 the engine's dry-run against `lib/apply.py`, `test/test_apply_start.sh`,
 which covers the checks the engine's apply makes before its first swap,
 `test/test_file_ops.sh`, which covers the file operations a swap is made of,
-`test/test_apply_paired.sh`, which applies the engine and `lib/apply.py` to
-two identical trees and compares what each prints and leaves, and
+`test/test_apply_trees.sh`, which applies the engine to trees it really
+changes and requires what it prints and the tree it leaves, and
 `test/test_apply_swap.sh`, which covers the engine's swaps with a call
 failing at each step, writers arriving at each moment, scans that cannot be
 relied on, and the bounds of a batch.

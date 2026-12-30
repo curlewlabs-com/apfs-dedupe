@@ -76,9 +76,10 @@ one writable, for a scan to find or pass over, and can write through either
 as it leaves. `fileops` runs one of the file operations a swap is made of
 (`src/file_ops.c`) on files a test names, for `test/test_file_ops.sh`, and
 `snapshot` writes everything about a tree an apply could change, so
-`test/test_apply_paired.sh` can require the tree the engine leaves to be the
-one `lib/apply.py` leaves. The helpers run on that build in both of the
-suite's runs. The engine itself carries no subcommand that only a test uses.
+`test/test_apply_trees.sh` can require the tree the engine leaves, and
+`lock` holds a flock on a file or directory for as long as a test needs
+another process to. The helpers run on that build in both of the suite's
+runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
 from there. A sanitizer build is never installed: it is slower, and its runtime

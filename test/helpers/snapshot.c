@@ -5,9 +5,9 @@
  * under DIR, type, mode, owner, group, flags, link count, size, a file's
  * modification and creation times, extended attributes and their values,
  * ACL, a hash of its bytes, and which other files it shares all its storage
- * with. test/test_apply_paired.sh compares the snapshots of two trees, one
- * applied by lib/apply.py and one by the engine; make test-build builds it
- * from the engine's sources with the sanitizers.
+ * with. test/test_apply_trees.sh compares the snapshot of a tree the engine
+ * applied with the one it expects; make test-build builds it from the
+ * engine's sources with the sanitizers.
  *
  * Sharing is a label: files whose whole extent maps are the same, on the
  * same device, get the same "sN", numbered in the order the first of them

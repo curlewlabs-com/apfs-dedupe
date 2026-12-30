@@ -2207,8 +2207,8 @@ if ! sh "$HERE/test_apply_start.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; th
 # ---- the file operations a swap is made of ----
 if ! sh "$HERE/test_file_ops.sh" "$INJECT"; then FAILED=1; fi
 
-# ---- the engine's apply leaves what lib/apply.py leaves ----
-if ! sh "$HERE/test_apply_paired.sh" "$TREE/lib/apfs-dedupe-engine" "$ENGINE" "$INJECT"; then FAILED=1; fi
+# ---- what the engine's apply prints and leaves on trees it changes ----
+if ! sh "$HERE/test_apply_trees.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
 
 # ---- the engine's swaps under faults, writers and unreliable scans ----
 if ! sh "$HERE/test_apply_swap.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
