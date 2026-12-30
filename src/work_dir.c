@@ -50,7 +50,7 @@ static bool read_privacy(int fd, enum privacy *seen, struct failure *f) {
     const uint32_t needed = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OWNERID | ATTR_CMN_ACCESSMASK;
     struct attrlist attrs = {.bitmapcount = ATTR_BIT_MAP_COUNT,
                              .commonattr = needed | ATTR_CMN_EXTENDED_SECURITY};
-    static unsigned char buf[4096];
+    unsigned char buf[4096];
     if (fgetattrlist(fd, &attrs, buf, sizeof buf, 0) != 0) {
         *f = failure_of(errno);
         return false;
