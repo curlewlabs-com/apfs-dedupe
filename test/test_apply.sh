@@ -431,6 +431,6 @@ RC=0
 "$ENGINE" apply <"$IN" >&- 2>"$ERR" || RC=$?
 assert_eq "output: a plan that cannot be written is an error, not a quiet success" \
     "$RC:$(tail -n1 "$ERR")" \
-    "1:error: could not write the plan to standard output: [Errno 9] Bad file descriptor"
+    "1:error: could not write the plan to standard output"
 
 [ "$FAILED" -eq 0 ]

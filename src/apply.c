@@ -20,7 +20,6 @@
  * duplicates is planned, on the one thread (docs/architecture.md,
  * "Inspecting files").
  */
-#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,7 +29,6 @@
 
 #include "commands.h"
 #include "dedupe.h"
-#include "failure.h"
 #include "human.h"
 #include "inspect.h"
 #include "memory.h"
@@ -218,11 +216,12 @@ int apply(int argc, char **argv) {
     free(inspected);
 
     print_summary(&o, &r, &t, &skips);
+    /*
+     * The write that failed may be an earlier one, whose errno is gone, so
+     * the line names no cause.
+     */
     if (fflush(stdout) != 0 || ferror(stdout)) {
-        struct failure f = failure_of(errno);
-        fputs("error: could not write the plan to standard output: ", stderr);
-        print_failure(stderr, &f);
-        fputc('\n', stderr);
+        fputs("error: could not write the plan to standard output\n", stderr);
         return 1;
     }
     return 0;
