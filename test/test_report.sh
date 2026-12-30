@@ -205,7 +205,11 @@ report_reads "fclones hex escapes are read in either case" \
 # ---- every prefix of a report is refused, never misread or crashed on ----
 # Apple's clang ships no fuzzer, so this sweep over a report that reaches
 # every kind of token stands in for one: each cut lands inside a different
-# token or between two, and the sanitizer build stops on any read past one.
+# token or between two, and each must be refused in one line that names a
+# byte, never read as a report or crashed on. The reader holds the report in
+# a 64 KiB buffer, so a read past a cut's end that stays inside that buffer
+# finds spare bytes there rather than stopping the sanitizer build; the sweep
+# shows such a read only where it changes the answer.
 full='{"header": {"stats": {"redundant_file_size": 12, "redundant_file_count": 3, "f": -1.5E+2, "t": [true, false, null]}}, "groups": [{"file_len": 4, "files": ["/x\\ty", "/\u00e9\ud83d\ude00\udcff", "q\"\\\\\\x41\/"]}, {"files": []}]}'
 report_reads "the report the prefix sweep cuts is read whole" "$full" \
     '{"withheld": 0, "groups": [{"file_len": 4, "files": ["/x\ty", "/\u00e9\ud83d\ude00\udcff", "q\"\\A/"]}]}'
@@ -217,10 +221,10 @@ bad=""
 while [ "$n" -lt "$size" ]; do
     rc=0
     err=$(head -c "$n" "$WORK/full.json" | "$HELPER" 2>&1 >/dev/null) || rc=$?
-    case "$rc:$err" in
-        "1:$PARSE "*" at byte "*) ;;
-        *) bad="$bad $n" ;;
-    esac
+    if [ "$rc" != 1 ] || [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" != 1 ] \
+        || ! printf '%s\n' "$err" | grep -qx "$PARSE .* at byte [0-9][0-9]*"; then
+        bad="$bad $n"
+    fi
     n=$((n + 1))
 done
 assert_eq "report: every proper prefix is refused in one line" "$bad" ""
