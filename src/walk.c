@@ -127,6 +127,15 @@ static bool candidate(const struct walk *w, const struct entry *e, const char *p
            (e->flags & (UF_COMPRESSED | SF_DATALESS)) == 0 && !might_exclude(w->x, path, len);
 }
 
+/* What visit does with each entry of a directory. */
+enum kind {
+    /* Not offered here: a candidate (offered later if it is not withheld),
+     * a symlink or special file, or a directory fclones would not walk. */
+    LEFT_OUT,
+    BY_NAME, /* offered by its own path if the directory is split */
+    SUBDIR,  /* a subdirectory, offered whole or split in its turn */
+};
+
 /* What one listed directory adds to the walk. */
 static void visit(struct walk *w, struct dir *d, const struct listing *l) {
     for (size_t i = 0; i < l->count; i++) {
@@ -134,30 +143,30 @@ static void visit(struct walk *w, struct dir *d, const struct listing *l) {
             return;
         }
     }
-    /* Which entries are offered by name (1) or are subdirectories (2), in listing order. */
-    unsigned char *kind = alloc_array(l->count, 1);
+    enum kind *kind = alloc_array(l->count, sizeof *kind);
     struct dir **listed = alloc_array(l->count, sizeof *listed);
     size_t names_size = 0;
     for (size_t i = 0; i < l->count; i++) {
         const struct entry *e = &l->entries[i];
         const char *name = entry_name(l, e);
         size_t len = entry_path(w, d, name, e->name_len);
-        kind[i] = 0;
+        kind[i] = LEFT_OUT;
         listed[i] = NULL;
         if (e->objtype == ENTRY_UNKNOWN) {
             /* fclones decides what it is. */
-            kind[i] = 1;
+            kind[i] = BY_NAME;
         } else if (e->objtype == ENTRY_DIR) {
             if (e->mounted_on || e->dev != w->scope_dev || prune_matches(w->x, w->path, len)) {
                 continue;
             }
-            kind[i] = 2;
+            kind[i] = SUBDIR;
+            d->subdir_count++;
             /* A dataless directory is fclones' to list or not, as before. */
             if ((e->flags & SF_DATALESS) == 0) {
                 listed[i] = new_dir(w, d, w->path, len);
             }
         } else if (e->objtype == ENTRY_FILE && !candidate(w, e, w->path, len)) {
-            kind[i] = 1;
+            kind[i] = BY_NAME;
         } else if (e->objtype == ENTRY_FILE) {
             if (w->candidate_count == w->candidate_capacity) {
                 w->candidate_capacity =
@@ -176,13 +185,16 @@ static void visit(struct walk *w, struct dir *d, const struct listing *l) {
             };
             w->candidate_count++;
         }
-        if (kind[i] != 0) {
+        if (kind[i] != LEFT_OUT) {
             names_size += e->name_len + 1;
         }
     }
+    /* The names offered by name first, then the subdirectories', each in listing order. */
     d->names = alloc_array(names_size, 1);
-    size_t at = 0;
-    for (unsigned char want = 1; want <= 2; want++) {
+    d->children = alloc_array(d->subdir_count, sizeof *d->children);
+    size_t at = 0, child = 0;
+    for (size_t pass = 0; pass < 2; pass++) {
+        enum kind want = pass == 0 ? BY_NAME : SUBDIR;
         for (size_t i = 0; i < l->count; i++) {
             if (kind[i] != want) {
                 continue;
@@ -190,11 +202,10 @@ static void visit(struct walk *w, struct dir *d, const struct listing *l) {
             const struct entry *e = &l->entries[i];
             memcpy(d->names + at, entry_name(l, e), e->name_len + 1);
             at += e->name_len + 1;
-            if (want == 1) {
+            if (want == BY_NAME) {
                 d->offer_count++;
             } else {
-                d->children = grow_array(d->children, d->subdir_count + 1, sizeof *d->children);
-                d->children[d->subdir_count++] = listed[i];
+                d->children[child++] = listed[i];
             }
         }
     }
