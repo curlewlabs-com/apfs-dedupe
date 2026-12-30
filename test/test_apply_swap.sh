@@ -39,7 +39,10 @@ assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
     if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
 }
 
-head -c 5000 /dev/urandom >"$WORK/content"
+# Fixed bytes with no X in them and no NEW at the start, so that every write
+# a case makes, an X or NEW over the first or last bytes or after them,
+# changes the file it lands in.
+yes 'the duplicates of the swap cases' | head -c 5000 >"$WORK/content"
 printf 'NEW' >"$WORK/new"
 
 # fresh [DUP...]: a new run directory $R: the tree $T holding the canonical a
