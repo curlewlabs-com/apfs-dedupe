@@ -221,46 +221,33 @@ bool scan_holds(const struct writer_scan *s, struct file_key key) {
            bsearch(&key, s->files, s->file_count, sizeof key, compare_keys) != NULL;
 }
 
-static void blind_reason_text(char *buf, size_t size, const struct blind_spot *spot) {
+void print_blind_reason(FILE *out, const struct blind_spot *spot) {
     switch (spot->kind) {
     case BLIND_LIST:
-        snprintf(buf, size, "could not list processes: %s", strerror(spot->error));
+        fprintf(out, "could not list processes: %s", strerror(spot->error));
         break;
     case BLIND_FDS:
-        snprintf(buf, size, "%s", strerror(spot->error));
+        fputs(strerror(spot->error), out);
         break;
     case BLIND_MAP:
-        snprintf(buf, size, "cannot read its memory map: %s", strerror(spot->error));
+        fprintf(out, "cannot read its memory map: %s", strerror(spot->error));
         break;
     case BLIND_MAP_STUCK:
-        snprintf(buf, size, "its memory map did not advance");
+        fputs("its memory map did not advance", out);
         break;
     }
 }
 
-void print_blind_reason(FILE *out, const struct blind_spot *spot) {
-    char reason[128];
-    blind_reason_text(reason, sizeof reason, spot);
-    fputs(reason, out);
-}
-
+/*
+ * The pid alone decides: a scan records at most one blind spot for a
+ * process, since a failed descriptor list goes on to the next process and the
+ * map walk records one and stops, and a failed process list is recorded
+ * alone. So the name and the reason, which Python's tuples sorted by next,
+ * never break a tie.
+ */
 int compare_blind_spots(const void *a, const void *b) {
     const struct blind_spot *x = a, *y = b;
-    if (x->pid != y->pid) {
-        return x->pid < y->pid ? -1 : 1;
-    }
-    size_t shorter = x->name_len < y->name_len ? x->name_len : y->name_len;
-    int by_name = memcmp(x->name, y->name, shorter);
-    if (by_name != 0) {
-        return by_name;
-    }
-    if (x->name_len != y->name_len) {
-        return x->name_len < y->name_len ? -1 : 1;
-    }
-    char rx[128], ry[128];
-    blind_reason_text(rx, sizeof rx, x);
-    blind_reason_text(ry, sizeof ry, y);
-    return strcmp(rx, ry);
+    return (x->pid > y->pid) - (x->pid < y->pid);
 }
 
 static struct file_key key_of(const struct stat *st) {

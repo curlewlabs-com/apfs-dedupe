@@ -70,10 +70,7 @@ bool scan_holds(const struct writer_scan *s, struct file_key key);
 /* Writes why SPOT's process could not be read. */
 void print_blind_reason(FILE *out, const struct blind_spot *spot);
 
-/*
- * Orders two blind spots by pid, then name bytes, then reason, the order
- * lib/writer_scan.py's BlindSpot tuples sorted in; for qsort.
- */
+/* Orders two blind spots by pid, for qsort. */
 int compare_blind_spots(const void *a, const void *b);
 
 /*
