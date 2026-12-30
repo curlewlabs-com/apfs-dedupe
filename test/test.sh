@@ -754,22 +754,17 @@ for glob in 'App Support/**' '*.log' 'R&D/**'; do
     fi
 done
 
-# ---- the scheduled job runs the engine with the installer's python3, named by
-# absolute path, and a python3 older than 3.12 is refused before any scan ----
+# ---- the installer records its python3 by absolute path, and refuses a
+# python3 older than 3.12 ----
 # launchd starts the job with a PATH of its own, on which python3 can be an older
-# interpreter than the one the installer found, such as macOS's own, which cannot
-# run the engine. Both scripts must refuse one with a message saying what is
-# needed, rather than letting it fail inside the engine after a whole scan. The
-# stub stands in for an older python3: the version probe is all either script
-# asks of the interpreter before refusing.
+# interpreter than the one the installer found, such as macOS's own. The
+# installer must refuse one with a message saying what is needed. The stub
+# stands in for an older python3: the version probe is all the installer asks
+# of the interpreter before refusing.
 d="$WORK/interpreter"
 mkdir -p "$d/old" "$d/bin" "$d/scope"
 printf '#!/bin/sh\nexit 1\n' >"$d/old/python3"
-cat >"$d/bin/fclones" <<EOF
-#!/bin/sh
-touch "$d/fclones-ran"
-printf '{"header":{"stats":{}},"groups":[]}\n'
-EOF
+printf '#!/bin/sh\nexit 0\n' >"$d/bin/fclones"
 chmod +x "$d/old/python3" "$d/bin/fclones"
 "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job.plist"
 recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job.plist" 2>/dev/null || true)
@@ -786,34 +781,14 @@ case "$rc:$err" in
     *"none of these is"*"$d/old/python3"*"$d/nobrew/python3"*) pass "interpreter: the installer refuses, naming where it looked" ;;
     *) fail "interpreter: the installer refused without saying where it looked (got: $err)" ;;
 esac
-rc=0
-err=$(APFS_DEDUPE_PYTHON="$d/old/python3" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    0:*) fail "interpreter: the wrapper ran with a python3 older than 3.12" ;;
-    *"older than Python 3.12"*) pass "interpreter: the wrapper refuses a python3 older than 3.12" ;;
-    *) fail "interpreter: the wrapper refused without saying why (got: $err)" ;;
-esac
-if [ -e "$d/fclones-ran" ]; then
-    fail "interpreter: the wrapper scanned before refusing the interpreter"
-else
-    pass "interpreter: the wrapper refuses before it scans"
-fi
-rc=0
-err=$(env -u APFS_DEDUPE_PYTHON PATH="$d/old:$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/nobrew" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    0:*) fail "interpreter: the wrapper ran with no python3 new enough anywhere" ;;
-    *"none of these is"*"$d/old/python3"*"$d/nobrew/python3"*) pass "interpreter: the wrapper refuses, naming where it looked" ;;
-    *) fail "interpreter: the wrapper refused without saying where it looked (got: $err)" ;;
-esac
 
-# ---- under sudo, and in a job an earlier release installed, a newer python3 in
-# a Homebrew prefix is found when the one on PATH is too old ----
-# sudo and launchd both give a command a PATH without the Homebrew prefixes, so
-# python3 there is the /usr/bin/python3 macOS ships, older than the engine
-# needs, even on a Mac with Homebrew's Python installed; a job installed before
-# the interpreter was recorded has nothing else to go on. The stub ahead of
-# /usr/bin keeps "too old" certain whatever /usr/bin/python3 is, and
-# APFS_DEDUPE_BREW_BINS points the prefix search at a link to this run's python3.
+# ---- under sudo, the installer finds a newer python3 in a Homebrew prefix
+# when the one on PATH is too old ----
+# sudo gives a command a PATH without the Homebrew prefixes, so python3 there
+# is the /usr/bin/python3 macOS ships, older than 3.12, even on a Mac with
+# Homebrew's Python installed. The stub ahead of /usr/bin keeps "too old"
+# certain whatever /usr/bin/python3 is, and APFS_DEDUPE_BREW_BINS points the
+# prefix search at a link to this run's python3.
 sudo_path="$d/old:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$d/brew"
 ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
@@ -823,65 +798,6 @@ rc=0
 env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
 recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job-sudo.plist" 2>/dev/null || true)
 assert_eq "interpreter: under a sudo PATH the installer records the python3 in a Homebrew prefix" "$rc:$recorded" "0:$expected"
-rm -f "$d/fclones-ran"
-rc=0
-env -u APFS_DEDUPE_PYTHON PATH="$d/bin:$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 || rc=$?
-if [ "$rc" -eq 0 ] && [ -e "$d/fclones-ran" ]; then
-    pass "interpreter: a job with no recorded interpreter runs with the python3 in a Homebrew prefix"
-else
-    fail "interpreter: a job with no recorded interpreter did not run (rc=$rc)"
-fi
-
-# Run the scheduled wrapper with a recorded prefix so a job cannot fall back
-# to a different Python installation or use an inherited PYTHONHOME.
-d="$WORK/system-python"
-mkdir -p "$d/scope" "$d/empty-prefix"
-system_python=$(python3 -I -c 'import sys; print(sys.executable)')
-system_stdlib=$("$system_python" -I -c 'import sys; print(sys._stdlib_dir)')
-system_lib=$("$system_python" -I -c 'import sys; print(sys.platlibdir)')
-system_python_root="$d/python"
-fixture_stdlib="$system_python_root/$system_lib/${system_stdlib##*/}"
-site_packages="$fixture_stdlib/site-packages"
-mkdir -p "$site_packages"
-for module in "$system_stdlib"/*; do
-    case "${module##*/}" in
-        __pycache__ | site-packages | sitecustomize.py) continue ;;
-    esac
-    ln -s "$module" "$fixture_stdlib/"
-done
-# The inert hook leaves bytecode if startup loads it. Prove the fixture works
-# with site enabled before running the wrapper against the same installation.
-printf '%s\n' '# Scratch global site hook.' >"$site_packages/sitecustomize.py"
-/usr/bin/env -i PYTHONHOME="$system_python_root" "$system_python" -Ps -c 'pass'
-mv "$site_packages/__pycache__" "$d/site-hook-control"
-scanner=$(command -v fclones)
-printf 'a duplicate for the scheduled apply\n' >"$d/scope/a"
-cp "$d/scope/a" "$d/scope/b"
-original_pair="$(ino "$d/scope/a"):$(ino "$d/scope/b")"
-rc=0
-err=$(APFS_DEDUPE_PYTHON="$system_python" APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$d/empty-prefix" \
-    APFS_DEDUPE_FCLONES="$scanner" "$SCRIPT" --apply --min 1 --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    1:*"which does not run"*) pass "system Python: a missing standard library refuses to run" ;;
-    *) fail "system Python: a missing standard library did not stop startup (rc=$rc, $err)" ;;
-esac
-assert_eq "system Python: a failed startup leaves both files alone" \
-    "$(ino "$d/scope/a"):$(ino "$d/scope/b")" "$original_pair"
-# A scratch HOME, so the cache this run fills is one the test can look at.
-if HOME="$d/home" PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
-    APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$system_python_root" APFS_DEDUPE_FCLONES="$scanner" \
-    "$SCRIPT" --apply --min 1 --scope "$d/scope" >"$d/out" 2>"$d/err" \
-    && [ "$(ino "$d/scope/a"):$(ino "$d/scope/b")" != "$original_pair" ] \
-    && cmp -s "$d/scope/a" "$d/scope/b" && [ -f "$d/home/Library/Caches/fclones/db" ]; then
-    pass "system Python: the recorded prefix supports cached apply despite an inherited PYTHONHOME"
-else
-    fail "system Python: the recorded prefix did not complete a cached apply (got: $(cat "$d/err"))"
-fi
-if [ -e "$site_packages/__pycache__" ]; then
-    fail "system Python: the scheduled wrapper loaded a global site hook"
-else
-    pass "system Python: the scheduled wrapper skips global site hooks"
-fi
 
 # A preview is the same preflight a scheduled apply must pass before launchd
 # receives it, and lets the tests exercise rejection without installing a job.

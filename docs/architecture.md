@@ -29,7 +29,7 @@ report and leaves the same tree: without `--apply` the plan, and with it the
 checks an apply starts with, the work directory (`src/work_dir.c`) and the
 writer probe (`src/writer_scan.c`) among them, then the swaps
 (`src/swap.c`, `src/swaps.c`) as [Concurrent writers](#concurrent-writers)
-describes. The wrapper still runs `lib/apply.py`. The engine reads no file beside
+describes; the wrapper runs it. The engine reads no file beside
 itself, and nothing it reads from its environment decides what it trusts, so a
 build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
@@ -264,9 +264,9 @@ that safety-relevant distinction from silently drifting.
 `<sys/clonefile.h>` first defines it in **macOS 15**; releases 11-14 have
 `O_NOFOLLOW_ANY` but not it, and silently ignore the unknown flag bit (the clone
 follows the symlink). So `--apply` requires macOS 15+ - enforced both by the
-shell wrapper as a fast precheck and, authoritatively, by `lib/apply.py` itself
-(`_supports_symlink_safe_clone`), since the engine is independently runnable as
-root. Dry-run uses none of these primitives and so works on any macOS version
+shell wrapper as a fast precheck and, authoritatively, by the engine's apply
+itself (`start_apply` in `src/apply.c`), since the engine is independently
+runnable as root. Dry-run uses none of these primitives and so works on any macOS version
 (the floor gates `--apply` only); the tool is macOS-only regardless, since it is
 built on APFS `clonefile`.
 
@@ -445,7 +445,7 @@ worth more than a shorter one. Inspecting on threads would shorten such a run by
 minutes at night, for more processor time and memory and for threads in a program that
 replaces files. An inspection is a function of one path that shares nothing, so the
 question can be reopened if numbers from real runs say otherwise. `lib/apply.py`, which
-the wrapper still runs, reads ahead on a thread per efficiency core.
+the tests still compare the engine with, reads ahead on a thread per efficiency core.
 
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.

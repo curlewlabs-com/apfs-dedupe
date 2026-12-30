@@ -3,7 +3,7 @@
 #
 # Duplicate detection is delegated to fclones (fast, parallel, battle-tested).
 # The apply is ours and runs windowless, crash-safe, and metadata-complete
-# (including ACLs); see lib/apply.py and docs/architecture.md.
+# (including ACLs); see src/apply.c and docs/architecture.md.
 #
 #   sudo ./apfs-dedupe.sh                  # dry-run over /Users
 #   sudo ./apfs-dedupe.sh --apply          # actually reclaim
@@ -391,8 +391,8 @@ while [ "$argc" -gt 0 ]; do
                 FIRST_SCOPE="$SCOPE"
                 FIRST_SCOPE_DEV="$SCOPE_DEV"
                 # Clones and displaced files wait here, outside the trees being deduped; see
-                # open_work_dir in lib/apfs_syscalls.py. It sits under the first scope to
-                # stay on the same volume as every scope, which a swap needs.
+                # src/work_dir.c. It sits under the first scope to stay on the same volume
+                # as every scope, which a swap needs.
                 WORK_DIR="$SCOPE/.apfsdedupe-work"
                 SCOPES_DISPLAY="$SCOPE"
             else
@@ -427,15 +427,6 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
 # shellcheck source=lib/engine.sh
 . "$HERE/lib/engine.sh"
 require_engine "$HERE" || exit 1
-APPLY_ENGINE="$HERE/lib/apply.py"
-
-# The engine needs Python 3.12 or newer. A scheduled job names the interpreter
-# install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
-# find_python looks otherwise.
-SYSTEM_PYTHON_ROOT=${APFS_DEDUPE_SYSTEM_PYTHON_ROOT:-}
-# shellcheck source=lib/python.sh
-. "$HERE/lib/python.sh"
-find_python || exit 1
 
 # The device check above ties every scope to the first scope's volume.
 "$ENGINE" require-apfs "$FIRST_SCOPE" || exit 1
@@ -471,8 +462,8 @@ trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=
 # the cloud, so a scan over /Users could silently re-download gigabytes of
 # deliberately-evicted content -- in a dry-run too, since the scan is fclones'.
 # Keep those roots out of the scan by default; --include-cloud opts back in (only
-# safe when they are fully downloaded locally). lib/apply.py additionally skips
-# any dataless file that still reaches it. See docs/architecture.md.
+# safe when they are fully downloaded locally). The apply additionally skips any
+# dataless file that still reaches it (src/dedupe.c). See docs/architecture.md.
 if [ -z "$INCLUDE_CLOUD" ]; then
     set -- "$@" \
         --exclude '**/Library/Mobile Documents/**' \
@@ -729,7 +720,7 @@ set -- "$@" --scan-seconds "$scan_secs"
 [ -n "$files_scanned" ] && set -- "$@" --files-scanned "$files_scanned"
 [ -n "$USE_SHARED" ] && set -- "$@" --shared "$SHARED"
 engine_rc=0
-run_python "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
+"$ENGINE" apply "$@" <"$REPORT" || engine_rc=$?
 if [ "$engine_rc" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0
