@@ -56,7 +56,11 @@ same_stream() { # same_stream A B: both report one clone id
     _id=$(field "$1" 6)
     [ -n "$_id" ] && [ "$_id" != - ] && [ "$_id" = "$(field "$2" 6)" ]
 }
-different_stream() { ! same_stream "$@"; }
+different_stream() { # different_stream A B: both report a clone id, and the two differ
+    _ia=$(field "$1" 6)
+    _ib=$(field "$2" 6)
+    [ -n "$_ia" ] && [ "$_ia" != - ] && [ -n "$_ib" ] && [ "$_ib" != - ] && [ "$_ia" != "$_ib" ]
+}
 
 # prefilter ARG...: runs the engine's prefilter with --shared-out, setting rc
 # and err, with what it offered in $OFFERED and the shared file in $SHARED.
@@ -150,20 +154,16 @@ truncate_and_regrow() {
 extend_with_hole() { "$PROBE" truncate "$1" $((3145728 + 4096)); }
 mmap_write() { "$PROBE" mmap-write "$1" 5000; }
 punch_hole() { "$PROBE" punch "$1" 1048576 1048576; }
+# moves CHANGE FILE OTHER: a fresh pair shares one clone id, and once CHANGE
+# has changed FILE, FILE and OTHER have different ones. A pair that did not
+# share to begin with fails the case, whatever the change does.
+moves() { fresh && same_stream "$a" "$b" && "$1" "$2" && different_stream "$2" "$3"; }
 for change in "rewriting a block with the same bytes:rewrite_same" \
     "rewriting a block with other bytes:rewrite_other" "appending:append" \
     "truncating then regrowing:truncate_and_regrow" "extending with a hole:extend_with_hole" \
     "a write through a mapping:mmap_write" "punching a hole:punch_hole"; do
-    for victim in clone source; do
-        fresh
-        if [ "$victim" = clone ]; then
-            "${change#*:}" "$b"
-            assert_true "${change%%:*} (clone) moves it to a new clone id" different_stream "$b" "$a"
-        else
-            "${change#*:}" "$a"
-            assert_true "${change%%:*} (source) moves it to a new clone id" different_stream "$a" "$b"
-        fi
-    done
+    assert_true "${change%%:*} (clone) moves it to a new clone id" moves "${change#*:}" "$b" "$a"
+    assert_true "${change%%:*} (source) moves it to a new clone id" moves "${change#*:}" "$a" "$b"
 done
 fresh
 extend_with_hole "$b"
