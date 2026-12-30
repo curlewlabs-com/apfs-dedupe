@@ -9,8 +9,7 @@
 # what the file held: a failure that leaves the duplicate changed or a file
 # of the run's beside it, a writer whose write lands in a file the run then
 # deletes, a scan that missed a writer and still let a swap stand, or a
-# batch that waits past its bounds holding swaps unsettled. The texts each
-# case expects are lib/apply.py's for the same event.
+# batch that waits past its bounds holding swaps unsettled.
 #
 # Run by test/test.sh: sh test/test_apply_swap.sh ENGINE BUILT, the engine
 # under test and the directory holding the built libraries and test helpers.
@@ -168,7 +167,7 @@ fault() {
         [ "$(cat "$STATE/seen.$line" 2>/dev/null || echo 0)" -ge "$k" ] || reached=no
     done
     assert_eq "fault: $label: the call was made, and failed" "$reached" yes
-    assert_eq "fault: $label: reported as lib/apply.py reports it" "$RC:$(cat "$ERR")" "$want_err"
+    assert_eq "fault: $label: the status and stderr expected" "$RC:$(cat "$ERR")" "$want_err"
     assert_eq "fault: $label: the duplicate's bytes and metadata are as they were, alone beside a" \
         "$(names "$T") $(cmp -s "$T/a" "$T/b" && echo same):$(meta b)" \
         "a b same:$(cat "$R/before.b")"
@@ -655,7 +654,7 @@ EOF
     echo "$3" >"$STATE/fail-at"
     printf '%s\n' renameatx_np "${3%% *}" | sort -u >"$STATE/hook-on"
     injected files
-    assert_eq "put back: $1: kept, and reported as lib/apply.py reports it" \
+    assert_eq "put back: $1: kept, and reported" \
         "$RC:$(work_files | wc -w | tr -d ' '):$(grep -c '^warning: R/tree/b: could not settle it: \[Errno 5\]' "$ERR")" \
         "0:$2:1"
 }

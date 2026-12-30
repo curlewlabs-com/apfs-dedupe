@@ -342,11 +342,11 @@ assert_eq "multi-scope: scopes on different volumes are refused" "$rc:$err" \
 
 # Scopes that are one directory, or one inside another, under any spelling,
 # go to the plain scan, which gives fclones each as its own root. Walked by
-# the prefilter, an inner scope behind an unlistable directory was never
-# scanned, and a directory under two spellings recorded each file twice, so a
-# file formed a clone set with itself. A case variant exists only where the
-# volume is case-insensitive, which is where that risk is; a firmlink path to
-# the scratch directory exists on every supported Mac.
+# the prefilter, an inner scope behind an unlistable directory would never be
+# scanned, and a directory under two spellings would record each file twice,
+# so a file would form a clone set with itself. A case variant exists only
+# where the volume is case-insensitive, which is where that risk is; a
+# firmlink path to the scratch directory exists on every supported Mac.
 ln -s "$m/a" "$m/link"
 overlap() { # overlap LABEL FIRST SECOND: the two scopes are refused as overlapping
     prefilter --scope "$2" --scope "$3" --min 1

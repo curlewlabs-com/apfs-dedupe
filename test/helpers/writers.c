@@ -3,9 +3,9 @@
  * src/writer_scan.c and writes what it found: "reliable" or "unreliable",
  * then "file DEV INO" for each file, in the scan's order, then
  * "blind PID NAME: REASON" for each process it could not read, in the order
- * found. test/test_apply.sh runs it to reach the scan and its reliability
- * rule before the apply judges a scan; make test-build builds it from the
- * engine's sources with the sanitizers.
+ * found. test/test_apply_start.sh runs it to reach the scan and its
+ * reliability rule before the apply judges a scan; make test-build builds it
+ * from the engine's sources with the sanitizers.
  */
 #include <inttypes.h>
 #include <stdio.h>

@@ -6,8 +6,8 @@
 # A swap displaces a user's file, so these guard what makes it safe to: no
 # step follows a symlink an attacker could swap into the path, the clone takes
 # every piece of the duplicate's metadata, the exchange is the one atomic
-# step, and the byte compare sees any difference. The failure texts are the
-# ones lib/apfs_syscalls.py's OSError gave, which the skip lines print.
+# step, and the byte compare sees any difference. The failure texts are in
+# the form src/failure.c writes, which the skip lines print.
 #
 # Run by test/test.sh: sh test/test_file_ops.sh BUILT, the directory holding
 # the built test helpers.

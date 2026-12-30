@@ -9,9 +9,7 @@
 # go wrong on what a user's tree holds afterwards: a clone that lost its
 # metadata, a file left as it was where it should have been replaced, or
 # replaced where it should have been left, or a work directory left holding a
-# file. Each expectation is what lib/apply.py printed and left for the same
-# tree, which the engine matched until the Python suites were retired.
-# test_apply_swap.sh covers the cases that need an injection library.
+# file. test_apply_swap.sh covers the cases that need an injection library.
 #
 # The trees' contents and times are fixed, so a snapshot is the same on every
 # run. Written out of the streams before the compare: each tree's own path,

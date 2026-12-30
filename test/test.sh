@@ -1,5 +1,7 @@
 #!/bin/sh
-# Integration test for the apfs-dedupe apply engine.
+# Integration test for apfs-dedupe: the engine's apply, the wrapper
+# apfs-dedupe.sh and the installer install-daily.sh, and then each
+# test/test_*.sh script, whose header says what it covers.
 #
 # These are not change-detectors: each case guards a correctness or safety
 # invariant that is the whole reason this tool exists rather than `fclones
@@ -1197,13 +1199,13 @@ fi
 
 # ---- a genuinely multi-extent clone (fragmented/sparse) IS recognized as
 # already-shared, so a re-run leaves it alone instead of re-cloning it and
-# re-counting its size as reclaimed. Regression guard for the multi-extent blind
-# spot: before the full-extent-map check the engine trusted only a single
-# whole-file extent, so every large (multi-extent) file -- and any sparse file --
-# was re-cloned every run and re-counted. F_PUNCHHOLE forces a deterministic
-# multi-extent layout (data | hole | data); `cp -c` clones it, and clonefile
-# reproduces the whole map, hole included, so the clone's map equals the
-# canonical's and the engine must report it as already-saved, reclaiming nothing.
+# re-counting its size as reclaimed. A check that trusted only a single
+# whole-file extent would re-clone every large (multi-extent) file -- and any
+# sparse file -- on every run and re-count it. F_PUNCHHOLE forces a
+# deterministic multi-extent layout (data | hole | data); `cp -c` clones it,
+# and clonefile reproduces the whole map, hole included, so the clone's map
+# equals the canonical's and the engine must report it as already-saved,
+# reclaiming nothing.
 d="$WORK/multiextent"
 mkdir "$d"
 head -c 16777216 /dev/zero | tr '\0' '\253' >"$d/canon"
@@ -1212,7 +1214,7 @@ head -c 16777216 /dev/zero | tr '\0' '\253' >"$d/canon"
 sync
 cp -c "$d/canon" "$d/dup" # clonefile: dup shares canon's full map, hole included
 # Premise: canon really is multi-extent and the clone's map matches it -- a
-# single-extent file would have passed the old check too and proven nothing.
+# single-extent file would pass a single-extent check too and prove nothing.
 extents=$("$INJECT/fileops" extents "$d/canon")
 case "$extents|$("$INJECT/fileops" shares "$d/canon" "$d/dup")" in
     "ok 1|"* | "ok unmapped|"* | *"|ok separate") fail "multi-extent: premise (canon is multi-extent; clone's map matches) (got: $extents)" ;;
@@ -1674,7 +1676,7 @@ rc=0
 err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- apfs-dedupe-no-such-command 2>&1) || rc=$?
 assert_eq "cache lock: a command not found on PATH is named on one line" "$rc:$err" \
     "127:apfs-dedupe-engine: cannot run apfs-dedupe-no-such-command: No such file or directory"
-# An empty command is one the Python engine stopped on with a traceback.
+# An empty command names no program, and is named on one line as well.
 rc=0
 err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- "" 2>&1) || rc=$?
 assert_eq "cache lock: an empty command is named on one line" "$rc:$err" \
@@ -1689,9 +1691,9 @@ for args in "with-cache-lock" "with-cache-lock --why $d/why" "with-cache-lock --
     err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" $args 2>&1) || rc=$?
     assert_eq "cache lock: $args is a usage error" "$rc:$err" "64:$cache_usage"
 done
-# The cache directory is made as os.makedirs made it, so a directory that
-# cannot be made is reported with the same reason; the reason goes in the
-# --why file and the scan goes on without the cache.
+# A cache directory that cannot be made is reported with the reason the
+# component that is wrong gives; the reason goes in the --why file and the
+# scan goes on without the cache.
 mkdir -p "$d/mk/readonly" "$d/mk/cache-is-file/Library/Caches" "$d/mk/rel"
 chmod 555 "$d/mk/readonly"
 : >"$d/mk/home-is-file"
@@ -1942,9 +1944,10 @@ else
 fi
 
 # ---- the prefilter: proven clones are not re-hashed, and nothing else changes ----
-# A re-run over a deduped tree used to hash every clone again. The wrapper now
-# lists the scope first (src/prefilter.c) and offers fclones only one file of
-# each set that shares one data stream; the rest are added back to the report.
+# Without the prefilter a re-run over a deduped tree hashes every clone again.
+# The wrapper lists the scope first (src/prefilter.c) and offers fclones only
+# one file of each set that shares one data stream; the rest are added back to
+# the report.
 # The recording stub below passes everything to the real fclones and keeps what
 # it was given on stdin, which is what proves a file was not hashed.
 REAL_FCLONES=$(command -v fclones)
@@ -1993,7 +1996,7 @@ PATH="$d/bin:$PATH" "$SCRIPT" --scope "$s" --min 1 --apply >/dev/null 2>&1
 if [ "$(ino "$s/plain")" != "$ip" ] && cmp -s "$s/a" "$s/plain"; then pass "prefilter: --apply clones the plain copy"; else fail "prefilter: --apply did not clone the plain copy"; fi
 assert_eq "prefilter: --apply leaves the existing clones alone" "$(ino "$s/a") $(ino "$s/b") $(ino "$s/x/c")" "$ia $ib $ic"
 
-# With nothing to hold back the scan is the plain fclones walk, exactly as before.
+# With nothing to hold back the scan is the plain fclones walk.
 d5="$WORK/prefilter-none"
 mkdir -p "$d5"
 head -c 4096 /dev/urandom >"$d5/a"
@@ -2311,9 +2314,9 @@ case "$rc:$err" in
 esac
 
 # ---- an inner scope behind an unlistable directory is still scanned ----
-# The prefilter used to reach a scope nested in another only through the outer
-# walk, which stops at a directory that can be entered but not listed, so the
-# inner scope was never scanned. The clone pair in the outer tree is what makes
+# A prefilter that reached a scope nested in another only through the outer
+# walk would stop at a directory that can be entered but not listed, and never
+# scan the inner scope. The clone pair in the outer tree is what makes
 # the prefilter hand fclones a list instead of the scopes.
 d="$WORK/gated-scope"
 mkdir -p "$d/outer/gate/inner"

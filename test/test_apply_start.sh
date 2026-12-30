@@ -8,10 +8,8 @@
 # to start where it could not do that safely: on a release whose clonefile
 # follows symlinks, in a work directory someone else could reach, beside
 # another apply, or with a scan that does not see a writer. The cases that
-# need no injection library require the status, stdout and stderr in full,
-# the text lib/apply.py gave for the same input, which the engine matched
-# until the Python suites were retired; once the checks pass, the apply is of
-# an empty report.
+# need no injection library require the status, stdout and stderr in full;
+# once the checks pass, the apply is of an empty report.
 #
 # Run by test/test.sh: sh test/test_apply_start.sh ENGINE BUILT, the engine
 # under test and the directory holding the built libraries and test helpers.
@@ -240,7 +238,7 @@ outcome "lock: held by another run, --report-busy exits 75" 75 "$BUSY" "" \
     --apply --work-dir "$d/busy" --report-busy
 exec 3>&-
 wait "$holder"
-# Any of the errors Python reads as "would block" means the lock is held.
+# EWOULDBLOCK, EINPROGRESS or EALREADY means the lock is held.
 for error in 35 36 37; do
     echo "$error" >"$STATE/flock-errno"
     injected files --apply --work-dir "$d/busy"

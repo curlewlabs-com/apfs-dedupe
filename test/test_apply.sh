@@ -1,15 +1,14 @@
 #!/bin/sh
-# The compiled engine's apply subcommand, which so far only plans: what it
-# leaves alone and why, what it would clone, and the summary a scheduled
-# run's log keeps.
+# The compiled engine's apply subcommand without --apply: what it leaves
+# alone and why, what it would clone, and the summary a scheduled run's log
+# keeps.
 #
 # The plan is the promise an --apply run keeps, so these cases guard that it
 # skips every file the apply must not touch, under the reason the summary
 # gives, and counts what it would reclaim as the apply would. Each case
-# requires the status and both streams it expects, written out in full: the
-# text lib/apply.py printed for the same input, which the engine matched byte
-# for byte until the Python suites were retired. Cases that need a library
-# from test/inject (a dataless file, a moving clock, a hook) set it up first.
+# requires the status and both streams it expects, written out in full. Cases
+# that need a library from test/inject (a dataless file, a moving clock, a
+# hook) set it up first.
 #
 # Run by test/test.sh: sh test/test_apply.sh ENGINE INJECT, the engine under
 # test and the directory holding the built libraries.
@@ -311,13 +310,11 @@ not re-hashed: 3 files already sharing storage with an identical file
 would reclaim: 16.0 KiB allocated (8.0 B logical) across 4 files
 EOF
 
-# ---- inspection order (I9-I13, I16, I18, I20) ----
+# ---- inspection order ----
 
-# Three groups over 64 x 5 + 3 files, so the files cross every multiple of
-# the chunk lib/apply.py's threads took, with a symlink and a missing path
-# among them: the plan is lib/apply.py's, whatever count of threads that
-# used, each group's duplicates in report order. The symlink is passed over
-# without a skip, as lib/apply.py passed it.
+# Three groups of 323 files in all, with a symlink and a missing path
+# among them: the plan has each group's duplicates in report order. The
+# symlink is passed over without a skip.
 d="$WORK/many"
 mkdir "$d"
 set --
@@ -335,7 +332,7 @@ rm "$d/g2-7"
 ln -s g2-0 "$d/g2-7"
 rm "$d/g3-40"
 report "$@" >"$IN"
-planned "order: 323 files across chunks" "checking 323 files in 3 groups...
+planned "order: 323 files in three groups" "checking 323 files in 3 groups...
 skip $d/g3-40: [Errno 2] No such file or directory: '$d/g3-40'" --verbose
 for g in 1 2 3; do
     case $g in 1) n=100 ;; 2) n=150 ;; *) n=73 ;; esac
@@ -432,7 +429,7 @@ assert_eq "ACL: one that cannot be read skips the duplicate, with the read's err
     "skip $d/d: cannot read its ACL: [Errno 13] Permission denied|0|  1  unreadable (privacy protection or permissions)"
 rm "$STATE/hook-on" "$STATE/hook"
 
-# ---- progress (I36, I37) ----
+# ---- progress ----
 
 # The clock is moved by a hook just before a group's first lstat, and read
 # once per group after it is planned: a group finished just short of a minute

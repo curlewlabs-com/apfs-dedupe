@@ -58,7 +58,7 @@ report_error "a missing comma between items is refused" '{"groups": [{"files": [
 report_error "a member name that is not a string is refused" '{1: 2}' "expected a string at byte 1"
 report_error "a trailing comma is refused" '{"groups": [],}' "expected a string at byte 14"
 report_error "a misspelt literal is refused" '{"x": tru}' "expected a value at byte 6"
-# Python's json reads NaN and Infinity; fclones never writes them.
+# Some JSON readers take NaN and Infinity; fclones never writes them.
 report_error "NaN is refused" '{"x": NaN}' "expected a value at byte 6"
 report_error "a number with nothing after its point is refused" '{"x": 1.}' "invalid number at byte 8"
 report_error "a number with a leading zero is refused" '{"x": 01}' "expected ',' or '}' at byte 7"
@@ -190,7 +190,7 @@ report_reads "whitespace of every kind between tokens is read" \
 report_reads "the first three-byte form and a four-byte form led by F1 are read" \
     "$(printf '{"groups": [{"files": ["/\340\240\200", "/\361\200\200\200"]}]}')" \
     '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/\u0800", "/\ud8c0\udc00"]}]}'
-# Python's json.dump writes a byte of a name that is not UTF-8 this way.
+# The writer writes a byte of a name that is not UTF-8 this way.
 report_reads "a lone surrogate from U+DC80 to U+DCFF is that byte" \
     '{"groups": [{"files": ["/\udcff", "/\udc80\u00e9"]}]}' \
     '{"withheld": 0, "groups": [{"file_len": 0, "files": ["/\udcff", "/\udc80\u00e9"]}]}'
@@ -249,14 +249,14 @@ names="$names, \"$t/q\\\"uote\", \"$t/tab\\u000bv\", \"$t/u\\u2028sep\""
 assert_eq "fclones names: every name comes back as the bytes on disk" "$(cat "$d/groups.json")" \
     "{\"withheld\": 0, \"groups\": [{\"file_len\": 25, \"files\": [$names]}]}"
 
-# ---- the writer is byte for byte what Python's json.dump writes with its defaults ----
+# ---- the writer writes the form src/json.c describes, byte for byte ----
 # The names hold every character JSON escapes, the ones it writes raw, both
 # sizes of \u escape, a surrogate pair, and bytes that are not UTF-8. The
 # report gives each name once in fclones' escaping with JSON's \u escapes and
 # once with raw UTF-8, so both of the reader's paths reach the writer.
 d="$WORK/writer"
 mkdir -p "$d"
-# The expected output is what json.dump wrote for these names, and the report
+# The expected output is the shared-groups form of these names, and the report
 # what fclones' escaping gives for them, with the raw UTF-8 as printf escapes
 # to keep this file ASCII.
 {
@@ -268,9 +268,9 @@ printf '%s' '{"withheld": 0, "groups": [{"file_len": 7, "files": ["/ctl\u0001\u0
 rc=0
 "$HELPER" <"$d/report.json" >"$d/written.json" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && cmp -s "$d/written.json" "$d/expected.json"; then
-    pass "writer: the output is byte for byte json.dump's"
+    pass "writer: the output is byte for byte the form expected"
 else
-    fail "writer: the output differs from json.dump's (rc=$rc): $(cat "$d/written.json")"
+    fail "writer: the output differs from the form expected (rc=$rc): $(cat "$d/written.json")"
 fi
 
 # ---- a report larger than the reader's first buffer and lists ----
@@ -279,8 +279,8 @@ fi
 # when they move.
 d="$WORK/large"
 mkdir -p "$d"
-# The report is indented as json.dump(indent=4) writes it, and the expected
-# output is what json.dump writes with its defaults.
+# The report is indented four spaces a level, and the expected output is in
+# the shared-groups form.
 n150=$(printf '%150s' '' | tr ' ' n)
 {
     printf '{\n    "header": {\n        "stats": {\n            "redundant_file_count": 600\n        }\n    },\n    "groups": ['
@@ -393,7 +393,7 @@ shared_error "a NUL in a name is refused" '{"withheld": 1, "groups": [{"files": 
 shared_error "malformed JSON is refused" '{"withheld": 0,' "unexpected end of input at byte 15"
 
 # The file's name is any account's to choose: it is shown as a warning shows
-# a path, and named in the error as Python's OSError named it.
+# a path, and named in the error in the form src/failure.c writes.
 rc=0
 err=$(printf '{}' | "$HELPER" --shared "$d/no
 such" 2>&1 >/dev/null) || rc=$?
@@ -401,10 +401,10 @@ assert_eq "shared: a missing file is named on one line" "$rc:$err" \
     "1:error: could not read prefilter report $d/no\\nsuch: [Errno 2] No such file or directory: '$d/no\\nsuch'"
 rc=0
 err=$(printf '{}' | "$HELPER" --shared "$d" 2>&1 >/dev/null) || rc=$?
-assert_eq "shared: a directory is refused as Python's open() refused it" "$rc:$err" \
+assert_eq "shared: a directory is refused, named as an open failure names it" "$rc:$err" \
     "1:error: could not read prefilter report $d: [Errno 21] Is a directory: '$d'"
 
-# Where the Python engine stopped with a traceback, one line.
+# A report that cannot be read is one line too.
 rc=0
 err=$("$HELPER" <&- 2>&1 >/dev/null) || rc=$?
 assert_eq "report: a report that cannot be read is named on one line" "$rc:$err" \
