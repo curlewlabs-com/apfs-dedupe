@@ -437,28 +437,34 @@ rm "$STATE/hook-on" "$STATE/hook"
 
 # The clock is moved by a hook just before a group's first lstat, and read
 # once per group after it is planned: a group finished just short of a minute
-# writes nothing, one at a minute writes the line, and the next minute is
-# counted from that line, not from the start.
+# writes nothing, and one at a minute writes the line. The next minute is
+# counted from the last line, not from the start: d's line comes late, at
+# 150 s, and e, at 200 s, is past the next minute counted from the start
+# (180 s) and short of the one counted from that line (210 s), so it writes
+# nothing.
 d="$WORK/progress"
 mkdir "$d"
-for f in a1 a2 b1 b2 c1 c2 d1 d2 e1 e2; do printf same >"$d/$f"; done
+for f in a1 a2 b1 b2 c1 c2 d1 d2 e1 e2 f1 f2; do printf same >"$d/$f"; done
 report "$d/a1" "$d/gone" -- "$d/b1" "$d/b2" -- "$d/c1" "$d/c2" -- "$d/d1" "$d/d2" -- "$d/e1" "$d/e2" \
-    >"$IN"
+    -- "$d/f1" "$d/f2" >"$IN"
 printf 'lstat\n' >"$STATE/hook-on"
 cat >"$STATE/hook" <<EOF
 [ "\$1" = before ] || exit 0
 case \$4 in
     $d/b1) echo 59999999999 >"\$INJECT_STATE/clock" ;;
     $d/c1) echo 60000000000 >"\$INJECT_STATE/clock" ;;
-    $d/d1) echo 119999999999 >"\$INJECT_STATE/clock" ;;
-    $d/e1) echo 3785000000000 >"\$INJECT_STATE/clock" ;;
+    $d/d1) echo 150000000000 >"\$INJECT_STATE/clock" ;;
+    $d/e1) echo 200000000000 >"\$INJECT_STATE/clock" ;;
+    $d/f1) echo 3785000000000 >"\$INJECT_STATE/clock" ;;
 esac
 EOF
 injected "files clock"
+assert_eq "progress: status 0" "$RC" 0
 expect "$ERR" "progress: a line once a minute has passed, without a clone count in a dry-run" <<EOF
-checking 10 files in 5 groups...
-progress: 6 of 10 files checked (60%), 1 skipped, 1m00s elapsed
-progress: 10 of 10 files checked (100%), 1 skipped, 1h03m elapsed
+checking 12 files in 6 groups...
+progress: 6 of 12 files checked (50%), 1 skipped, 1m00s elapsed
+progress: 8 of 12 files checked (66%), 1 skipped, 2m30s elapsed
+progress: 12 of 12 files checked (100%), 1 skipped, 1h03m elapsed
 EOF
 rm "$STATE/hook-on" "$STATE/hook" "$STATE/clock"
 

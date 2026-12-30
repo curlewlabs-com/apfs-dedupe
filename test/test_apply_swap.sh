@@ -497,9 +497,11 @@ assert_eq "change: at the exchange, the duplicate's directory holds nothing of t
 # directory's, opened in its parent, 2 and 3 are the probe's, 4 the look at b
 # in the swap and 5 the open of b the swap copies from.
 
-changed "replaced after inspection" '"before lstat 3") rm "$T/b"; cat "$T/a" >"$T/b"'
+changed "replaced after inspection" \
+    '"before lstat 3") rm "$T/b"; cat "$T/a" >"$T/b"; stat -f %i "$T/b" >"$R/saved"'
 assert_eq "change: a file saved over the duplicate after its inspection is judged afresh, and swapped" \
-    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //')" "0:::1 files"
+    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //'):$([ -s "$R/saved" ] && [ "$(stat -f %i "$T/b")" != "$(cat "$R/saved")" ] && echo saved-then-swapped)" \
+    "0:::1 files:saved-then-swapped"
 
 changed "linked after inspection" '"before lstat 3") ln "$T/b" "$R/elsewhere"'
 assert_eq "change: a link made after inspection is found by the fresh look" \
@@ -847,7 +849,7 @@ fresh b c d
 printf '%s\n' clonefileat lstat >"$STATE/hook-on"
 injected "files clock"
 assert_eq "batch: a swap's wait starts at its exchange, not at its clone" \
-    "$RC:$(cat "$R/counts"):$(work_files)" "0:2:"
+    "$RC:$(cat "$STATE/clock"):$(cat "$R/counts"):$(work_files)" "0:250000000:2:"
 
 # Settled before the next file's inspection, so a batch does not wait out a
 # group's inspection: in the second group, the clock moves at x's inspection,
@@ -924,10 +926,12 @@ EOF
     printf '%s\n' renameatx_np proc_listpids >"$STATE/hook-on"
     injected "files procs clock"
     end_writers
-    outcome=swapped
-    if [ "$(stat -f %i "$T/c")" = "$ino" ] && grep -qx 'skip R/tree/c: open for writing by another process' "$ERR"; then
-        outcome=kept
-    fi
+    held=$(grep -cx 'skip R/tree/c: open for writing by another process' "$ERR" || true)
+    case "$([ "$(stat -f %i "$T/c")" = "$ino" ] && echo same || echo new):$held" in
+        new:0) outcome=swapped ;;
+        same:1) outcome=kept ;;
+        *) outcome="neither (inode $(stat -f %i "$T/c"), was $ino; $held skip lines)" ;;
+    esac
     assert_eq "look: made again at 300 s, not before (clock ${at%:*} ns)" "$RC:$WRITER:$outcome" \
         "0:0:${at#*:}"
     if [ "${at#*:}" = kept ]; then
