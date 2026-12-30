@@ -355,18 +355,19 @@ assert_eq "writer: one holding the duplicate open for writing keeps it, and its 
 
 # A process holding the duplicate open only for reading writes nothing, and
 # does not stop the swap.
-# The process table is the one root sees, every process readable but the
-# reader, which neither of the run's two scans, the look and the batch's,
-# can read. Without root that is accepted, and the note counts the reader
-# once.
+# The process table is the one root sees, every process readable but this
+# script's shell, which holds nothing of the tree and which neither of the
+# run's two scans, the look and the batch's, can read. The reader stays in
+# sight of both, so its descriptor is judged and found read-only. Without
+# root that is accepted, and the note counts the shell once.
 fresh
 open_writers
 mkfifo "$R/w.out"
 "$BUILT/writer" read "$T/b" <"$R/w.in" >"$R/w.out" 7>&- &
-read -r reader_pid <"$R/w.out"
+read -r _ <"$R/w.out"
 ino=$(stat -f %i "$T/b")
 : >"$STATE/as-root"
-echo "$reader_pid" >"$STATE/blind-pid"
+echo "$$" >"$STATE/blind-pid"
 injected procs
 end_writers
 assert_eq "writer: one holding the duplicate open only for reading does not stop the swap" \
