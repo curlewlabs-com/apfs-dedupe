@@ -6,9 +6,6 @@
 
 #include <stdint.h>
 
-/* How many threads should read the disk: one per efficiency core, or 1. */
-int inspect_workers(void);
-
 /* The macOS major version, such as 15 or 26, or -1 if it cannot be read. */
 int macos_major(void);
 
