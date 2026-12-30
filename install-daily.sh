@@ -607,8 +607,6 @@ if [ "$MODE" = system ]; then
     trap 'system_install_failed' EXIT
     rm -f "$PLIST"
     install_runtime
-elif launchctl bootout "$service" 2>/dev/null; then
-    wait_for_unload || exit 1
 fi
 
 mkdir -p "$(dirname -- "$PLIST")" "$(dirname -- "$LOG")"
@@ -638,6 +636,11 @@ plutil -lint "$PLIST" >/dev/null || {
     echo "error: generated plist is invalid: $PLIST" >&2
     exit 1
 }
+
+# Keep a running agent if the replacement plist did not pass lint.
+if [ "$MODE" = user ]; then
+    stop_job || exit 1
+fi
 
 # A user bootstrap outside a GUI login can wait for the next login. A
 # system bootstrap must succeed before the install is complete.
