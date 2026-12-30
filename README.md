@@ -153,7 +153,8 @@ files can't be modified in any case (they would simply error and be skipped).
   read or whose directory it cannot write are skipped, never forced: the
   summary counts them by reason, and `--verbose` names each. So is a duplicate
   whose owner, group, mode or ACL its clone did not take, as happens without
-  root for a file another account owns.
+  root for a file another account owns, and one that is not compressed when
+  its canonical is, since its clone would read as empty.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - Apply can lose a metadata edit (including changes to extended attributes,
   ACLs, and resource forks) made between the metadata copy and the swap, or

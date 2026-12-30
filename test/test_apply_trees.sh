@@ -44,6 +44,9 @@ fail() {
     printf 'FAIL: %s\n' "$1"
     FAILED=1
 }
+assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
+    if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
+}
 
 # Contents the trees' files are made from: fixed, so the snapshot's hashes
 # are, and a different line in each so the two never match.
@@ -452,6 +455,64 @@ as_they_were "read-only: a canonical 644 and a duplicate 444" 644 444
 as_they_were "read-only: a canonical 444 and a duplicate 444" 444 444
 as_they_were "read-only: a canonical 444 and a duplicate 644" 444 644
 as_they_were "read-only: a canonical 555 and a duplicate 555" 555 555
+
+# Compressed files, which hold their bytes apart from the data stream, so a
+# clone of one whose compressed flag is cleared reads as empty, and the
+# metadata copy gives the clone the duplicate's flags. Neither the walk nor
+# the inspection can make a compressed file, so the pairs are clones and
+# plain copies of one: ditto compresses a copy of generated text where it
+# can, and failing that an application's compressed file on this volume is
+# used, as test_prefilter.sh does.
+# compressed FILE: UF_COMPRESSED, 0x20 in <sys/stat.h>, is set on it.
+compressed() { [ $(($(stat -f %f "$1") & 32)) -ne 0 ]; }
+z="$WORK/compressed"
+mkdir -p "$z"
+awk 'BEGIN { for (i = 0; i < 50000; i++) printf "compress me " }' >"$z/text"
+ditto --hfsCompression "$z/text" "$z/source" 2>/dev/null || true
+if ! compressed "$z/source"; then
+    rm -f "$z/source"
+    for app in /Applications/*.app; do
+        found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
+        if [ -n "$found" ] && [ "$(stat -f %d "$found")" = "$(stat -f %d "$z")" ] \
+            && cp -c "$found" "$z/source" 2>/dev/null && compressed "$z/source"; then
+            break
+        fi
+        rm -f "$z/source"
+    done
+fi
+if [ -f "$z/source" ]; then
+    t="$z/tree"
+    mkdir -p "$t"
+    cp -c "$z/source" "$t/mixed-canonical"
+    cat "$z/source" >"$t/mixed-duplicate"
+    cp -c "$z/source" "$t/both-canonical"
+    cp -c "$z/source" "$t/both-duplicate"
+    cat "$z/source" >"$t/plain-canonical"
+    cp -c "$z/source" "$t/plain-duplicate"
+    report "$t/mixed-canonical $t/mixed-duplicate" "$t/both-canonical $t/both-duplicate" \
+        "$t/plain-canonical $t/plain-duplicate" >"$z/in"
+    for f in mixed-duplicate both-duplicate plain-duplicate; do
+        stat -f %i "$t/$f" >"$z/$f.ino"
+    done
+    rc=0
+    "$ENGINE" apply --apply --verbose --work-dir "$z/work" <"$z/in" >"$z/out" 2>"$z/err" || rc=$?
+    # inode_now NAME: "kept" if NAME is the file it was, "replaced" if not.
+    inode_now() { if [ "$(stat -f %i "$t/$1")" = "$(cat "$z/$1.ino")" ]; then echo kept; else echo replaced; fi; }
+    is_compressed() { if compressed "$t/$1"; then echo compressed; else echo plain; fi; }
+    assert_eq "compressed: a plain duplicate of a compressed canonical is left as it is, and why said" \
+        "$rc:$(inode_now mixed-duplicate):$(is_compressed mixed-duplicate):$(cmp -s "$z/source" "$t/mixed-duplicate" && echo same):$(ls -A "$z/work"):$(grep -c "^skip $t/mixed-duplicate: its canonical is compressed and it is not; skipped without cloning\$" "$z/err"):$(grep -c '^  1  not compressed, and their canonical is' "$z/out")" \
+        "0:kept:plain:same::1:1"
+    assert_eq "compressed: a compressed duplicate of a compressed canonical is cloned, still compressed" \
+        "$(inode_now both-duplicate):$(is_compressed both-duplicate):$(cmp -s "$z/source" "$t/both-duplicate" && echo same)" \
+        "replaced:compressed:same"
+    assert_eq "compressed: a compressed duplicate of a plain canonical is cloned" \
+        "$(inode_now plain-duplicate):$(cmp -s "$z/source" "$t/plain-duplicate" && echo same)" \
+        "replaced:same"
+else
+    pass "compressed: a plain duplicate of a compressed canonical is left as it is, and why said (no compressed file here; skipped)"
+    pass "compressed: a compressed duplicate of a compressed canonical is cloned, still compressed (no compressed file here; skipped)"
+    pass "compressed: a compressed duplicate of a plain canonical is cloned (no compressed file here; skipped)"
+fi
 
 # An empty quarantine record: its size is 0, and a read of capacity 0 is a
 # size query, which would hand the set a size and not the record.

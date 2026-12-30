@@ -102,6 +102,18 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
     if (!file_id_of(src_fd, &out->displaced, f)) {
         return FAILED;
     }
+    /* The plan's rule (dedupe.c), on the clone made and the duplicate open. */
+    struct stat clone;
+    if (fstat(dst_fd, &clone) != 0) {
+        *f = failure_of(errno);
+        return FAILED;
+    }
+    if ((clone.st_flags & UF_COMPRESSED) != 0 && (now.st_flags & UF_COMPRESSED) == 0) {
+        if (skip(run->skips, SKIP_COMPRESSED, dup)) {
+            fputs("its canonical is compressed and it is not; left as it is\n", stderr);
+        }
+        return SKIPPED;
+    }
     bool same;
     if (!same_content(dst_fd, src_fd, &same, f)) {
         return FAILED;

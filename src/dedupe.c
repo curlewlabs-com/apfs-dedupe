@@ -15,6 +15,9 @@
  *     nothing (no skip is counted);
  *   - it has other links, which a clone would break while the other link
  *     kept its blocks;
+ *   - its canonical is compressed and it is not: the metadata copy gives
+ *     the clone the duplicate's flags, and a clone of a compressed file
+ *     whose compressed flag is cleared reads as empty;
  *   - its extent map is the canonical's: it is a clone already, and is
  *     counted as space saved earlier;
  *   - it or its canonical is protected (see protect.c), since a clone takes
@@ -63,6 +66,12 @@ static bool clone_candidate(const struct path *dup, const struct stat *st,
             fprintf(stderr,
                     "hard-linked (%u links); cloning would break the link and reclaim nothing\n",
                     (unsigned)st->st_nlink);
+        }
+        return false;
+    }
+    if ((canonical->st_flags & UF_COMPRESSED) != 0 && (st->st_flags & UF_COMPRESSED) == 0) {
+        if (skip(skips, SKIP_COMPRESSED, dup)) {
+            fputs("its canonical is compressed and it is not; skipped without cloning\n", stderr);
         }
         return false;
     }

@@ -309,6 +309,31 @@ assert_eq "fault: setting the quarantine record on a clone lent owner-write: the
     "$RC:$(cat "$ERR"):$(stat -f %i:%Lp "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
     "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:400:$qrec:"
 
+# The swap goes by the flags of what it has open, not the inspection's: here
+# the library tells the inspection a plain duplicate is compressed, so only
+# the swap's own check, on the clone of a compressed canonical and the
+# duplicate's descriptor, leaves it as it is (test_apply_trees.sh has the
+# pairs, and how a compressed file is found).
+zsource=""
+for app in /Applications/*.app; do
+    found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
+    if [ -n "$found" ] && [ "$(stat -f %d "$found")" = "$(stat -f %d "$WORK")" ]; then
+        zsource=$found
+        break
+    fi
+done
+fresh
+if [ -n "$zsource" ] && rm -f "$T/a" && cp -c "$zsource" "$T/a" && cat "$zsource" >"$T/b"; then
+    ino=$(stat -f %i "$T/b")
+    echo "$T/b" >"$STATE/compressed"
+    injected files
+    assert_eq "compressed: the swap leaves a plain duplicate of a compressed canonical, whatever the inspection read" \
+        "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
+        "0:skip R/tree/b: its canonical is compressed and it is not; left as it is:$ino:"
+else
+    pass "compressed: the swap leaves a plain duplicate of a compressed canonical, whatever the inspection read (no compressed file here; skipped)"
+fi
+
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
 warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
