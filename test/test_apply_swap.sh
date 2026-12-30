@@ -212,6 +212,16 @@ fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
 warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
     "renameatx_np * 1 5" "unlinkat .apfsdedupe-* 3 1"
 
+# A clone that was never made is not removed: a removal tried would fail
+# here, and be reported. The probe's two removals come first in the count.
+fresh
+cp "$WORK/fault-hook" "$STATE/hook"
+printf '%s\n' "clonefileat * 1 5" "unlinkat .apfsdedupe-* 3 1" >"$STATE/fail-at"
+printf '%s\n' clonefileat unlinkat >"$STATE/hook-on"
+injected files
+assert_eq "fault: the clone: with no clone made, no removal is tried" \
+    "$RC:$(cat "$ERR"):$(cat "$STATE/seen.2" 2>/dev/null || echo 0)" "0:$EIO_B:2"
+
 # After the exchange the path holds the clone, which carries the duplicate's
 # metadata, and the original waits in the work directory.
 kept() {
@@ -435,6 +445,21 @@ assert_eq "change: a duplicate made immutable after inspection is found before t
     "$RC:$(cat "$ERR"):$(work_files)" \
     "0:skip R/tree/b: immutable or undeletable; skipped without cloning:"
 
+# Linked after inspection and held open for writing: the candidate check on
+# the fresh look comes before the writer check, so the link is the reason.
+fresh
+open_writers
+mkfifo "$R/w.out"
+"$BUILT/writer" hold "$T/b" <"$R/w.in" >"$R/w.out" 7>&- &
+read -r _ <"$R/w.out"
+printf '[ "$1 $2 $3" = "before lstat 3" ] && ln "%s" "%s"\nexit 0\n' "$T/b" "$R/elsewhere" >"$STATE/hook"
+echo lstat >"$STATE/hook-on"
+injected files
+end_writers
+assert_eq "change: linked after inspection and held, the link is the reason given" \
+    "$RC:$(cat "$ERR")" \
+    "0:skip R/tree/b: hard-linked (2 links); cloning would break the link and reclaim nothing"
+
 changed "the canonical locked" '"before lstat 4") chflags uchg "$T/a"'
 assert_eq "change: a canonical made immutable after inspection stops the swap before the clone" \
     "$RC:$(cat "$ERR"):$(work_files)" \
@@ -545,12 +570,17 @@ AS_ROOT='[ "$1 $2 $3" = "after flock 1" ] && echo 0 >"$INJECT_STATE/euid" && : >
 # it unwritten, the duplicates after it are not tried, the report names the
 # process, and the run exits 71. The process turns unreadable at c's fresh
 # look, after b's swap, and the clock moves there, so d finds the batch due.
+# The test holds d open for writing throughout, so the look saw it held;
+# once the run has stopped, d is reported as not tried, not as in use. The
+# test holds it itself because a second process waiting on the writers' fifo
+# can miss its end of file and never leave.
 fresh b c d
 open_writers
 printf 'idle' >"$R/idle"
 mkfifo "$R/w.out"
 "$BUILT/writer" read "$R/idle" <"$R/w.in" >"$R/w.out" 7>&- &
 read -r idle_pid <"$R/w.out"
+exec 8>>"$T/d"
 {
     echo "$AS_ROOT"
     nth after "$T/c" 2 "echo $idle_pid >'$STATE/blind-pid'; echo 250000000 >'$STATE/clock'"
@@ -559,6 +589,7 @@ read -r idle_pid <"$R/w.out"
 printf '%s\n' flock lstat >"$STATE/hook-on"
 ino=$(stat -f %i "$T/b")
 injected "files procs clock"
+exec 8>&-
 end_writers
 assert_eq "unreliable: as root, a process the batch's scan cannot read stops the run with 71" \
     "$RC:$(cat "$ERR")" \
@@ -611,6 +642,21 @@ assert_eq "unreliable: a process list that fails stops the run with 71, and says
     "$RC:$(grep -c '^warning: R/tree/b: the original was put back, and processes could not be checked' "$ERR"):$(sed -n '2p' "$OUT.raw" | sed -n '/^warning: a scan/p' | wc -l | tr -d ' '):$(grep -x '  could not list processes: Cannot allocate memory' "$OUT")" \
     "71:1:0:  could not list processes: Cannot allocate memory"
 
+# Once the run has stopped, the look is not made again when it comes due:
+# the clock passes 300 s at b's exchange and process lists fail from there,
+# so c finds the look due, settles the batch first, whose scan fails, and
+# makes no look: only that one scan warns.
+fresh b c
+cat >"$STATE/hook" <<EOF
+[ "\$1 \$2 \$3" = "after renameatx_np 1" ] && echo 12 >"$STATE/list-errno" && echo 300000000000 >"$STATE/clock"
+exit 0
+EOF
+echo renameatx_np >"$STATE/hook-on"
+injected "files procs clock"
+assert_eq "unreliable: once stopped, the look is not made again when due" \
+    "$RC:$(grep -c '^warning: a scan for open files could not be relied on' "$ERR"):$(grep -c '^skip R/tree/c: not swapped: the run stopped replacing files$' "$ERR")" \
+    "71:1:1"
+
 # ---- the bounds of a batch ----
 
 # Settled once its oldest swap has waited a quarter of a second, before the
@@ -629,6 +675,20 @@ for at in 249999999:2 250000000:0; do
     assert_eq "batch: settled when its oldest swap has waited 250 ms (clock ${at%:*} ns)" \
         "$RC:$(cat "$R/counts"):$(work_files)" "0:${at#*:}:"
 done
+
+# A swap's wait starts at its exchange, not when the swap began: the clock
+# moves during b's clone, and c's swap still joins b's batch, so d's fresh
+# look finds both pending.
+fresh b c d
+{
+    printf '[ "$1 $2 $3" = "after clonefileat 1" ] && echo 250000000 >"%s/clock"\n' "$STATE"
+    nth before "$T/d" 2 "ls -A '$W' | wc -l | tr -d ' ' >>'$R/counts'"
+    echo "exit 0"
+} >"$STATE/hook"
+printf '%s\n' clonefileat lstat >"$STATE/hook-on"
+injected "files clock"
+assert_eq "batch: a swap's wait starts at its exchange, not at its clone" \
+    "$RC:$(cat "$R/counts"):$(work_files)" "0:2:"
 
 # Settled before the next file's inspection, so a batch does not wait out a
 # group's inspection: in the second group, the clock moves at x's inspection,
