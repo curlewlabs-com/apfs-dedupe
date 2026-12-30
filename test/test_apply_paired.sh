@@ -51,11 +51,13 @@ head -c 5000 /dev/urandom >"$WORK/small"
 # stamp FILE [MODE]: FILE's modification and creation times, fixed so the two
 # trees get the same, and MODE if given. A file the swap copies metadata from
 # gets times unlike any other's, so a clone that kept the canonical's shows.
+# A modification time set earlier than the creation time moves the creation
+# time back to it, so the earlier time, set first, becomes the creation time.
 STAMP=0
 stamp() {
     STAMP=$((STAMP + 1))
+    touch -t "2023010$((1 + STAMP % 9))0405.$((10 + STAMP % 50))" "$1"
     touch -t "20240102030$((STAMP % 10)).$((10 + STAMP % 50))" "$1"
-    SetFile -d "01/0$((1 + STAMP % 9))/2023 04:05:$((10 + STAMP % 50))" "$1"
     if [ $# -gt 1 ]; then chmod "$2" "$1"; fi
 }
 
@@ -190,10 +192,10 @@ scenario_many() {
         cat "$WORK/small" >"$t/d$i"
         files="$files $t/d$i"
     done
-    # shellcheck disable=SC2086  # one argument per file
-    touch -t 202401020304.05 $files
+    # shellcheck disable=SC2086  # one argument per file, as stamp sets times
+    touch -t 202301020405.06 $files
     # shellcheck disable=SC2086
-    SetFile -d "01/02/2023 04:05:06" $files
+    touch -t 202401020304.05 $files
     report "$files" >"$1/in"
 }
 

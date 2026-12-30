@@ -97,8 +97,10 @@ chmod 640 "$m/dup"
 xattr -w user.note DUPVAL "$m/dup"
 chmod +a "everyone allow read" "$m/dup"
 chflags hidden "$m/dup"
+# The earlier time, set first, becomes the creation time: a modification
+# time earlier than the creation time moves the creation time back to it.
+touch -t 199901010102.03 "$m/dup"
 touch -t 200001020304.05 "$m/dup"
-SetFile -d "01/01/1999 01:02:03" "$m/dup" 2>/dev/null || touch -t 199901010102.03 "$m/dup"
 # The clone takes the duplicate's place, so everything about the duplicate
 # but its bytes must come with it, the creation time included, which the copy
 # itself does not carry.
