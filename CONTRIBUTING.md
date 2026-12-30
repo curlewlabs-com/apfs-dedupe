@@ -22,7 +22,6 @@ make WERROR=-Werror                          # the engine, with every compiler w
 make format-check                            # the C sources against .clang-format
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
 sh test/test.sh release                      # the same, on the -O2 engine users run
-pip install -r requirements-dev.txt && mypy  # strict type check of lib/
 ```
 
 `make format` rewrites the C sources in the style `.clang-format` sets, with
@@ -36,24 +35,13 @@ says how. A test that needs a system call to fail adds a library under
 
 CI also runs the checks every Curlew Labs repository shares
 ([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)), among them
-shellcheck, shfmt, ruff, prettier and strict pyright, under this repository's `pyproject.toml`
-and `.editorconfig`.
+shellcheck, shfmt and prettier, with shfmt reading `.editorconfig`.
 
-`test/test.sh` also runs `test/test_prefilter.sh`, which covers the clone-id
-prefilter, `test/test_report.sh`, which covers how the engine's reader takes
-`fclones`' report and the prefilter's shared file, `test/test_apply.sh`,
-which covers what the engine's dry-run plans, leaves alone and counts,
-`test/test_apply_start.sh`, which covers the checks the engine's apply makes
-before its first swap, `test/test_file_ops.sh`, which covers the file
-operations a swap is made of, `test/test_apply_trees.sh`, which applies the
-engine to trees it really changes and requires what it prints and the tree
-it leaves, and `test/test_apply_swap.sh`, which covers the engine's swaps
-with a call failing at each step, writers arriving at each moment, scans
-that cannot be relied on, and the bounds of a batch.
-The integration test needs **macOS 15+** (it exercises real `clonefile` /
-`CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), Python
-3.12 or newer as `python3` (`brew install python`), and Apple's Command Line
-Tools (`xcode-select --install`). The type checks run anywhere.
+`test/test.sh` also runs the `test/test_*.sh` scripts beside it, and each
+script's header says what it covers. The integration test needs **macOS 15+**
+(it exercises real `clonefile` / `CLONE_NOFOLLOW_ANY`), `fclones` on `PATH`
+(`brew install fclones`), and Apple's Command Line Tools
+(`xcode-select --install`).
 
 ## Conventions
 
@@ -63,17 +51,16 @@ Tools (`xcode-select --install`). The type checks run anywhere.
   test.
 - **Pin dependencies exactly.** A GitHub Action is pinned to its release's
   commit SHA with the version beside it, since a tag can be moved, and tools
-  are pinned to exact versions (`requirements-dev.txt`), so a
-  resolver cannot silently move them. Match that when adding any. That
-  includes the Rust release CI builds `fclones` with, and `fclones` itself
+  are pinned to exact versions, so a resolver cannot silently move them.
+  Match that when adding any. That includes the Rust release CI builds
+  `fclones` with, and `fclones` itself
   (`cargo install fclones --version <version> --locked`). Renovate proposes
   updates to these pins; the `# renovate:` comment above an inline pin tells
   it what the literal is, so a new inline pin needs one.
-- **Comments explain _why_, not _what_.** `lib/apply.py` brands path strings as
-  `FullPath` vs `Basename` (`NewType`s that mypy and pyright enforce in strict
-  mode) so a
-  directory-relative component cannot be passed where a resolvable path belongs;
-  keep new path handling within that scheme.
+- **Comments explain _why_, not _what_.**
+- **File operations stay fd-anchored.** Each step of a swap after the parent
+  directory's open works on a name in a directory descriptor, never on a path
+  resolved again (`src/file_ops.h`); keep new file handling within that.
 - **Safe by default stays the default.** Dry-run is the default; cloning or
   replacing any file stays gated behind `--apply` and the existing safety
   checks. `fclones`' hash cache is the tool's working state: any run writes it
