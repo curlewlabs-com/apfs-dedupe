@@ -126,8 +126,10 @@ void settle_due(struct swaps *s) {
 bool refuses(struct swaps *s, const struct path *dup, const struct stat *st) {
     uint64_t now = monotonic_ns();
     if (now >= s->next_look_ns) {
-        /* The look takes seconds, and pending swaps would wait it out, so it is made with nothing
-         * pending. */
+        /*
+         * The look takes seconds, and pending swaps would wait it out, so it
+         * is made with nothing pending.
+         */
         flush(s);
         if (!swaps_stopped(s)) {
             scan_and_settle(s, true);
