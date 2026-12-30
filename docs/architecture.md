@@ -12,21 +12,21 @@ and consumes its JSON report. The value this project adds is entirely in the
 
 `apfs-dedupe.sh` and `install-daily.sh` are shell. Each step they hand to the
 engine is its own process: a subcommand of the compiled engine,
-`lib/apfs-dedupe-engine`, or the Python module `lib/apply.py` with the modules
-it loads.
+`lib/apfs-dedupe-engine`.
 
-The compiled engine's source is in `src/`, one file per subcommand plus the
-helpers they share, in C17 with Apple's clang and nothing but the system
-libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
-that is not on APFS, for the wrapper and, at install time, the installer.
+The engine's source is in `src/`, in C17 with Apple's clang and nothing but
+the system libraries; `src/main.c` dispatches the subcommands.
+`require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope that is not
+on APFS, for the wrapper and, at install time, the installer.
 `with-cache-lock` and `clear-cache` (`src/cache_lock.c`) hold and clear
 `fclones`' hash cache, for the wrapper and the uninstall, and `prefilter`
 (`src/prefilter.c`, with `src/bulk.c`, `src/exclude.c`, `src/scopes.c` and
 `src/walk.c`) chooses what `fclones` is given to hash, both as described under
 [Re-runs](#re-runs-hashing-only-what-changed). `apply` (`src/apply.c`) is the
-apply, a port of `lib/apply.py` that prints what it prints for the same
-report and leaves the same tree: without `--apply` the plan, and with it the
-checks an apply starts with, the work directory (`src/work_dir.c`) and the
+apply. It reads the report (`src/report.c`), inspects each file
+(`src/inspect.c`) and decides which duplicates to leave as they are
+(`src/dedupe.c`); without `--apply` it prints the plan, and with it it makes
+the checks an apply starts with, the work directory (`src/work_dir.c`) and the
 writer probe (`src/writer_scan.c`) among them, then the swaps
 (`src/swap.c`, `src/swaps.c`) as [Concurrent writers](#concurrent-writers)
 describes; the wrapper runs it. The engine reads no file beside
@@ -49,10 +49,10 @@ stopping, so a newer compiler with a new warning cannot stop an install; CI
 builds with `make WERROR=-Werror`, and the test build always makes every
 warning an error.
 
-Each `make` target compiles everything every time it runs, which takes about a
-second at this size and leaves no object files or header dependencies to track.
-It also means a build is never older than its source, which the scripts rely
-on. Before they run the engine (`lib/engine.sh`), they check that it is there
+`make` and `make test-build` compile everything every time they run, which
+leaves no object files or header dependencies to track. It also means a
+build is never older than its source, which the scripts rely on. Before they
+run the engine (`lib/engine.sh`), they check that it is there
 and, in a checkout with `src/` beside them, that none of its build's inputs, the
 `Makefile` and the `.c` and `.h` files under `src/`, is newer than it (a
 `.DS_Store` or an editor's backup file there does not count): after a
@@ -143,8 +143,8 @@ the test writes and the headers of the libraries it loads.
 ## The apply, and why it differs from `fclones dedupe`
 
 For each duplicate `dup` that should become a clone of the group's first file
-`canonical`, the engine (`lib/apply.py`) opens a file descriptor for `dup`'s
-parent directory and works relative to it - see
+`canonical`, the engine opens a file descriptor for `dup`'s parent directory
+(`src/dedupe.c`) and works relative to it - see
 [Symlink-safe, fd-anchored apply](#4-symlink-safe-fd-anchored-apply) for why
 every step is fd-relative rather than path-based:
 
@@ -160,10 +160,10 @@ compare(work:tmp, dirfd:dup)                              # if the original pass
 unlinkat(work:tmp)                                        # if the original passes settlement checks
 ```
 
-`work` is a private directory under the scan scope. The engine owns the order
-above. The [native bindings](../lib/apfs_syscalls.py) own fd-relative file
-operations, and the [writer scan](../lib/writer_scan.py) owns process inspection
-and the startup probe. See
+`work` is a private directory under the scan scope (`src/work_dir.c`).
+`src/swap.c` owns the order above, `src/file_ops.c` the fd-relative file
+operations, and `src/writer_scan.c` process inspection and the startup probe.
+See
 [Concurrent writers](#concurrent-writers) for why the checks follow the swap.
 
 Three properties fall out of this ordering that `fclones dedupe` does not have on
@@ -273,10 +273,10 @@ bytes cloned into a file they own. The temp name is unguessable as a final layer
 of defense.
 
 The fd-relative calls take a bare directory-relative component, while the clone
-source and every diagnostic take a path that resolves on its own. The engine
-brands these as distinct types (`Basename` vs `FullPath`) so strict mypy and pyright
-(run in CI) reject passing - or logging - one where the other belongs, keeping
-that safety-relevant distinction from silently drifting.
+source takes a path that resolves on its own. In `src/file_ops.c` a component
+is a `const char *` passed beside the descriptor it is relative to, and a path
+is a `struct path` (`src/path.h`), so the compiler objects to passing one where
+the other belongs.
 
 `CLONE_NOFOLLOW_ANY` is also the binding OS-version floor. Apple's
 `<sys/clonefile.h>` first defines it in **macOS 15**; releases 11-14 have
@@ -284,9 +284,9 @@ that safety-relevant distinction from silently drifting.
 follows the symlink). So `--apply` requires macOS 15+ - enforced both by the
 shell wrapper as a fast precheck and, authoritatively, by the engine's apply
 itself (`start_apply` in `src/apply.c`), since the engine is independently
-runnable as root. Dry-run uses none of these primitives and so works on any macOS version
-(the floor gates `--apply` only); the tool is macOS-only regardless, since it is
-built on APFS `clonefile`.
+runnable as root. Dry-run uses none of these primitives, so only `--apply`
+checks the version; macOS 15 is also the oldest release the tool is built and
+tested on.
 
 ## Why we re-verify content before clobbering
 
@@ -311,9 +311,7 @@ any moment. The swap and the checks that follow reduce that risk.
 holes. A write or a replacement landing between the two is overwritten with old bytes,
 which matters most for a `git` checkout replacing a tracked file. And a process holding
 the file open across the rename keeps writing to an unlinked inode, for as long as it
-keeps the file open. Under a torture test, a writer timed to hit the gap lost its
-update on about a third of attempts against the compare-and-rename apply. That figure
-measures the test, not normal use, but the loss is real and it is silent.
+keeps the file open. Either loss is silent.
 
 **Why nothing simpler closes it.** Advisory locks (`flock`, `O_EXLOCK`) bind only
 writers that take them, and `git` does not. `chflags uchg` blocks our own swap too, and
@@ -378,22 +376,20 @@ kept: a writer seen on it, a scan that could not be relied on, or a change. See
 [Safety](../README.md#safety) for the metadata and hard-link races these checks
 can miss.
 
-**Batching.** A scan costs tens of milliseconds from Python, and a first run over a
-large tree can swap millions of files, so one scan per file could add a day. Swaps
-settle in batches instead, bounded in count (each holds a directory fd, and launchd's
-default limit is low) and in time. The time bound is what keeps the unverified window
-short. The run checks both bounds before each duplicate and before it takes each
-file's inspection, so a batch settles once its time is up whether or not another
-swap follows, but only between steps: the one in progress can add its length. That
-is a duplicate's own steps, its clone and byte compares above all, which for a large
-file can take longer than the bound, or a wait for inspection. With threaded
-inspection, the first result from a worker's chunk waits for that whole chunk.
-The look before a swap adds nothing, since the batch is settled before it. All of
-that bounds when settlement starts; the settlement itself then compares each swap's
-bytes in turn, so in a batch of large files the last swap also waits for the
-compares before it. The time bound also sets the cost: a run that is steadily
-swapping settles several times a second, so on a large tree the scan is a noticeable
-share of the apply, about a tenth in one profile of a 4.7M-file run.
+**Batching.** A scan reads the descriptors of every process on the machine, and a
+first run over a large tree can swap millions of files, so swaps settle in batches
+rather than one scan each, bounded in count (each holds a directory fd, and
+launchd's default limit is low) and in time. The time bound is what keeps the
+unverified window short. The run checks both bounds before each duplicate and before
+it takes each file's inspection, so a batch settles once its time is up whether or
+not another swap follows, but only between steps: the one in progress can add its
+length. That is a duplicate's own steps, its clone and byte compares above all,
+which for a large file can take longer than the bound, or one file's inspection. The
+look before a swap adds nothing, since the batch is settled before it. All of that
+bounds when settlement starts; the settlement itself then compares each swap's bytes
+in turn, so in a batch of large files the last swap also waits for the compares
+before it. The time bound also sets the cost: a run that is steadily swapping
+settles several times a second.
 
 **Writable mappings.** A process can map a file, close the descriptor, and keep
 writing, which a descriptor scan cannot see. Walking every process's memory map takes
@@ -405,18 +401,18 @@ file mapped writable after one look, with its descriptor closed, goes unseen unt
 the next (see What remains). Private mappings count too: separating them gains
 little and the only cost is leaving an in-use file for another night.
 
-**Reported blind spots.** The structs `libproc` returns are parsed by offset,
-and a layout change in a future macOS could make the scan report nothing. Apply
-refuses to run if its startup writer-scan probe fails. The mapping probe closes its
-file descriptor so descriptor detection cannot mask a broken map walk.
-Without root other users' processes cannot be read at all, and refusing would
-make per-user runs useless, so a run without root proceeds past any process it
-could not read, whoever owns it, and the summary states how many. Otherwise a scan
-cannot be relied on: one that could not list the processes read none of them, the
-run's own user's included, so its empty answer is no evidence that nothing is open,
-whoever runs it; and as root every process should be readable, so one that is not
-may hold any file. The map walk of a process counts as unread unless it ends where
-the kernel says the map ends or the process has gone.
+**Reported blind spots.** The structs `libproc` returns are read as the SDK the
+engine was built with lays them out, and a layout change in a future macOS could
+make the scan report nothing. Apply refuses to run if its startup writer-scan probe
+fails. The mapping probe closes its file descriptor so descriptor detection cannot
+mask a broken map walk. Without root other users' processes cannot be read at all,
+and refusing would make per-user runs useless, so a run without root proceeds past
+any process it could not read, whoever owns it, and the summary states how many.
+Otherwise a scan cannot be relied on: one that could not list the processes read
+none of them, the run's own user's included, so its empty answer is no evidence that
+nothing is open, whoever runs it; and as root every process should be readable, so
+one that is not may hold any file. The map walk of a process counts as unread unless
+it ends where the kernel says the map ends or the process has gone.
 
 The first scan that cannot be relied on, whether the look before a swap or the
 scan made for a batch, ends swapping for the run. A look has nothing pending; the
@@ -432,8 +428,9 @@ reason, or the processes up to its reporting limit, and points to the per-file
 warnings rather than saying what was or was not lost.
 
 A run that stopped swapping still prints its summary, then exits with status
-71 (`EX_OSERR` in `sysexits.h`) where a run that did not stop exits 0, so
-a caller that reads only the status can tell the two apart. `apfs-dedupe.sh`
+71 (`EX_OSERR` in `sysexits.h`) where a run that did not stop, and failed in
+nothing else, exits 0, so a caller that reads only the status can tell the two
+apart. `apfs-dedupe.sh`
 passes it on as it does any engine failure, without the snapshot advice. The
 scheduled job has no restart rule, so launchd records the status and the next
 attempt is the next scheduled run. A run without root that listed the processes
@@ -465,11 +462,10 @@ group.
 **One thread, because more would buy little.** The calls wait on the kernel, and a
 scheduled run is a background job, which macOS holds back far more than threads could
 make up for; the priority stays, because a nightly job the user does not notice is
-worth more than a shorter one. Inspecting on threads would shorten such a run by
-minutes at night, for more processor time and memory and for threads in a program that
-replaces files. An inspection is a function of one path that shares nothing, so the
-question can be reopened if numbers from real runs say otherwise. `lib/apply.py` read
-ahead on a thread per efficiency core.
+worth more than a shorter one. Inspecting on threads would cost more processor time
+and memory, and put threads in a program that replaces files. An inspection is a
+function of one path that shares nothing, so the question can be reopened if numbers
+from real runs say otherwise.
 
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.
@@ -510,9 +506,9 @@ is why re-running over an already-deduped tree is cheap whatever the file sizes.
 "Unknown" - map nothing, clone normally - covers an empty file and any extent the kernel
 will not map: a transparently compressed (decmpfs) file whose bytes live in an xattr
 rather than the data fork (`ENOTSUP`), a SIP-protected file, `ERANGE`, etc. That
-fail-safe is why the check is safe to run in a dry-run and on every macOS version: it is
-`fcntl`-only - it never `read()`s, so it will not fault a dataless iCloud file down from
-the cloud - opens read-only, and falls back to "clone normally" on any error.
+fail-safe is why the check is safe to run in a dry-run: it is `fcntl`-only - it never
+`read()`s, so it will not fault a dataless iCloud file down from the cloud - opens
+read-only, and falls back to "clone normally" on any error.
 
 The space the recognized clones represent is reported on its own line -
 `already saved by earlier clones: <allocated> allocated (<logical> logical) across <n> files`
@@ -579,7 +575,7 @@ account and of root, wherever links lead. A cache reached some other way, or one
 this account cannot see (under a home it cannot enter), is not recognised; a
 cache is throwaway by nature, which is why the first scope is kept out of it.
 `fclones` also locks the cache's database when it opens it, so of two runs at
-once the second used to fail outright. The wrapper starts the cached `fclones`
+once the second would fail outright. The wrapper starts the cached `fclones`
 through the engine's `with-cache-lock`, which takes an exclusive `flock` on the
 cache directory and then becomes `fclones` by `exec`, so the lock is on a descriptor
 `fclones` itself holds and lasts exactly as long as the database is open. A run
@@ -601,23 +597,23 @@ and never removes or replaces the directory, and why the hand clearing above
 leaves it too.
 
 **The prefilter (`src/prefilter.c`; `--no-prefilter` turns it off).** Before
-`fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which
-returns a directory's metadata in a few calls without reading any file, and reads
-each file's clone id (`ATTR_CMNEXT_CLONEID`) and clone count
-(`ATTR_CMNEXT_CLONE_REFCNT`). The clone id names the data stream a file's extents
-belong to. `clonefile(2)` gives the clone its source's stream, and any change to
-either file moves the changed one to a new stream: `test/test_prefilter.sh` checks
-a block rewritten with the same bytes or other bytes, an append, a truncate and
-regrow, an extend with a hole, a write through a mapping, and a punched hole, on
-both the clone and the source. So regular files of the same size with the same
-clone id on one device read the same extents, and their bytes are equal without
-being read; `getattrlist(2)` documents the id for exactly this ("files that are
-pure clones of each other"). The prefilter gives `fclones` one file of each such
-set and holds the rest back; the engine (`merge_shared`) adds them to the group
-that file lands in, or makes them a group of their own. They then go through
-`dedupe_group` like any other duplicate: mapped, and in `--apply` byte-compared
-before any change. So a wrong grouping could only make the dry-run plan wrong or
-cost a skip, never change a file.
+`fclones` runs, the wrapper runs the engine's `prefilter`. It lists the scope with
+`getattrlistbulk(2)` (`src/bulk.c`), which returns a directory's metadata in a few
+calls without reading any file, and reads each file's clone id
+(`ATTR_CMNEXT_CLONEID`) and clone count (`ATTR_CMNEXT_CLONE_REFCNT`). The clone id
+names the data stream a file's extents belong to. `clonefile(2)` gives the clone its
+source's stream, and any change to either file moves the changed one to a new
+stream: `test/test_prefilter.sh` checks a block rewritten with the same bytes or
+other bytes, an append, a truncate and regrow, an extend with a hole, a write
+through a mapping, and a punched hole, on both the clone and the source. So regular
+files of the same size with the same clone id on one device read the same extents,
+and their bytes are equal without being read; `getattrlist(2)` documents the id for
+exactly this ("files that are pure clones of each other"). The prefilter gives
+`fclones` one file of each such set and holds the rest back; the apply's reader
+(`src/report.c`) adds them to the group that file lands in, or makes them a group of
+their own. They then go through `dedupe_group` like any other duplicate: mapped, and
+in `--apply` byte-compared before any change. So a wrong grouping could only make
+the dry-run plan wrong or cost a skip, never change a file.
 
 `ATTR_CMNEXT_PRIVATESIZE` is not used: it counts bytes a snapshot still holds as
 shared, so a file can report no private bytes while no other file shares a block
@@ -650,25 +646,25 @@ in `**` matches, so a file named, say, `target` under `--exclude '**/target/**'`
 is left out of the scan; that only skips a file.
 
 `fclones` is given directories wherever it can be: a directory whose subtree holds
-no withheld file goes as the directory, which `fclones` walks as it always did,
-and only the directories on the way to a withheld file are split into their files
-and subdirectories. Each path `fclones` reads on `--stdin` costs it two `stat`
-calls on one thread, so a list of every file was slower than the hashing it saved
+no withheld file goes as the directory, which `fclones` walks itself, and only
+the directories on the way to a withheld file are split into their files and
+subdirectories. Each path `fclones` reads on `--stdin` costs it two `stat` calls
+on one thread, so a list of every file costs more than the hashing it saves
 (about a minute for a million paths). When nothing is withheld the prefilter
 writes no list at all and the scan is the plain `fclones` walk.
 
 What the prefilter cannot list or describe it hands to `fclones` as a directory,
-which `fclones` walks itself as before: a directory it cannot open (so the
-permission note is unchanged), one holding a name a line of `--stdin` cannot carry
-(a newline or carriage return, or a name that is not UTF-8), one whose listing
-holds a record that does not fit the layout asked for, one holding an entry the
-listing reports an error for or no type, and a dataless one. Such an entry,
-offered by its own path, would be a root of `fclones`' walk, which `fclones`
-treats unlike the same entry met inside one: it follows a symlink it is handed
-on `--stdin` and scans what is behind it.
-If it cannot run at all (status 3: an unreadable `--min` or scope, an `--exclude`
-in syntax it does not read, a scope whose own path a line of `--stdin` cannot
-carry, or scopes that overlap) or fails, the scan is the plain `fclones` walk.
+which `fclones` walks itself: a directory it cannot open (so `fclones` meets the
+denial, and the permission note counts it), one holding a name a line of `--stdin`
+cannot carry (a newline or carriage return, or a name that is not UTF-8), one whose
+listing holds a record that does not fit the layout asked for, one holding an entry
+the listing reports an error for or no type, and a dataless one. Such an entry,
+offered by its own path, would be a root of `fclones`' walk, which `fclones` treats
+unlike the same entry met inside one: it follows a symlink it is handed on `--stdin`
+and scans what is behind it. If the prefilter cannot run at all (status 3: an
+unreadable `--min` or scope, an `--exclude` in syntax it does not read, a scope
+whose own path a line of `--stdin` cannot carry, or scopes that overlap) or fails,
+the scan is the plain `fclones` walk.
 
 Scopes overlap when they are one directory, or one inside another, under any
 spelling: the same text nested, a different case on a case-insensitive volume, or
@@ -687,7 +683,10 @@ the spellings apart select other files than `fclones` does from the scopes as
 given.
 
 The listing runs on one thread. What it saves is the reading of every withheld
-file.
+file. The prefilter keeps a record of every clone candidate in memory until it
+has written the withheld sets, and the apply keeps those sets in memory until it
+has merged them into the report, so memory grows with the number of files that
+already share storage.
 
 ## Reclaim accounting
 
@@ -739,7 +738,7 @@ Documents`), third-party File Providers (`~/Library/CloudStorage`), and Photos
   reading, and reading a dataless file faults it back down from the cloud, so
   scanning these roots could silently re-download gigabytes of deliberately-evicted
   content - in a dry-run too, since the scan is `fclones`'. They are kept out of
-  the scan unless `--include-cloud` is passed, and `lib/apply.py` additionally
+  the scan unless `--include-cloud` is passed, and the apply (`src/dedupe.c`)
   skips any dataless file that still reaches it (a cached or standalone run). The
   download happens at scan time, so a scan-level exclude - not merely an apply-time
   skip - is what actually prevents it.
@@ -863,16 +862,16 @@ retried with the same command.
 
 ## Bounding the scheduled-run log
 
-The principle that shapes the rest of the tool decides this too: **lean on the
-OS's proven, trusted primitives wherever they reach, and write our own code only
-where they can't.** `apfs-dedupe` already delegates detection to `fclones` and
-scheduling to launchd rather than reimplement either; log rotation is the same
-call. A scheduled run (see `install-daily.sh`) has launchd redirect the job's
-stdout and stderr to a single append-only log. The earlier phases that cut
-_per-run_ volume - skipping already-cloned files, summarizing instead of streaming
-a line per file - do not bound the _total_: a once-a-day append still grows without
-limit. The two install modes bound it differently, because the trusted primitive
-reaches one and not the other.
+The principle that shapes the rest of the tool decides this too: **lean on the OS's
+proven, trusted primitives wherever they reach, and write our own code only where
+they can't.** `apfs-dedupe` already delegates detection to `fclones` and scheduling
+to launchd rather than reimplement either; log rotation is the same call. A
+scheduled run (see `install-daily.sh`) has launchd redirect the job's stdout and
+stderr to a single append-only log. What cuts _per-run_ volume - skipping
+already-cloned files, summarizing instead of streaming a line per file - does not
+bound the _total_: a once-a-day append still grows without limit. The two install
+modes bound it differently, because the trusted primitive reaches one and not the
+other.
 
 **System daemon -> `newsyslog`.** macOS ships a log rotator that runs as root on its
 own schedule and reads `/etc/newsyslog.d/*`. For the all-users daemon this is the
