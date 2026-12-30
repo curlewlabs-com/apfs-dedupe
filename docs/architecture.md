@@ -350,7 +350,10 @@ process holding it open for writing: the recorded state shows only writes
 already made, and that descriptor can write after the rollback. It keeps the
 clone too whenever the scan could not be relied on (below): a scan that could
 not list processes read none of them, and the process a root scan could not
-read may be the one holding the clone. Otherwise, if the clone's recorded
+read may be the one holding the clone. It keeps the clone as well after the
+bytes differed, whatever its recorded state says: the compare cannot tell which
+file was written, and a write to the clone through a mapping reaches its
+`mtime` as late as one to the original. Otherwise, if the clone's recorded
 inode, mtime and size still match, the engine removes its name. That can
 discard changes already made to the clone, and it makes later writes
 unreachable for a writer that scan did not find: a descriptor opened after the

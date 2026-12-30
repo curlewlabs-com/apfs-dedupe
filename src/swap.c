@@ -38,7 +38,10 @@
  *     path was written after the swap, left as written.
  *   - Otherwise, while the path still holds the clone, sampled again just
  *     before, the original is put back, and the clone is removed only if the
- *     scan can be relied on, saw no writer on it, and it is unchanged.
+ *     scan can be relied on, saw no writer on it, and it is unchanged. After
+ *     the bytes differed the clone is kept whatever its id says: the compare
+ *     cannot tell which side was written, and a write to the clone through a
+ *     mapping reaches its modification time late too.
  *   - Whatever is neither removed nor put back stays in the work directory,
  *     with a warning that says why and names it.
  *
@@ -323,6 +326,7 @@ static bool settle_steps(struct swap_run *run, const struct pending_swap *p,
             return false;
         }
     }
+    bool differed = compared && !original_clean;
     if (original_clean) {
         if (unlinkat(run->work_fd, p->tmp_name, 0) != 0) {
             *f = failure_named(errno, p->tmp_name, strlen(p->tmp_name));
@@ -380,7 +384,7 @@ static bool settle_steps(struct swap_run *run, const struct pending_swap *p,
      * would take those writes with it.
      */
     bool clone_clean = false;
-    if (reliable && !clone_held &&
+    if (reliable && !clone_held && !differed &&
         !is_file(run->work_fd, p->tmp_name, &p->clone, &clone_clean, f)) {
         return false;
     }
@@ -394,8 +398,12 @@ static bool settle_steps(struct swap_run *run, const struct pending_swap *p,
         }
         return true;
     }
-    keep(run, p,
-         &(struct why){"the original was put back, and ", "the clone", clone_held, reliable, NULL});
+    struct why why = {"the original was put back, and ", "the clone", clone_held, reliable, NULL};
+    if (differed && !clone_held) {
+        why = (struct why){"the original was put back, and its bytes and the clone's differed",
+                           NULL, false, false, NULL};
+    }
+    keep(run, p, &why);
     return true;
 }
 

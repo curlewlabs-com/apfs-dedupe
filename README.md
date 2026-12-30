@@ -182,7 +182,8 @@ What the apply does:
   original or leave it in the work directory for recovery. Restoring it keeps
   the clone in the work directory, with a warning, when that scan found a
   process holding the clone open for writing or could not be relied on (see
-  below). Otherwise it can discard changes to the clone if its recorded file
+  below), or when the data forks differed, since either file may hold the
+  write. Otherwise it can discard changes to the clone if its recorded file
   state still matches, or unlink it while a writer that scan did not find
   still uses it: one that opened it after the scan, one in a process a run
   without root could not read, or one writing through a

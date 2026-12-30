@@ -535,14 +535,29 @@ assert_eq "change: a save during settlement stays at the path, and the original 
 skip R/tree/b: the path changed during settlement, and the original was kept:NEW:a"
 kept_named "change: a save during settlement"
 
-# The bytes of the original changed in place after the exchange with its
-# inode, size and modification time as they were, so only the compare can
-# see it; the test checks that the id was kept.
+# The original's bytes changed in place after the exchange with its inode,
+# size and modification time as they were, so only the compare can see it;
+# the test checks that the id was kept. The compare cannot say which side
+# was written, so the original is put back and the clone kept and named.
 changed "the original's bytes, its id unchanged" \
     '"after renameatx_np 1") f=$(echo "$W"/.apfsdedupe-*); stat -f "%i %Fm %z" "$f" >"$R/id.before"; touch -r "$f" "$R/when"; printf NEW | dd of="$f" conv=notrunc 2>/dev/null; touch -m -r "$R/when" "$f"; stat -f "%i %Fm %z" "$f" >"$R/id.after"'
-assert_eq "change: bytes changed with the id kept are found by the compare and put back" \
-    "$RC:$(cat "$ERR"):$(head -c 3 "$T/b"):$(work_files):$(cmp -s "$R/id.before" "$R/id.after" && echo same-id)" \
-    "0:skip R/tree/b: changed or held open during the swap; restored:NEW::same-id"
+assert_eq "change: bytes changed with the id kept are found by the compare and put back, the clone kept" \
+    "$RC:$(cat "$ERR"):$(head -c 3 "$T/b"):$(content "$W"/.apfsdedupe-*):$(cmp -s "$R/id.before" "$R/id.after" && echo same-id)" \
+    "0:warning: R/tree/b: the original was put back, and its bytes and the clone's differed. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the original was put back, and its bytes and the clone's differed:NEW:a:same-id"
+kept_named "change: bytes changed with the id kept"
+
+# The same on the clone's side: a write to the path, which holds the clone,
+# with its modification time put back. The original goes back to the path,
+# and the written clone stays in the work directory, since a write through a
+# mapping made after the swap reaches the modification time late too.
+changed "the clone's bytes, its id unchanged" \
+    '"after renameatx_np 1") stat -f "%i %Fm %z" "$T/b" >"$R/id.before"; touch -r "$T/b" "$R/when"; printf NEW | dd of="$T/b" conv=notrunc 2>/dev/null; touch -m -r "$R/when" "$T/b"; stat -f "%i %Fm %z" "$T/b" >"$R/id.after"'
+assert_eq "change: the clone's bytes changed with its id kept: the original is put back, the written clone kept" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(head -c 3 "$W"/.apfsdedupe-* 2>/dev/null):$(cmp -s "$R/id.before" "$R/id.after" && echo same-id)" \
+    "0:warning: R/tree/b: the original was put back, and its bytes and the clone's differed. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.
+skip R/tree/b: the original was put back, and its bytes and the clone's differed:a:NEW:same-id"
+kept_named "change: the clone's bytes changed with its id kept"
 
 # ---- faults in putting a swap back ----
 
