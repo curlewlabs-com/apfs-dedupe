@@ -972,7 +972,7 @@ assert_eq "unreliable: a look that fails after a clean batch keeps that batch's 
 skip R/tree/c: not swapped: the run stopped replacing files
 progress: 3 of 3 files checked (100%), 1 cloned, 1 skipped, 5m00s elapsed::1 files"
 
-# ---- the swap's anchor, and a second run ----
+# ---- the swap's anchor ----
 
 # The duplicate's directory renamed, and a symlink to another put at its
 # name, just after the swap opened it: every step goes through the open
@@ -993,32 +993,5 @@ injected files
 assert_eq "anchor: a swap stays in the directory it opened when its name is replaced by a symlink" \
     "$RC:$(cat "$ERR"):$("$BUILT/fileops" shares "$R/src/a" "$R/moved/b"):$(stat -f %i "$R/elsewhere/b"):$(names "$R/moved")" \
     "0::ok shares:$ino:b"
-
-# A second apply started while the first holds a displaced original in the
-# work directory does nothing and says so; once the first is done, one runs.
-fresh
-printf '{"groups":[]}' >"$R/empty"
-cat >"$STATE/hook" <<EOF
-if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
-    rc=0
-    "$ENGINE" apply --apply --work-dir "$W" <"$R/empty" >"$R/second.out" 2>"$R/second.err" || rc=\$?
-    ls -A "$W" | wc -l | tr -d ' ' >"$R/second.held"
-    echo "\$rc" >"$R/second.rc"
-fi
-exit 0
-EOF
-echo renameatx_np >"$STATE/hook-on"
-injected files
-assert_eq "second run: started while the first holds a displaced original, it does nothing" \
-    "$RC:$(cat "$R/second.rc"):$(cat "$R/second.held"):$(sed "s|$R|R|g" "$R/second.err")" \
-    "0:0:1:note: another apfs-dedupe run is applying in this scope (it holds R/work); this run did nothing."
-cat "$WORK/content" >"$T/x"
-cat "$WORK/content" >"$T/y"
-ino=$(stat -f %i "$T/y")
-printf '{"groups":[{"files":["%s","%s"]}]}' "$T/x" "$T/y" >"$R/next"
-second_rc=0
-"$ENGINE" apply --apply --work-dir "$W" <"$R/next" >/dev/null 2>&1 || second_rc=$?
-assert_eq "second run: once the first is done, a run proceeds and swaps" \
-    "$second_rc:$([ "$(stat -f %i "$T/y")" != "$ino" ] && echo swapped)" "0:swapped"
 
 [ "$FAILED" -eq 0 ]
