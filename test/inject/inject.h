@@ -19,9 +19,16 @@
  * loaded, each one's reads of its own state files go through the other's
  * replaced open and read, so a case that counts those two calls with another
  * library loaded counts the state reads as well. The script runs with
- * the engine's environment less its DYLD_ variables, INJECT_STATE included,
- * and stdio on /dev/null, and the call waits for it. A script that does not exit 0 stops the engine
+ * the engine's environment, INJECT_STATE included, and stdio on /dev/null,
+ * and the call waits for it. A script that does not exit 0 stops the engine
  * with abort(), so a hook whose action failed cannot let a test pass.
+ *
+ * The libraries are the engine's alone: each removes DYLD_INSERT_LIBRARIES
+ * from the environment as it starts, so no program the engine starts or
+ * becomes, a hook's shell included, loads them. With System Integrity
+ * Protection on, /bin/sh would drop the variable anyway; with it off, a
+ * shell given a library and INJECT_STATE makes its own calls into the
+ * library, and is killed.
  *
  * The bound, for every library: the file alarm, a number of seconds, is read
  * once as the library starts, and the engine gets SIGALRM, which ends it,
@@ -131,6 +138,7 @@ static inline bool state_number(const char *name, long long *value) {
 
 __attribute__((constructor)) static void inject_start(void) {
     inject_started = true;
+    unsetenv("DYLD_INSERT_LIBRARIES");
     long long seconds;
     if (state_number("alarm", &seconds)) {
         alarm((unsigned)seconds);
@@ -162,21 +170,6 @@ static inline void run_hook(const char *when, const char *function, unsigned lon
     char count[32];
     snprintf(count, sizeof count, "%lu", n);
 
-    size_t vars = 0;
-    while (environ[vars] != NULL) {
-        vars++;
-    }
-    char **env = calloc(vars + 1, sizeof *env);
-    if (env == NULL) {
-        abort();
-    }
-    size_t kept = 0;
-    for (size_t i = 0; i < vars; i++) {
-        if (strncmp(environ[i], "DYLD_", 5) != 0) {
-            env[kept++] = environ[i];
-        }
-    }
-
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
@@ -189,12 +182,11 @@ static inline void run_hook(const char *when, const char *function, unsigned lon
     char *argv[] = {"sh", script, (char *)when, (char *)function, count, (char *)name, NULL};
     pid_t pid;
     int status;
-    if (posix_spawn(&pid, "/bin/sh", &actions, NULL, argv, env) != 0 ||
+    if (posix_spawn(&pid, "/bin/sh", &actions, NULL, argv, environ) != 0 ||
         waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         hook_failed(when, function, count);
     }
     posix_spawn_file_actions_destroy(&actions);
-    free(env);
     *running = false;
 }
 

@@ -5,10 +5,13 @@
  *
  * dyld reads the __interpose section of an inserted library and sends the
  * engine's calls to the second function to the first instead. The engine is
- * built as it always is; nothing in it knows about this file.
+ * built as it always is; nothing in it knows about this file. It reads no
+ * state; inject.h is here for what every library does as it starts.
  */
 #include <errno.h>
 #include <sys/mount.h>
+
+#include "inject.h"
 
 static int statfs_eio(const char *path, struct statfs *buf) {
     (void)path;

@@ -115,7 +115,9 @@ the far side of the protected binary, as `/usr/bin/env DYLD_INSERT_LIBRARIES=...
 named as the command does. With SIP off the variable passes through, so no test
 may depend on its being removed: a library is loaded only by the command a test
 means it for, and a test must pass whether or not the variable would have
-reached anything else.
+reached anything else. The libraries keep to that themselves: each removes the
+variable as it starts (`test/inject/inject.h`), so nothing the engine starts or
+becomes loads one.
 
 A library reaches only calls the engine makes into a system library, not
 functions inside the engine, so a test names its moment by the call underneath
