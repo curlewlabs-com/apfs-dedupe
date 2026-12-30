@@ -75,6 +75,7 @@ dirfd = open(dirname(dup), O_NOFOLLOW_ANY)        # no symlink in any component
 clonefileat(canonical -> work:tmp)                # shared extents; CLONE_NOFOLLOW_ANY
 compare(tmp, dup)                                  # current bytes still match
 fcopyfile(dup_fd -> tmp_fd, COPYFILE_METADATA)    # dup's mode/owner/times/xattrs/ACLs
+acl_set_fd_np(tmp_fd, dup's ACL)                  # whole, with the entries it inherited
 fsetattrlist(tmp_fd, ATTR_CMN_CRTIME)             # dup's creation time, which that leaves out
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP) # atomic: dup's path is never absent
 scan for writers                                  # after the swap, once per batch
@@ -82,7 +83,8 @@ compare(displaced original, clone)                # if the original passes check
 unlink(work:tmp)                                  # if the original passes settlement checks
 ```
 
-That `fcopyfile(COPYFILE_METADATA)` is what carries ACLs across; the
+That `fcopyfile(COPYFILE_METADATA)`, with the ACL set whole after it, is what
+carries ACLs across; the
 atomic swap keeps the live path present. If a crash interrupts a pending swap
 while both files are still present, the displaced file remains in the work
 directory. `work` is private and inside the scan scope, so temporary files stay
@@ -129,8 +131,8 @@ files can't be modified in any case (they would simply error and be skipped).
   names each. A duplicate whose ACL denies changing attributes to the user
   running the apply is skipped as well and counted as protected, since its
   clone could not be given the duplicate's own times, and so is a duplicate
-  whose owner, group or mode its clone did not take, as happens without root
-  for a file another account owns.
+  whose owner, group, mode or ACL its clone did not take, as happens without
+  root for a file another account owns.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - Apply can lose a metadata edit (including changes to extended attributes,
   ACLs, and resource forks) made between the metadata copy and the swap, or

@@ -215,7 +215,7 @@ fault "setting the creation time, refused" 0 \
 # for a protection.
 assert_eq "fault: setting the creation time, refused: counted as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)"
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 fault "setting the creation time" 0 \
     "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
     "fsetattrlist */.apfsdedupe-* 2 5"
@@ -237,7 +237,7 @@ injected files
 assert_eq "fault: the clone's group not set: counted as protected, and the duplicate left as it is" \
     "$RC:$(cat "$ERR"):$(stat -f '%i %Sg' "$T/b"):$(work_files):$(sed -n '/^skipped:/,$p' "$OUT")" \
     "0:skip R/tree/b: its owner, group or mode could not be given to its clone (an apply run as root can); left as it is:$ino $grp::skipped: 1 files
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)"
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 
 # The same for the mode: a duplicate whose mode is not its canonical's, with
 # the calls fcopyfile sets a mode through, fchmod and fchmodx_np, failing.
@@ -251,6 +251,21 @@ injected files
 assert_eq "fault: the clone's mode not set: counted as protected, and the duplicate left as it is" \
     "$RC:$(cat "$ERR"):$(stat -f '%i %Lp' "$T/b"):$(work_files)" \
     "0:skip R/tree/b: its owner, group or mode could not be given to its clone (an apply run as root can); left as it is:$ino 600:"
+
+# The duplicate's ACL is set on the clone whole after the metadata copy,
+# which carries only the entries not marked inherited. With that write
+# failing, the clone's ACL read back has the duplicate's own entry but not
+# the one marked inherited, so the duplicate is left as it is, counted as
+# protected.
+fresh
+chmod +ai "everyone allow write" "$T/b"
+ino=$(stat -f %i "$T/b")
+echo 1 >"$STATE/acl_set_fd_np-errno"
+injected files
+# shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
+assert_eq "fault: the clone's ACL not set: counted as protected, and the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(ls -le "$T/b" | sed 1d | tr '\n' ';'):$(work_files)" \
+    "0:skip R/tree/b: its ACL could not be given to its clone; left as it is:$ino: 0: group:everyone allow read; 1: group:everyone inherited allow write;:"
 
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B

@@ -30,7 +30,7 @@
  * A failure at any step skips the duplicate under the kind its errno gives,
  * and a creation time refused by an ACL entry just copied onto the clone
  * skips it as protected, as does a clone that did not take the duplicate's
- * owner, group and permission bits, read back after the copy. The skip is
+ * owner, group, permission bits and ACL, read back after the copy. The skip is
  * counted before the unused clone is removed; a clone that cannot be removed
  * gets a warning naming it, whatever the verbosity, and one already gone is
  * no failure.
@@ -80,7 +80,8 @@ enum open_outcome {
     SKIPPED,      /* a skip was counted */
     FAILED,       /* a call failed */
     TIMES_DENIED, /* the creation time was refused */
-    OWNER_DENIED  /* the clone did not take the owner, group or mode */
+    OWNER_DENIED, /* the clone did not take the owner, group or mode */
+    ACL_DENIED    /* the clone did not take the ACL */
 };
 
 static enum open_outcome check_and_copy(struct swap_run *run, const struct path *canonical,
@@ -128,9 +129,11 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
     }
     /*
      * fcopyfile reports success when it could not set the owner, group or
-     * mode, as for a duplicate of another owner in a run without root. Flags,
-     * ACL entries and extended attributes are not read back: flags differ
-     * rightly between a duplicate and a clone of its canonical.
+     * mode, as for a duplicate of another owner in a run without root, and
+     * the ACL's write is not checked as it is made (file_ops.c). Flags and
+     * extended attributes are not read back: flags differ rightly between a
+     * duplicate and a clone of its canonical, and fcopyfile replaces the
+     * clone's extended attributes with the duplicate's.
      */
     struct stat from, to;
     if (fstat(src_fd, &from) != 0 || fstat(dst_fd, &to) != 0) {
@@ -140,6 +143,13 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
     if (from.st_uid != to.st_uid || from.st_gid != to.st_gid ||
         (from.st_mode & ALLPERMS) != (to.st_mode & ALLPERMS)) {
         return OWNER_DENIED;
+    }
+    bool same_entries;
+    if (!same_acl(src_fd, dst_fd, &same_entries, f)) {
+        return FAILED;
+    }
+    if (!same_entries) {
+        return ACL_DENIED;
     }
     if (!file_id_of(dst_fd, &out->clone, f)) {
         return FAILED;
@@ -237,6 +247,11 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
             fputs("its owner, group or mode could not be given to its clone (an apply run as root "
                   "can); left as it is\n",
                   stderr);
+        }
+        return false;
+    case ACL_DENIED:
+        if (skip(run->skips, SKIP_PROTECTED, dup)) {
+            fputs("its ACL could not be given to its clone; left as it is\n", stderr);
         }
         return false;
     case FAILED:

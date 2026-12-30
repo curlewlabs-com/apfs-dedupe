@@ -44,11 +44,16 @@ bool clone_into(const struct path *canonical, int work_fd, const char *name, str
 
 /*
  * Gives DST_FD the metadata of SRC_FD: mode, owner, flags, times,
- * extended attributes and ACL, and then the creation time. Sets *TIMES_DENIED
+ * extended attributes and ACL, and then the creation time. The owner, group,
+ * mode and ACL can be left unset with true returned, so a caller reads them
+ * back. Sets *TIMES_DENIED
  * when it fails because setting the creation time was refused, which is how
  * an ACL entry just copied onto DST that denies changing its attributes shows.
  */
 bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f);
+
+/* Sets *SAME to whether the files open on A and B have the same ACL, or both have none. */
+bool same_acl(int a, int b, bool *same, struct failure *f);
 
 /* Exchanges FROM_NAME in FROM_DIRFD with TO_NAME in TO_DIRFD, atomically. */
 bool exchange(int from_dirfd, const char *from_name, int to_dirfd, const char *to_name,

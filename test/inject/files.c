@@ -5,10 +5,10 @@
  *
  * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
  * readdir, fgetattrlist, fsetattrlist, fcopyfile, fchown, fchmodx_np,
- * fchmod, clonefileat, renameatx_np, acl_get_fd_np. fchown, fchmodx_np and
- * fchmod are the calls fcopyfile makes to set a file's owner, group and
- * mode (fchmodx_np sets the group and the mode as well as the ACL), and it
- * reports success whether or not they worked.
+ * fchmod, clonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np. fchown,
+ * fchmodx_np and fchmod are the calls fcopyfile makes to set a file's owner,
+ * group and mode (fchmodx_np sets the group and the mode as well as the
+ * ACL), and it reports success whether or not they worked.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -402,6 +402,20 @@ static acl_t acl_get_fd_np_as_set(int fd, acl_type_t type) {
     return acl;
 }
 
+static unsigned long acl_set_fd_np_calls;
+static int acl_set_fd_np_as_set(int fd, acl_t acl, acl_type_t type) {
+    if (passing()) {
+        return acl_set_fd_np(fd, acl, type);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result =
+        FAIL_OR(begin(&c, "acl_set_fd_np", fd_name(fd, name), &acl_set_fd_np_calls, &error), error,
+                acl_set_fd_np(fd, acl, type));
+    return end(&c, result);
+}
+
 #define INTERPOSE(replacement, replacee)                                                           \
     __attribute__((used, section("__DATA,__interpose"))) static const struct {                     \
         const void *with;                                                                          \
@@ -426,3 +440,4 @@ INTERPOSE(fchmod_as_set, fchmod);
 INTERPOSE(clonefileat_as_set, clonefileat);
 INTERPOSE(renameatx_np_as_set, renameatx_np);
 INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);
+INTERPOSE(acl_set_fd_np_as_set, acl_set_fd_np);

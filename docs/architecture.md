@@ -153,6 +153,7 @@ dirfd = open(dirname(dup), O_NOFOLLOW_ANY | O_DIRECTORY)  # no symlink in any co
 clonefileat(canonical -> work:tmp, CLONE_NOFOLLOW_ANY)    # tmp = shared extents
 compare(tmp, dup)                                         # current bytes still match
 fcopyfile(open(dirfd:dup) -> open(work:tmp), COPYFILE_METADATA)   # dup's own metadata
+acl_set_fd_np(work:tmp, acl_get_fd_np(dirfd:dup))         # and its whole ACL
 fsetattrlist(work:tmp, ATTR_CMN_CRTIME)                   # and its creation time
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP)         # atomic exchange
 scan for writers                                          # once per batch
@@ -189,8 +190,15 @@ for settlement checks and possible rollback.
 duplicate's own (owner, mode, times, and - the part the other tools drop - its
 ACL). macOS `fcopyfile(3)` with `COPYFILE_METADATA` (`= COPYFILE_ACL | COPYFILE_STAT
 | COPYFILE_XATTR`, no `COPYFILE_DATA`) copies metadata between the open file
-descriptors before the swap. This carries the ACL without copying the data fork.
-See [Safety](../README.md#safety) for edits that can arrive after the copy.
+descriptors before the swap, without copying the data fork. Of the ACL it
+copies only the entries not marked inherited, and keeps the destination's
+inherited ones, as for a copy that belongs to its new directory. The clone is
+made in the work directory, which has no ACL, so an entry the duplicate
+inherited from its own directory would be lost. The engine then sets the
+duplicate's ACL on the clone whole with `acl_set_fd_np(3)`, inherited entries
+and their marks included, and a duplicate with no ACL leaves its clone with
+none. See [Safety](../README.md#safety) for edits that can arrive after the
+copy.
 
 `COPYFILE_STAT` carries the access and modification times but not the creation
 time, which the clone has from the canonical. The engine reads the duplicate's
@@ -206,11 +214,13 @@ entry.
 `fcopyfile` reports success even when it could not set the clone's owner,
 group or mode: a run without root cannot give a file another account's
 ownership, or a group the user is not in. So after the copy the engine reads
-the owner, the group and the permission bits of both files back, and a clone
-that differs in any of them is not swapped in; the duplicate is skipped and
-counted as protected, and a run as root, which can set them, replaces it.
-Flags, ACL entries and extended attributes are not read back, since flags
-rightly differ between a duplicate and a clone of its canonical.
+the owner, the group, the permission bits and the ACL of both files back, and
+a clone that differs in any of them is not swapped in; the duplicate is
+skipped and counted as protected. A run as root, which can set the owner and
+group, replaces such a duplicate. Flags and extended attributes are not read
+back: flags rightly differ between a duplicate and a clone of its canonical,
+and `fcopyfile` replaces the clone's extended attributes with the
+duplicate's.
 
 ### 3. Fail-safe
 

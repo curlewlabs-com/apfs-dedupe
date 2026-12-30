@@ -112,6 +112,23 @@ scenario_metadata() {
     report "$t/a $t/b $t/c $t/sub/deeper/d" "$t/s1 $t/s2" >"$1/in"
 }
 
+# A duplicate in a directory whose files inherit an entry from it, with that
+# entry beside one set on the file itself, and a duplicate with no ACL beside
+# a canonical with entries of both kinds. The clones are made in the work
+# directory, which has no ACL, so the copy is all that can give a clone an
+# entry, inherited or not.
+scenario_acl() {
+    t=$1/tree
+    mkdir -p "$t/shared"
+    chmod +a "everyone allow read,file_inherit" "$t/shared"
+    put "$t/shared/a" big
+    chmod +a "user:daemon allow read" "$t/shared/a"
+    put "$t/shared/b" big
+    chmod +a "user:nobody allow read" "$t/shared/b"
+    put "$t/plain" big
+    report "$t/shared/a $t/shared/b $t/plain" >"$1/in"
+}
+
 scenario_skips() {
     t=$1/tree
     put "$t/a" big
@@ -299,6 +316,28 @@ checking 6 files in 2 groups...
 EOF
 applied "metadata, a second run over a tree already done" metadata 2 --verbose
 
+# b keeps its own entry and the one it inherited, marked inherited, and none
+# of a's; plain is given none of a's entries of either kind.
+cat >"$WORK/want.out" <<'EOF'
+cloned ROOT/tree/shared/a -> ROOT/tree/shared/b  (1.1 MiB allocated (1.1 MiB logical))
+cloned ROOT/tree/shared/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
+reclaimed: 2.3 MiB allocated (2.3 MiB logical) across 2 files
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 3 files in 1 groups...
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=4 size=128
+'tree/plain' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164593.000000000 birth=1672805113.000000000 content=e1a72679ce255525 share=s1
+'tree/shared' d mode=755 uid=U gid=G flags=0 links=4 size=128 acl=!#acl 1;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow,file_inherit:read;
+'tree/shared/a' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164471.000000000 birth=1672632311.000000000 acl=!#acl 1;user:FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000001:daemon:1:allow:read;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow,inherited:read; content=e1a72679ce255525 share=s1
+'tree/shared/b' f mode=644 uid=U gid=G flags=0 links=1 size=1200000 mtime=1704164532.000000000 birth=1672718712.000000000 acl=!#acl 1;user:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:allow:read;group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow,inherited:read; content=e1a72679ce255525 share=s1
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "ACLs: inherited entries kept, and none given to a duplicate that had none" acl 1 --verbose
+
 cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
 reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
@@ -307,7 +346,7 @@ skipped: 10 files
   1  reached through a symlinked path component
   1  hard-linked elsewhere (a clone would break the link)
   2  changed between the scan and the clone
-  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
   1  could not be examined
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
 note: not running as root, so N processes could not be read to check for open files.
@@ -357,7 +396,7 @@ skipped: 10 files
   1  reached through a symlinked path component
   1  hard-linked elsewhere (a clone would break the link)
   2  changed between the scan and the clone
-  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  3  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
   1  could not be examined
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
   re-run with --verbose to list every skipped file
@@ -373,7 +412,7 @@ cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/s1 -> ROOT/tree/s2  (8.0 KiB allocated (4.9 KiB logical))
 reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
 skipped: 1 files
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
 note: not running as root, so N processes could not be read to check for open files.
       A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
 EOF
@@ -416,7 +455,7 @@ cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))
 reclaimed: 1.1 MiB allocated (1.1 MiB logical) across 1 files
 skipped: 2 files
   1  reached through a symlinked path component
-  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
 note: not running as root, so N processes could not be read to check for open files.
       A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
 EOF

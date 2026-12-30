@@ -27,8 +27,8 @@ static const char *const LABELS[SKIP_KINDS] = {
     [SKIP_DATALESS] = "cloud-evicted (a clone would re-download them)",
     [SKIP_PROTECTED] = ("protected: immutable, append-only or undeletable, or an ACL entry "
                         "denies deleting them or changing their attributes, they or their "
-                        "canonical, or their owner, group or mode could not be given to a clone "
-                        "(left as they are)"),
+                        "canonical, or their owner, group, mode or ACL could not be given to a "
+                        "clone (left as they are)"),
     [SKIP_UNREADABLE] = "could not be examined",
     [SKIP_KEPT] = ("could not be settled or cleaned up (kept in the work directory, see the "
                    "warnings above)"),

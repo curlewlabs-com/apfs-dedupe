@@ -15,7 +15,13 @@
  * set, and renameatx_np name nothing.
  *
  * The metadata copy: fcopyfile carries the mode, owner, flags, the access and
- * modification times, the extended attributes and the ACL, but not the
+ * modification times and the extended attributes. Of the ACL it carries only
+ * the entries not marked inherited, keeping the destination's inherited ones,
+ * and the clone, made in the work directory, has none: so the source's ACL is
+ * then set on the clone whole, inherited entries and their marks included.
+ * Whether that took is not judged here: the clone's ACL is read back, as its
+ * owner, group and mode are (swap.c), which also catches an fcopyfile that
+ * reported success for writes it could not make. fcopyfile does not carry the
  * creation time, and a clone starts with its source's. So the creation time
  * is read from the source and set on the clone afterwards: a modification
  * time set earlier than the creation time moves the creation time back to
@@ -36,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/acl.h>
 #include <sys/attr.h>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
@@ -99,6 +106,14 @@ struct crtime_record {
 bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f) {
     *times_denied = false;
     if (fcopyfile(src_fd, dst_fd, NULL, COPYFILE_METADATA) != 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    acl_t acl = acl_get_fd_np(src_fd, ACL_TYPE_EXTENDED);
+    if (acl != NULL) {
+        (void)acl_set_fd_np(dst_fd, acl, ACL_TYPE_EXTENDED);
+        acl_free(acl);
+    } else if (errno != ENOENT) {
         *f = failure_of(errno);
         return false;
     }
@@ -176,6 +191,46 @@ bool same_content(int a, int b, bool *same, struct failure *f) {
             return true;
         }
     }
+}
+
+/* Reads FD's ACL into *BYTES and *SIZE, in its external form, or NULL and 0 if it has none. */
+static bool acl_bytes(int fd, char **bytes, ssize_t *size, struct failure *f) {
+    *bytes = NULL;
+    *size = 0;
+    acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    if (acl == NULL) {
+        if (errno == ENOENT) {
+            return true;
+        }
+        *f = failure_of(errno);
+        return false;
+    }
+    *size = acl_size(acl);
+    bool ok = *size >= 0;
+    if (ok) {
+        *bytes = alloc_array((size_t)*size, 1);
+        ok = acl_copy_ext_native(*bytes, acl, *size) == *size;
+    }
+    if (!ok) {
+        *f = failure_of(errno);
+    }
+    acl_free(acl);
+    return ok;
+}
+
+bool same_acl(int a, int b, bool *same, struct failure *f) {
+    char *bytes_a, *bytes_b;
+    ssize_t size_a, size_b;
+    if (!acl_bytes(a, &bytes_a, &size_a, f)) {
+        free(bytes_a);
+        return false;
+    }
+    bool ok = acl_bytes(b, &bytes_b, &size_b, f);
+    *same =
+        ok && size_a == size_b && (size_a == 0 || memcmp(bytes_a, bytes_b, (size_t)size_a) == 0);
+    free(bytes_b);
+    free(bytes_a);
+    return ok;
 }
 
 static void id_from(const struct stat *st, struct file_id *id) {

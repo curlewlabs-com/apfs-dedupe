@@ -218,7 +218,7 @@ skipped: 7 files
   1  unreadable (privacy protection or permissions)
   1  reached through a symlinked path component
   1  hard-linked elsewhere (a clone would break the link)
-  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
   2  could not be examined
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
 EOF
@@ -241,7 +241,7 @@ skipped: 7 files
   1  unreadable (privacy protection or permissions)
   1  reached through a symlinked path component
   1  hard-linked elsewhere (a clone would break the link)
-  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
   2  could not be examined
   to include privacy-protected folders (Desktop, Documents, Downloads, ...), run apfs-dedupe yourself from a terminal with Full Disk Access; a scheduled run cannot reach them
   re-run with --verbose to list every skipped file
@@ -259,7 +259,7 @@ assert_eq "canonical: missing, a directory, immutable: status 0" "$RC" 0
 expect "$OUT" "canonical: the plan clones nothing, and counts what it left" <<EOF
 would reclaim: 0.0 B allocated (0.0 B logical) across 0 files
 skipped: 3 files
-  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group or mode could not be given to a clone (left as they are)
+  2  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)
   1  could not be examined
 EOF
 expect "$ERR" "canonical: a missing one ends its group; an immutable one protects each duplicate" <<EOF
