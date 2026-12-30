@@ -445,8 +445,8 @@ make up for; the priority stays, because a nightly job the user does not notice 
 worth more than a shorter one. Inspecting on threads would shorten such a run by
 minutes at night, for more processor time and memory and for threads in a program that
 replaces files. An inspection is a function of one path that shares nothing, so the
-question can be reopened if numbers from real runs say otherwise. `lib/apply.py`, which
-the tests still compare the engine with, reads ahead on a thread per efficiency core.
+question can be reopened if numbers from real runs say otherwise. `lib/apply.py` read
+ahead on a thread per efficiency core.
 
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.

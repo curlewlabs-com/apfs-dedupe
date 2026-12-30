@@ -39,19 +39,17 @@ CI also runs the checks every Curlew Labs repository shares
 shellcheck, shfmt, ruff, prettier and strict pyright, under this repository's `pyproject.toml`
 and `.editorconfig`.
 
-`test/test.sh` also runs `test/test_concurrent_writers.py`, which races the apply
-against real writers, `test/test_inspect.py`, which covers the threaded
-inspection, `test/test_prefilter.sh`, which covers the clone-id prefilter, and
-`test/test_report.sh`, which covers how the engine's reader takes `fclones`'
-report and the prefilter's shared file, `test/test_apply.sh`, which checks
-the engine's dry-run against `lib/apply.py`, `test/test_apply_start.sh`,
-which covers the checks the engine's apply makes before its first swap,
-`test/test_file_ops.sh`, which covers the file operations a swap is made of,
-`test/test_apply_trees.sh`, which applies the engine to trees it really
-changes and requires what it prints and the tree it leaves, and
-`test/test_apply_swap.sh`, which covers the engine's swaps with a call
-failing at each step, writers arriving at each moment, scans that cannot be
-relied on, and the bounds of a batch.
+`test/test.sh` also runs `test/test_prefilter.sh`, which covers the clone-id
+prefilter, `test/test_report.sh`, which covers how the engine's reader takes
+`fclones`' report and the prefilter's shared file, `test/test_apply.sh`,
+which covers what the engine's dry-run plans, leaves alone and counts,
+`test/test_apply_start.sh`, which covers the checks the engine's apply makes
+before its first swap, `test/test_file_ops.sh`, which covers the file
+operations a swap is made of, `test/test_apply_trees.sh`, which applies the
+engine to trees it really changes and requires what it prints and the tree
+it leaves, and `test/test_apply_swap.sh`, which covers the engine's swaps
+with a call failing at each step, writers arriving at each moment, scans
+that cannot be relied on, and the bounds of a batch.
 The integration test needs **macOS 15+** (it exercises real `clonefile` /
 `CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), Python
 3.12 or newer as `python3` (`brew install python`), and Apple's Command Line

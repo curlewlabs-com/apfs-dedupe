@@ -2064,12 +2064,6 @@ if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" >/dev/null
 if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" --no-cache >/dev/null 2>&1 \
     && [ -s "$d/argv" ] && ! grep -qxF -- '--cache' "$d/argv"; then pass "cache: --no-cache runs the pinned scanner without --cache"; else fail "cache: --no-cache did not run the pinned scanner without --cache"; fi
 
-# ---- the apply never destroys a concurrent write ----
-# Python rather than shell: the gaps are microseconds wide, so these cases wrap the
-# engine's own swap and scan to place a real writer in them.
-if ! python3 "$HERE/test_concurrent_writers.py"; then FAILED=1; fi
-if ! python3 "$HERE/test_inspect.py"; then FAILED=1; fi
-
 # ---- which files the prefilter withholds from fclones, and why that is safe ----
 if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT/fs_probe"; then FAILED=1; fi
 

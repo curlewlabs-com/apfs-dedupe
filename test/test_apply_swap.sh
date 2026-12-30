@@ -3,8 +3,7 @@
 # run, in the cases that need a library from test/inject: a call that fails
 # at each step of one swap and of its settlement, writers that arrive at each
 # moment a swap has, scans that cannot be relied on, and the bounds of a
-# batch. test_apply_paired.sh covers the cases that need no injection,
-# against lib/apply.py.
+# batch. test_apply_trees.sh covers the cases that need no injection.
 #
 # A swap displaces a user's file, so each case guards a way it could lose
 # what the file held: a failure that leaves the duplicate changed or a file
@@ -200,9 +199,18 @@ fault "reading the creation time" 0 "0:$EIO_B" "fgetattrlist */tree/b 1 5"
 fault "setting the creation time, refused" 0 \
     "0:skip R/tree/b: [Errno 13] cannot set the creation time: Permission denied; left as it is" \
     "fsetattrlist */.apfsdedupe-* 2 13"
+# A refusal is the ACL case, counted as protected since Full Disk Access is no
+# remedy for it; any other failure keeps its ordinary count rather than pass
+# for a protection.
+assert_eq "fault: setting the creation time, refused: counted as protected" \
+    "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
 fault "setting the creation time" 0 \
     "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
     "fsetattrlist */.apfsdedupe-* 2 5"
+assert_eq "fault: setting the creation time: counted as not examined, not as protected" \
+    "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
+  1  could not be examined"
 fault "the duplicate's id" 0 "0:$EIO_B" "fstat */tree/b 6 5"
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
@@ -319,6 +327,29 @@ end_writers
 assert_eq "writer: one mapping the duplicate writable, its descriptor closed, keeps it" \
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
     "0:skip R/tree/b: open for writing by another process:$ino:NEW:"
+
+# The look finds a writer by the file's inode, so it has to be the inode the
+# path holds when the swap is made, not the one inspected: here b is saved
+# again after its inspection (lstat call 2), before the look, and the new
+# file mapped writable with its descriptor closed.
+fresh
+open_writers
+cat >"$STATE/hook" <<EOF
+R='$R'
+if [ "\$1 \$2 \$3" = "after lstat 2" ]; then
+    rm "$T/b"
+    cat "$WORK/content" >"$T/b"
+    . "$WORK/start" scribble "$T/b"
+    stat -f %i "$T/b" >"$R/saved"
+fi
+exit 0
+EOF
+echo lstat >"$STATE/hook-on"
+injected files
+end_writers
+assert_eq "writer: one mapping a file saved over the duplicate after its inspection keeps it, and its write lands" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: open for writing by another process:$(cat "$R/saved"):NEW:"
 
 # One that opens the duplicate after the look, just before the exchange,
 # holds the original: the swap is put back, and its write lands at the path.
@@ -460,6 +491,16 @@ assert_eq "change: a duplicate made immutable after the swap's look is left as i
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
     "0:skip R/tree/b: immutable or undeletable; left as it is:a:"
 
+# A deny-delete entry added once the clone is made is found on the
+# duplicate's descriptor before its metadata, the entry with it, is copied
+# to the clone, so the clone can still be removed.
+changed "denied deletion after the clone" '"after clonefileat 1") chmod +a "everyone deny delete" "$T/b"'
+# shellcheck disable=SC2010  # ls -le is how the shell reads a file's ACL
+assert_eq "change: a deny-delete entry added after the clone stops the swap, and the clone is removed" \
+    "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files):$(ls -le "$T/b" | grep -c 'deny delete')" \
+    "0:skip R/tree/b: an ACL entry denies deleting it; left as it is:a::1"
+chmod -N "$T/b"
+
 changed "replaced before the exchange" '"before renameatx_np 1") rm "$T/b"; cat "$NEW" >"$T/b"'
 assert_eq "change: a file saved over the duplicate just before the exchange is put back" \
     "$RC:$(cat "$ERR"):$(content "$T/b"):$(work_files)" \
@@ -550,6 +591,15 @@ nth() {
 # which would refuse one owned by another user than root.
 AS_ROOT='[ "$1 $2 $3" = "after flock 1" ] && echo 0 >"$INJECT_STATE/euid" && : >"$INJECT_STATE/as-root"'
 
+# With every process read, as root reads them, there is nothing to note.
+fresh
+printf '%s\nexit 0\n' "$AS_ROOT" >"$STATE/hook"
+echo flock >"$STATE/hook-on"
+injected "files procs"
+assert_eq "unread: with every process read, the summary has no note" "$RC:$(cat "$ERR"):$(cat "$OUT.raw")" \
+    "0::cloned $T/a -> $T/b  (8.0 KiB allocated (4.9 KiB logical))
+reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files"
+
 # As root, a batch's scan that could not read one process, a process of the
 # test's own: each swap in it is put back, its clone kept since nothing showed
 # it unwritten, the duplicates after it are not tried, the report names the
@@ -622,10 +672,16 @@ cat >"$STATE/hook" <<EOF
 exit 0
 EOF
 echo renameatx_np >"$STATE/hook-on"
+ino=$(stat -f %i "$T/b")
 injected "files procs"
 assert_eq "unreliable: a process list that fails stops the run with 71, and says why" \
     "$RC:$(grep -c '^warning: R/tree/b: the original was put back, and processes could not be checked' "$ERR"):$(sed -n '2p' "$OUT.raw" | sed -n '/^warning: a scan/p' | wc -l | tr -d ' '):$(grep -x '  could not list processes: Cannot allocate memory' "$OUT")" \
     "71:1:0:  could not list processes: Cannot allocate memory"
+# Without root the usual note calls blind spots normal; this one is a fault,
+# and neither file is cleared by a scan that looked at no process.
+assert_eq "unreliable: a process list that fails puts the original back and keeps the clone" \
+    "$(stat -f %i "$T/b"):$(work_files | wc -w | tr -d ' '):$(grep -c '^warning: a scan for open files could not be relied on' "$OUT")" \
+    "$ino:1:1"
 
 # Once the run has stopped, the look is not made again when it comes due:
 # the clock passes 300 s at b's exchange and process lists fail from there,
@@ -760,6 +816,38 @@ EOF
         assert_eq "look: the batch is settled before the look is made" "$(tr '\n' ' ' <"$R/counts")" "1 0 "
     fi
 done
+
+# The look judges a duplicate by the inode the path held when it was
+# sampled. Here c is saved again, same bytes, new inode, while b's batch is
+# settled before the look, and the new file mapped writable with its
+# descriptor closed, which only the look can see: c is left as it is, with
+# its writer's write, and b's swap stands.
+fresh b c
+open_writers
+ino=$(stat -f %i "$T/b")
+cat >"$STATE/hook" <<EOF
+R='$R'
+if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
+    echo 300000000000 >"$STATE/clock"
+    : >"$R/armed"
+fi
+if [ "\$1 \$2" = "before proc_listpids" ] && [ -e "$R/armed" ] && [ ! -e "$R/saved" ]; then
+    rm "$T/c"
+    cat "$WORK/content" >"$T/c"
+    . "$WORK/start" scribble "$T/c"
+    stat -f %i "$T/c" >"$R/saved"
+fi
+exit 0
+EOF
+printf '%s\n' renameatx_np proc_listpids >"$STATE/hook-on"
+injected "files procs clock"
+end_writers
+assert_eq "look: a duplicate saved again and mapped before the look is left as it is, and the batch's swap stands" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/c"):$(head -c 3 "$T/c"):$([ "$(stat -f %i "$T/b")" != "$ino" ] && echo swapped):$(work_files):$(sed -n '/^reclaimed/,$p' "$OUT")" \
+    "0:skip R/tree/c: replaced since it was checked; left as it is
+progress: 3 of 3 files checked (100%), 1 cloned, 1 skipped, 5m00s elapsed:$(cat "$R/saved"):NEW:swapped::reclaimed: 8.0 KiB allocated (4.9 KiB logical) across 1 files
+skipped: 1 files
+  1  changed between the scan and the clone"
 
 # A look that fails after a batch settled cleanly: the swap it settled
 # stands, and nothing after it is swapped. The clock passes the look's
