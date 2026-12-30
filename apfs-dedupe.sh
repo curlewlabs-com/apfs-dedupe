@@ -332,7 +332,7 @@ fi
 #
 # This pass also replaces each raw scope with its canonical path (always
 # starting with /) while keeping both --scope PATH and --exclude GLOB pairs
-# tagged in $@, so prefilter.py can consume them directly and the fclones call
+# tagged in $@, so the prefilter can consume them directly and the fclones call
 # below can either drop the scopes (with --stdin) or strip the --scope tags.
 #
 # Scopes are matched against the protected roots and /Users by device and inode,
@@ -428,7 +428,6 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
 . "$HERE/lib/engine.sh"
 require_engine "$HERE" || exit 1
 APPLY_ENGINE="$HERE/lib/apply.py"
-PREFILTER_ENGINE="$HERE/lib/prefilter.py"
 
 # The engine needs Python 3.12 or newer. A scheduled job names the interpreter
 # install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
@@ -596,7 +595,7 @@ fclones_group() {
     "$FCLONES" group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
 
-# The prefilter (lib/prefilter.py) lists the scopes first and holds back all but
+# The prefilter (src/prefilter.c) lists the scopes first and holds back all but
 # one file of each set that already shares one data stream -- the clones an
 # earlier run made -- so a re-run does not hash them again. It gives fclones the
 # rest on stdin: the directories holding nothing withheld, which fclones walks as
@@ -609,8 +608,7 @@ prc=0
 USE_SHARED=""
 scan_start=$(date +%s)
 if [ -n "$PREFILTER" ]; then
-    run_python "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
-        >"$ROOTS" 2>"$PFERR" || prc=$?
+    "$ENGINE" prefilter --min "$MIN" --shared-out "$SHARED" "$@" >"$ROOTS" 2>"$PFERR" || prc=$?
     if [ "$prc" -eq 0 ] && [ -s "$ROOTS" ]; then
         USE_SHARED=1
     elif [ "$prc" -ne 0 ] && [ "$prc" -ne 3 ]; then

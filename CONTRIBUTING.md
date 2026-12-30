@@ -41,7 +41,7 @@ and `.editorconfig`.
 
 `test/test.sh` also runs `test/test_concurrent_writers.py`, which races the apply
 against real writers, `test/test_inspect.py`, which covers the threaded
-inspection, `test/test_prefilter.py`, which covers the clone-id prefilter, and
+inspection, `test/test_prefilter.sh`, which covers the clone-id prefilter, and
 `test/test_report.sh`, which covers how the engine's reader takes `fclones`'
 report and the prefilter's shared file, `test/test_apply.sh`, which checks
 the engine's dry-run against `lib/apply.py`, `test/test_apply_start.sh`,

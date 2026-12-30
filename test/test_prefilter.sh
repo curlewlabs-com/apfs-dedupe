@@ -1,0 +1,499 @@
+#!/bin/sh
+# The prefilter: which files fclones is spared from hashing, and why that is
+# safe.
+#
+# The prefilter withholds a file from fclones only when APFS says it reads the
+# same data stream as another file of the same size. These cases pin that
+# claim to the volume the suite runs on (every kind of change must move a file
+# off the shared stream), check the engine's getattrlistbulk decoding against
+# what stat says, and check every case where a file must still be hashed. The
+# --exclude approximations are checked against real fclones, since fclones is
+# what applies the patterns.
+#
+# How the apply merges the withheld sets back into fclones' groups is
+# test/test_report.sh's, through the engine's own reader, and the wrapper's
+# end-to-end prefilter runs are test/test.sh's.
+#
+# Run by test/test.sh: sh test/test_prefilter.sh ENGINE FS_PROBE, the engine
+# under test and the built test/helpers/fs_probe.c.
+set -eu
+
+ENGINE=$1
+PROBE=$2
+WORK=$(mktemp -d /private/tmp/apfsdedupe-prefilter.XXXXXX)
+# A case leaves a directory with no permissions; owner access is all the
+# removal needs.
+trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT INT TERM
+# Nothing here reaches fclones' cache; a scratch HOME keeps it so.
+HOME="$WORK/home"
+export HOME
+
+FAILED=0
+pass() { printf 'PASS: prefilter: %s\n' "$1"; }
+fail() {
+    printf 'FAIL: prefilter: %s\n' "$1"
+    FAILED=1
+}
+assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
+    if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
+}
+assert_true() { # assert_true LABEL COMMAND...: the command succeeds
+    _label=$1
+    shift
+    if "$@"; then pass "$_label"; else fail "$_label"; fi
+}
+
+# field FILE N: field N of FILE's line in its directory's listing by the engine's decoder.
+field() {
+    "$PROBE" list "$(dirname "$1")" | awk -F '\t' -v name="$(basename "$1")" -v n="$2" \
+        '$1 == name { print $n }'
+}
+same_stream() { # same_stream A B: both report one clone id
+    _id=$(field "$1" 6)
+    [ -n "$_id" ] && [ "$_id" != - ] && [ "$_id" = "$(field "$2" 6)" ]
+}
+different_stream() { ! same_stream "$@"; }
+
+# prefilter ARG...: runs the engine's prefilter with --shared-out, setting rc
+# and err, with what it offered in $OFFERED and the shared file in $SHARED.
+OFFERED="$WORK/offered"
+SHARED="$WORK/shared"
+prefilter() {
+    rm -f "$OFFERED" "$SHARED"
+    rc=0
+    err=$("$ENGINE" prefilter "$@" --shared-out "$SHARED" 2>&1 >"$OFFERED") || rc=$?
+}
+offered() { cat "$OFFERED"; }
+shared() { cat "$SHARED" 2>/dev/null || echo "(no shared file)"; }
+NONE='{"withheld": 0, "groups": []}'
+# reach: every regular file fclones would read from what was offered, sorted;
+# it walks an offered directory whole.
+reach() {
+    while IFS= read -r p; do
+        if [ -d "$p" ] && [ ! -L "$p" ]; then
+            find "$p" -type f
+        else
+            printf '%s\n' "$p"
+        fi
+    done <"$OFFERED" | sort
+}
+in_reach() { # in_reach PATH...: each is among what fclones reads
+    _reach=$(reach)
+    for _p in "$@"; do
+        printf '%s\n' "$_reach" | grep -qxF "$_p" || return 1
+    done
+}
+is_offered() { # is_offered PATH...: each is a line of what was offered
+    for _p in "$@"; do grep -qxF "$_p" "$OFFERED" || return 1; done
+}
+not_offered() { # not_offered PATH...: neither PATH nor anything below it is offered
+    for _p in "$@"; do
+        if grep -qxF "$_p" "$OFFERED" || grep -qF "$_p/" "$OFFERED"; then return 1; fi
+    done
+}
+# not_line PATH: PATH is not offered as itself.
+not_line() { ! grep -qxF "$1" "$OFFERED"; }
+offered_whole() { # offered_whole DIR: DIR is offered, and nothing below it on its own
+    is_offered "$1" && ! grep -qF "$1/" "$OFFERED"
+}
+# group_files FILE FIRST: from each group in the JSON at FILE, fclones' report
+# or the shared file, its files from index FIRST on, one per line.
+group_files() {
+    _g=0
+    while _n=$(plutil -extract "groups.$_g.files" raw -o - "$1" 2>/dev/null); do
+        _i=$2
+        while [ "$_i" -lt "$_n" ]; do
+            plutil -extract "groups.$_g.files.$_i" raw -o - "$1"
+            _i=$((_i + 1))
+        done
+        _g=$((_g + 1))
+    done
+}
+withheld() { group_files "$SHARED" 1 | sort; }
+body() { head -c "$1" /dev/urandom; }
+
+# ---- the claim the prefilter rests on, on this volume ----
+# A clone shares its source's clone id, and every way of changing either file
+# gives the changed one a new id, so an equal id never hides different bytes.
+d="$WORK/semantics"
+mkdir -p "$d"
+a="$d/a"
+b="$d/b"
+fresh() {
+    rm -f "$a" "$b"
+    body 3145728 >"$a"
+    cp -c "$a" "$b"
+}
+fresh
+assert_true "a clone shares its source's clone id" same_stream "$a" "$b"
+ra=$(field "$a" 7)
+rb=$(field "$b" 7)
+case "$ra" in
+    *[!0-9]* | "") fail "a clone's refcount counts both files (got '$ra')" ;;
+    *) assert_true "a clone's refcount counts both files" test "$ra" -ge 2 -a "$ra" = "$rb" ;;
+esac
+cat "$a" >"$d/plain"
+assert_true "a plain copy has its own clone id" different_stream "$a" "$d/plain"
+rm "$d/plain"
+
+rewrite_same() { dd if="$1" of="$1" bs=4096 skip=256 seek=256 count=1 conv=notrunc 2>/dev/null; }
+rewrite_other() { body 4096 | dd of="$1" bs=4096 seek=1 count=1 conv=notrunc 2>/dev/null; }
+append() { printf x >>"$1"; }
+truncate_and_regrow() {
+    "$PROBE" truncate "$1" 1048576
+    body 2097152 >>"$1"
+}
+extend_with_hole() { "$PROBE" truncate "$1" $((3145728 + 4096)); }
+mmap_write() { "$PROBE" mmap-write "$1" 5000; }
+punch_hole() { "$PROBE" punch "$1" 1048576 1048576; }
+for change in "rewriting a block with the same bytes:rewrite_same" \
+    "rewriting a block with other bytes:rewrite_other" "appending:append" \
+    "truncating then regrowing:truncate_and_regrow" "extending with a hole:extend_with_hole" \
+    "a write through a mapping:mmap_write" "punching a hole:punch_hole"; do
+    for victim in clone source; do
+        fresh
+        if [ "$victim" = clone ]; then
+            "${change#*:}" "$b"
+            assert_true "${change%%:*} (clone) moves it to a new clone id" different_stream "$b" "$a"
+        else
+            "${change#*:}" "$a"
+            assert_true "${change%%:*} (source) moves it to a new clone id" different_stream "$a" "$b"
+        fi
+    done
+done
+fresh
+extend_with_hole "$b"
+assert_eq "extending with a hole changes the size, not only the stream" "$(stat -f %z "$b")" \
+    "$((3145728 + 4096))"
+
+# ---- the engine's records, decoded, say what stat says ----
+d="$WORK/decode"
+mkdir -p "$d/sub"
+head -c 12345 /dev/zero >"$d/f"
+: >"$d/empty"
+ln "$d/f" "$d/hard"
+ln -s f "$d/link"
+listing=$("$PROBE" list "$d")
+assert_eq "decode: every entry listed" "$(printf '%s\n' "$listing" | cut -f 1 | sort | tr '\n' ' ')" \
+    "empty f hard link sub "
+assert_eq "decode: a file's type, device, links and size" "$(field "$d/f" 2) $(field "$d/f" 3) $(field "$d/f" 4) $(field "$d/f" 5)" \
+    "file $(stat -f %d "$d/f") 2 12345"
+assert_eq "decode: an empty file has size 0" "$(field "$d/empty" 5)" "0"
+assert_eq "decode: a directory, not a mount point" "$(field "$d/sub" 2) $(field "$d/sub" 8)" "dir -"
+assert_eq "decode: a symlink is neither a file nor a directory" "$(field "$d/link" 2)" "other"
+mkdir "$d/many"
+awk 'BEGIN { for (i = 0; i < 3000; i++) printf "file-with-a-longish-name-%05d\n", i }' >"$WORK/names"
+(cd "$d/many" && xargs touch <"$WORK/names")
+assert_eq "decode: a directory larger than one buffer is listed whole, each name once" \
+    "$("$PROBE" list "$d/many" | cut -f 1 | sort | cksum)" "$(cksum <"$WORK/names")"
+
+# ---- what is offered and what is withheld ----
+d="$WORK/walk"
+mkdir -p "$d/deep/er" "$d/other/x"
+body 65536 >"$d/a"
+cp -c "$d/a" "$d/deep/er/b"
+cp -c "$d/a" "$d/deep/c"
+cat "$d/a" >"$d/plain"
+printf s >"$d/deep/er/sibling"
+printf y >"$d/other/x/y"
+prefilter --scope "$d" --min 1
+assert_eq "walk: a clone set is one set, listed as fclones lists a group" "$rc:$(shared)" \
+    "0:{\"withheld\": 2, \"groups\": [{\"file_len\": 65536, \"files\": [\"$d/a\", \"$d/deep/c\", \"$d/deep/er/b\"]}]}"
+assert_eq "walk: fclones reaches exactly the files not withheld" "$(reach | tr '\n' ' ')" \
+    "$(find "$d" -type f | grep -vxF -e "$d/deep/c" -e "$d/deep/er/b" | sort | tr '\n' ' ')"
+assert_true "walk: the set's first file is offered" in_reach "$d/a"
+assert_true "walk: a subtree holding nothing withheld is offered as one directory" offered_whole "$d/other"
+prefilter --scope "$d/other" --min 1
+assert_eq "walk: a scope holding nothing withheld offers nothing, so the plain walk runs" \
+    "$rc:$(offered):$(shared)" "0::$NONE"
+
+# fclones lists a group by path, a shallower path first, and the apply clones
+# from the first file listed. This set's oldest file is its deepest, so
+# offering by age would hand the group a canonical a full hash would not.
+o="$WORK/order"
+mkdir -p "$o/sub"
+body 65537 >"$o/sub/old"
+cp -c "$o/sub/old" "$o/b"
+cp -c "$o/sub/old" "$o/a"
+fclones group --no-ignore --hidden --min 1 --format json "$o" >"$WORK/report" 2>/dev/null
+listed=$(group_files "$WORK/report" 0 | awk '{ printf "%s\"%s\"", (NR > 1 ? ", " : ""), $0 }')
+prefilter --scope "$o" --min 1
+assert_eq "walk: a set is offered and kept in the order fclones lists a group" "$(shared)" \
+    "{\"withheld\": 2, \"groups\": [{\"file_len\": 65537, \"files\": [$listed]}]}"
+
+# Each of these has a clone, and must still be hashed. One real set keeps the
+# scope split, so the cases are offered on their own.
+c="$WORK/cases"
+mkdir -p "$c/ex" "$c/odd/nl
+name" "$c/locked"
+body 65536 >"$WORK/body"
+{
+    cat "$WORK/body"
+    printf 1
+} >"$c/set1"
+cp -c "$c/set1" "$c/set2"
+printf tiny >"$c/small"
+cp -c "$c/small" "$c/small2"
+cat "$WORK/body" >"$c/hard"
+cp -c "$c/hard" "$c/hard2"
+ln "$c/hard2" "$c/hard3"
+body 4096 >"$c/keep"
+cp -c "$c/keep" "$c/ex/keep2"
+{
+    cat "$WORK/body"
+    printf n
+} >"$c/odd/nl
+name/n"
+cp -c "$c/odd/nl
+name/n" "$c/odd/nl
+name/n2"
+{
+    cat "$WORK/body"
+    printf o
+} >"$c/odd/o"
+cp -c "$c/odd/o" "$c/odd/o2"
+printf l >"$c/locked/l"
+chmod 0 "$c/locked"
+prefilter --scope "$c" --min 100 --exclude '**/ex/**'
+chmod 700 "$c/locked"
+assert_eq "walk: only the control set is withheld" "$rc:$(shared)" \
+    "0:{\"withheld\": 1, \"groups\": [{\"file_len\": 65537, \"files\": [\"$c/set1\", \"$c/set2\"]}]}"
+assert_true "walk: a clone below --min is hashed" in_reach "$c/small" "$c/small2"
+assert_true "walk: a hard-linked clone is hashed" in_reach "$c/hard" "$c/hard2" "$c/hard3"
+assert_true "walk: a pruned exclude is not offered" not_offered "$c/ex"
+assert_true "walk: a clone whose twin is excluded is hashed" in_reach "$c/keep"
+assert_true "walk: a directory holding a name stdin cannot carry goes to fclones whole" \
+    offered_whole "$c/odd"
+assert_true "walk: an unreadable directory goes to fclones, which reports it" is_offered "$c/locked"
+
+# A compressed clone set is hashed: decmpfs keeps the bytes outside the data
+# stream the clone id names. A control set keeps the scope split. The pair
+# must report a clone count of 2 or more, as many compressed files do not, so
+# that only the compression check stands between it and being withheld. ditto
+# compresses a copy where it cannot clone it; where it clones instead, a file
+# already compressed on this volume (an application's, say) is cloned.
+z="$WORK/compressed"
+mkdir -p "$z"
+# compressed FILE: UF_COMPRESSED, 0x20 in <sys/stat.h>, is set on it.
+compressed() { [ $(($(stat -f %f "$1") & 32)) -ne 0 ]; }
+# compressed_pair SOURCE: $z/z and $z/z2 are clones of SOURCE, compressed, with a clone count of 2 or more.
+compressed_pair() {
+    rm -f "$z/z" "$z/z2"
+    cp -c "$1" "$z/z" 2>/dev/null && cp -c "$z/z" "$z/z2" && compressed "$z/z" || return 1
+    _count=$(field "$z/z" 7)
+    case "$_count" in
+        "" | *[!0-9]*) return 1 ;;
+        *) [ "$_count" -ge 2 ] ;;
+    esac
+}
+awk 'BEGIN { for (i = 0; i < 50000; i++) printf "compress me " }' >"$WORK/text"
+ditto --hfsCompression "$WORK/text" "$WORK/text.z"
+pair=""
+if compressed_pair "$WORK/text.z"; then
+    pair=yes
+else
+    # An installer compresses an application's files; some installers' files
+    # clone with a clone count and some do not, so one file of each is tried.
+    for app in /Applications/*.app; do
+        found=$(find "$app" -type f -flags +compressed -size +64k 2>/dev/null | head -n 1)
+        if [ -n "$found" ] && [ "$(stat -f %d "$found")" = "$(stat -f %d "$z")" ] \
+            && compressed_pair "$found"; then
+            pair=yes
+            break
+        fi
+    done
+fi
+if [ -n "$pair" ]; then
+    body 65536 >"$z/ctl"
+    cp -c "$z/ctl" "$z/ctl2"
+    prefilter --scope "$z" --min 1
+    assert_eq "walk: a compressed clone set is not withheld" "$(shared)" \
+        "{\"withheld\": 1, \"groups\": [{\"file_len\": 65536, \"files\": [\"$z/ctl\", \"$z/ctl2\"]}]}"
+    assert_true "walk: a compressed clone set is hashed" in_reach "$z/z" "$z/z2"
+else
+    rm -f "$z/z" "$z/z2"
+    pass "walk: a compressed clone set is hashed (no compressed file with a clone count here; skipped)"
+fi
+
+# ---- several scopes ----
+m="$WORK/multi"
+mkdir -p "$m/a/sub" "$m/b" "$m/outside" "$m/ab"
+body 65536 >"$m/a/shared"
+cp -c "$m/a/shared" "$m/b/shared"
+printf other >"$m/b/other"
+prefilter --scope "$m/a" --scope "$m/b" --min 1
+assert_eq "multi-scope: a cross-scope clone pair forms one set" "$rc:$(shared)" \
+    "0:{\"withheld\": 1, \"groups\": [{\"file_len\": 65536, \"files\": [\"$m/a/shared\", \"$m/b/shared\"]}]}"
+assert_true "multi-scope: a scope with nothing withheld is offered whole" \
+    is_offered "$m/a" "$m/b/other"
+assert_true "multi-scope: the withheld clone in the second scope is not offered" \
+    not_offered "$m/b/shared"
+assert_true "multi-scope: the scope holding it is split" not_line "$m/b"
+# A file with a clone count of 2 from a clone outside the scopes must not pair
+# with itself when one scope is given under several spellings.
+body 65536 >"$m/a/sub/solo"
+cp -c "$m/a/sub/solo" "$m/outside/twin"
+prefilter --scope "$m/a" --scope "$m/a" --scope "$m/a/" --min 1
+assert_eq "multi-scope: one scope given three times does not pair a file with itself" \
+    "$rc:$(offered):$(shared)" "0::$NONE"
+prefilter --scope "$m/a" --min 1 --scope /dev
+assert_eq "multi-scope: scopes on different volumes are refused" "$rc:$err" \
+    "3:prefilter: scopes are on different volumes; hashing every file"
+
+# Scopes that are one directory, or one inside another, under any spelling,
+# go to the plain scan, which gives fclones each as its own root. Walked by
+# the prefilter, an inner scope behind an unlistable directory was never
+# scanned, and a directory under two spellings recorded each file twice, so a
+# file formed a clone set with itself. A case variant exists only where the
+# volume is case-insensitive, which is where that risk is; a firmlink path to
+# the scratch directory exists on every supported Mac.
+ln -s "$m/a" "$m/link"
+overlap() { # overlap LABEL FIRST SECOND: the two scopes are refused as overlapping
+    prefilter --scope "$2" --scope "$3" --min 1
+    assert_eq "multi-scope: $1 is refused" "$rc:$err" \
+        "3:prefilter: scopes $2 and $3 overlap; hashing every file"
+}
+overlap "a scope inside an earlier one" "$m/a" "$m/a/sub"
+overlap "a scope holding an earlier one" "$m/a/sub" "$m/a"
+overlap "a scope reached through a symlink, inside another" "$m/a" "$m/link/sub"
+if [ -d "$m/A" ]; then
+    overlap "a case variant of a scope" "$m/a" "$m/A"
+    overlap "a case variant inside a scope" "$m/a" "$m/A/sub"
+else
+    pass "multi-scope: case variants need a volume that ignores case (skipped)"
+fi
+if [ -d "/System/Volumes/Data$m" ]; then
+    overlap "a firmlink path inside a scope" "$m/a" "/System/Volumes/Data$m/a/sub"
+else
+    pass "multi-scope: no firmlink path to the scratch directory (skipped)"
+fi
+for accepted in "one scope:$m/a" "the same text twice:$m/a $m/a" "a trailing slash:$m/a $m/a/" \
+    "a sibling whose name extends another's:$m/a $m/ab"; do
+    set --
+    for s in ${accepted#*:}; do set -- "$@" --scope "$s"; done
+    prefilter "$@" --min 1
+    assert_eq "multi-scope: ${accepted%%:*} is accepted" "$rc:$err" "0:"
+done
+
+# ---- the --exclude approximations, against fclones itself ----
+# A file fclones would drop for an --exclude must never be withheld: the apply
+# would add it back to a group the user excluded it from. And a directory the
+# walk prunes must hold nothing fclones keeps, or that file would be neither
+# hashed nor withheld. Every file here is a clone of one file, so every file
+# the walk does not flag or prune joins one set behind g/0, which is offered,
+# and the rest of the set is withheld. a/k, Library/k and p/k are withheld,
+# so the directories holding the pruned ones are split, and a directory pruned
+# there is one fclones is not given.
+g="$WORK/globs"
+mkdir -p "$g"
+awk 'BEGIN { for (i = 0; i < 10; i++) print "same" }' >"$WORK/seed"
+set -- 0 a/k Library/k p/k a/target/x a/targetx/y a/b/target "Library/Mobile Documents/z" "Library/Mobile DocumentsX/z" \
+    p/foo.photoslibrary/w p/foophotoslibrary/w .Trash/v u plain/t plain/sub/s "q/[x]/r" brace/ab/c \
+    brace/ad/c deep/one/two/three
+for r in "$@"; do
+    mkdir -p "$(dirname "$g/$r")"
+    cp -c "$WORK/seed" "$g/$r"
+done
+for r in "$@"; do printf '%s\n' "$g/$r"; done | sort >"$WORK/all"
+# kept GLOB...: the files of $WORK/all fclones keeps with these excludes, sorted.
+kept() {
+    for _e; do
+        set -- "$@" --exclude "$_e"
+        shift
+    done
+    (cd "$g" && fclones group --stdin --no-ignore --hidden --min 1 --format json "$@" \
+        <"$WORK/all" >"$WORK/report" 2>/dev/null)
+    group_files "$WORK/report" 0 | sort
+}
+# dropped: the files of $WORK/all not in $WORK/kept.
+dropped() { comm -23 "$WORK/all" "$WORK/kept"; }
+set -- '**/target/**' '**/Library/Mobile Documents/**' '**/*.photoslibrary/**' '**/.Trash/**' \
+    'plain/*' '**/\[x\]/**' '**/brace/a{b,c}/**' '**/one/*/three' '*.nothing'
+kept "$@" >"$WORK/kept"
+for e; do
+    set -- "$@" --exclude "$e"
+    shift
+done
+prefilter --scope "$g" --min 1 "$@"
+dropped >"$WORK/dropped"
+assert_true "globs: fclones keeps some and drops some" test -s "$WORK/kept" -a -s "$WORK/dropped"
+assert_eq "globs: the set is led by the file every pattern keeps" \
+    "$(plutil -extract groups.0.files.0 raw -o - "$SHARED")" "$g/0"
+withheld >"$WORK/withheld"
+assert_eq "globs: no file fclones drops is withheld" "$(comm -12 "$WORK/withheld" "$WORK/dropped")" ""
+assert_eq "globs: every file fclones keeps is hashed or withheld" \
+    "$( (reach && withheld) | sort | comm -13 - "$WORK/kept")" ""
+for pruned in "$g/a/target" "$g/Library/Mobile Documents" "$g/p/foo.photoslibrary" "$g/.Trash"; do
+    assert_true "globs: the default exclude ${pruned#"$g"/} is pruned" not_offered "$pruned"
+done
+# fclones also reads extended groups and nested braces, which the walk's
+# reading of a pattern takes for literal text. Each must be refused, sending
+# the run to the plain walk, unless that reading has since been taught to hold
+# for it.
+for glob in '**/@(target|brace)/**' '**/+(target|brace)/**' '**/?(a)target/**' \
+    '**/{target,{brace,q}}/**'; do
+    kept "$glob" >"$WORK/kept"
+    dropped >"$WORK/dropped"
+    assert_true "globs: fclones drops a file for $glob" test -s "$WORK/dropped"
+    prefilter --scope "$g" --min 1 --exclude "$glob"
+    if [ "$rc" = 3 ]; then
+        assert_eq "globs: $glob is refused" "$err" \
+            "prefilter: cannot read --exclude '$glob' the way fclones does; hashing every file"
+    else
+        assert_eq "globs: $glob withholds nothing fclones drops" \
+            "$rc:$(withheld | comm -12 - "$WORK/dropped")" "0:"
+    fi
+done
+
+# ---- what the prefilter declines to run on, leaving the scan to the plain walk ----
+k="$WORK/check"
+mkdir -p "$k"
+prefilter --scope "$k" --min 1 --exclude '**/target/**' --exclude 'plain/*' --exclude '**/\[x\]/**' \
+    --exclude '**/brace/a{b,c}/**'
+assert_eq "check: a plain scope and the excludes it reads are accepted" "$rc:$err:$(shared)" "0::$NONE"
+prefilter --scope "$k" --min 1Q
+assert_eq "check: an unreadable --min is refused" "$rc:$err" \
+    "3:prefilter: cannot read --min '1Q'; hashing every file"
+prefilter --scope "$k" --min x
+assert_eq "check: a --min without a number is refused" "$rc:$err" \
+    "3:prefilter: cannot read --min 'x'; hashing every file"
+# A scope holding a newline would reach fclones' stdin as two paths, and the
+# second could name a tree outside the scope.
+mkdir "$WORK/check
+scope"
+prefilter --scope "$WORK/check
+scope" --min 1
+assert_eq "check: a scope a line of stdin cannot carry is refused" "$rc:$err" \
+    "3:prefilter: cannot give fclones the scope '$WORK/check\\nscope' on stdin; hashing every file"
+prefilter --scope "$k/missing" --min 1
+assert_eq "check: a scope that cannot be listed is refused" "$rc:$err" \
+    "3:prefilter: cannot list $k/missing: No such file or directory; hashing every file"
+
+# ---- --min, end to end ----
+# A size admitted here must be one fclones admits too, or a withheld file
+# would be one fclones never hashed: a unit's binary value, the larger, is
+# taken for one letter. Each pair sits in its own directory, so the sets
+# come out in the order the directories are walked.
+s="$WORK/sizes"
+for size in 99999 100000 1048575 1048576; do
+    mkdir -p "$s/$size"
+    body "$size" >"$s/$size/a"
+    cp -c "$s/$size/a" "$s/$size/b"
+done
+# lens: each shared set's file_len, sorted.
+lens() { grep -o '"file_len": [0-9]*' "$SHARED" | cut -d ' ' -f 2 | sort -n | tr '\n' ' '; }
+for min in "100000:100000 1048575 1048576 " "1M:1048576 " "1MiB:1048576 " "1mb:1048575 1048576 " \
+    " 1 m :1048576 " "1048577:"; do
+    prefilter --scope "$s" --min "${min%%:*}"
+    assert_eq "min: --min '${min%%:*}' withholds sets of these sizes" "$rc:$(lens)" "0:${min#*:}"
+done
+
+# ---- usage ----
+rc=0
+err=$("$ENGINE" prefilter --min 1 --shared-out "$SHARED" 2>&1) || rc=$?
+assert_eq "usage: no --scope is a usage error" "$rc" "2"
+rc=0
+err=$("$ENGINE" prefilter --scope "$k" --min 1 2>&1) || rc=$?
+assert_eq "usage: no --shared-out is a usage error" "$rc" "2"
+
+[ "$FAILED" -eq 0 ]

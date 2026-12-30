@@ -37,11 +37,16 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "apply") == 0) {
         return apply(argc - 2, argv + 2);
     }
+    if (argc >= 2 && strcmp(argv[1], "prefilter") == 0) {
+        return prefilter(argc - 2, argv + 2);
+    }
     fputs("usage: apfs-dedupe-engine require-apfs SCOPE\n"
           "       apfs-dedupe-engine with-cache-lock --why FILE [--note FILE] -- COMMAND ARG...\n"
           "       apfs-dedupe-engine clear-cache\n"
           "       apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-seconds N]\n"
-          "                                [--files-scanned N] < REPORT\n",
+          "                                [--files-scanned N] < REPORT\n"
+          "       apfs-dedupe-engine prefilter --scope DIR [--scope DIR]... --min SIZE\n"
+          "                                    [--exclude GLOB]... --shared-out FILE\n",
           stderr);
     return 2;
 }

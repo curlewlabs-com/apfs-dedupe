@@ -12,15 +12,17 @@ and consumes its JSON report. The value this project adds is entirely in the
 
 `apfs-dedupe.sh` and `install-daily.sh` are shell. Each step they hand to the
 engine is its own process: a subcommand of the compiled engine,
-`lib/apfs-dedupe-engine`, or one of the Python modules in `lib/`
-(`prefilter.py`, and `apply.py` with the modules it loads).
+`lib/apfs-dedupe-engine`, or the Python module `lib/apply.py` with the modules
+it loads.
 
 The compiled engine's source is in `src/`, one file per subcommand plus the
 helpers they share, in C17 with Apple's clang and nothing but the system
 libraries. `require-apfs SCOPE` (`src/require_apfs.c`) refuses a first scope
 that is not on APFS, for the wrapper and, at install time, the installer.
 `with-cache-lock` and `clear-cache` (`src/cache_lock.c`) hold and clear
-`fclones`' hash cache, for the wrapper and the uninstall, as described under
+`fclones`' hash cache, for the wrapper and the uninstall, and `prefilter`
+(`src/prefilter.c`, with `src/bulk.c`, `src/exclude.c`, `src/scopes.c` and
+`src/walk.c`) chooses what `fclones` is given to hash, both as described under
 [Re-runs](#re-runs-hashing-only-what-changed). `apply` (`src/apply.c`) is the
 apply, a port of `lib/apply.py` that prints what it prints for the same
 report and leaves the same tree: without `--apply` the plan, and with it the
@@ -573,13 +575,13 @@ still open. That is why clearing unlinks files inside the directory it holds
 and never removes or replaces the directory, and why the hand clearing above
 leaves it too.
 
-**The prefilter (`lib/prefilter.py`; `--no-prefilter` turns it off).** Before
+**The prefilter (`src/prefilter.c`; `--no-prefilter` turns it off).** Before
 `fclones` runs, the wrapper lists the scope with `getattrlistbulk(2)`, which
 returns a directory's metadata in a few calls without reading any file, and reads
 each file's clone id (`ATTR_CMNEXT_CLONEID`) and clone count
 (`ATTR_CMNEXT_CLONE_REFCNT`). The clone id names the data stream a file's extents
 belong to. `clonefile(2)` gives the clone its source's stream, and any change to
-either file moves the changed one to a new stream: `test/test_prefilter.py` checks
+either file moves the changed one to a new stream: `test/test_prefilter.sh` checks
 a block rewritten with the same bytes or other bytes, an append, a truncate and
 regrow, an extend with a hole, a write through a mapping, and a punched hole, on
 both the clone and the source. So regular files of the same size with the same
@@ -633,19 +635,21 @@ writes no list at all and the scan is the plain `fclones` walk.
 What the prefilter cannot list or describe it hands to `fclones` as a directory,
 which `fclones` walks itself as before: a directory it cannot open (so the
 permission note is unchanged), one holding a name a line of `--stdin` cannot carry
-(a newline or carriage return, or a name that is not UTF-8), and a dataless one.
+(a newline or carriage return, or a name that is not UTF-8), one whose listing
+holds a record that does not fit the layout asked for, and a dataless one.
 If it cannot run at all (status 3: an unreadable `--min` or scope, an `--exclude`
 in syntax it does not read, a scope whose own path a line of `--stdin` cannot
 carry, or scopes that overlap) or fails, the scan is the plain `fclones` walk.
 
 Scopes overlap when they are one directory, or one inside another, under any
 spelling: the same text nested, a different case on a case-insensitive volume, or
-a firmlink such as `/System/Volumes/Data/Users` for `/Users`. The prefilter compares
-the kernel's path for each with firmlinks removed, ignoring case, and leaves
+a firmlink such as `/System/Volumes/Data/Users` for `/Users`, or a symlink above
+one. Every spelling reaches the same directory, so the prefilter compares
+identities: a scope overlaps another when its device and inode are those of the
+other or of a directory above the other, found through `..`. It leaves
 overlapping scopes to the plain walk, which gives `fclones` each as its own root.
-Ignoring case means two directories on a case-sensitive volume whose names differ
-only in case also go to the plain walk; that costs the prefilter's saving, never
-a file.
+On a case-sensitive volume, two directories whose names differ only in case are
+two directories, and do not overlap.
 The walk cannot take them: an inner scope reached only through the outer walk is
 never reached when a directory between them can be entered but not listed;
 walking both spellings records each file twice, so a file forms a clone set with
@@ -653,8 +657,8 @@ itself; and collapsing them to one spelling would let an `--exclude` that tells
 the spellings apart select other files than `fclones` does from the scopes as
 given.
 
-The listing runs on the apply's thread count (one per efficiency core), since it
-waits on the disk. What it saves is the reading of every withheld file.
+The listing runs on one thread. What it saves is the reading of every withheld
+file.
 
 ## Reclaim accounting
 

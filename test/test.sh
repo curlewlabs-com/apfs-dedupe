@@ -2144,7 +2144,7 @@ fi
 
 # ---- the prefilter: proven clones are not re-hashed, and nothing else changes ----
 # A re-run over a deduped tree used to hash every clone again. The wrapper now
-# lists the scope first (lib/prefilter.py) and offers fclones only one file of
+# lists the scope first (src/prefilter.c) and offers fclones only one file of
 # each set that shares one data stream; the rest are added back to the report.
 # The recording stub below passes everything to the real fclones and keeps what
 # it was given on stdin, which is what proves a file was not hashed.
@@ -2275,7 +2275,9 @@ if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" --no-cache
 # engine's own swap and scan to place a real writer in them.
 if ! python3 "$HERE/test_concurrent_writers.py"; then FAILED=1; fi
 if ! python3 "$HERE/test_inspect.py"; then FAILED=1; fi
-if ! python3 "$HERE/test_prefilter.py"; then FAILED=1; fi
+
+# ---- which files the prefilter withholds from fclones, and why that is safe ----
+if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT/fs_probe"; then FAILED=1; fi
 
 # ---- the engine's reader takes the report and the shared file as fclones and the prefilter wrote them ----
 if ! sh "$HERE/test_report.sh" "$INJECT/groups"; then FAILED=1; fi

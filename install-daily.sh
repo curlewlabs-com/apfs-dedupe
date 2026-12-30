@@ -301,7 +301,7 @@ system_preflight() {
     [ "$(trusted_path "$HERE/apfs-dedupe.sh" "$HERE")" = "$HERE/apfs-dedupe.sh" ] \
         && [ -f "$HERE/apfs-dedupe.sh" ] && [ -x "$HERE/apfs-dedupe.sh" ] \
         || unsafe_path "$HERE/apfs-dedupe.sh" "expected a regular executable beside lib/" || return 1
-    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_scope.sh engine.sh prefilter.py protected_scopes.sh python.sh writer_scan.py; do
+    for helper in apfs_syscalls.py apply.py apply_requirements.sh cache_scope.sh engine.sh protected_scopes.sh python.sh writer_scan.py; do
         [ -f "$HERE/lib/$helper" ] || unsafe_path "$HERE/lib/$helper" "missing runtime file" || return 1
     done
     SYSTEM_PYTHON_ROOT=$(trusted_path "$APFS_DEDUPE_PYTHON_ROOT") || return 1
