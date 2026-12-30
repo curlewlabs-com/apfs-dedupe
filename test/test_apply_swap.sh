@@ -251,6 +251,19 @@ assert_eq "fault: the clone's group not set: counted as protected, and the dupli
     "0:skip R/tree/b: its owner, group or mode could not be given to its clone (an apply run as root can); left as it is:$ino $grp::skipped: 1 files
   1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 
+# The same for the owner: the library reports another account as the
+# duplicate's owner, which only root could make for real. fcopyfile reads
+# the owner by a call the library does not replace, so it gives the clone
+# the real one, in a run as root too, and no failure need be injected.
+fresh
+ino=$(stat -f %i "$T/b")
+echo "$T/b" >"$STATE/theirs"
+injected files
+assert_eq "fault: the clone's owner not set: counted as protected, and the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files):$(sed -n '/^skipped:/,$p' "$OUT")" \
+    "0:skip R/tree/b: its owner, group or mode could not be given to its clone (an apply run as root can); left as it is:$ino::skipped: 1 files
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
+
 # The same for the mode: a duplicate whose mode is not its canonical's, with
 # the calls fcopyfile sets a mode through, fchmod and fchmodx_np, failing.
 fresh

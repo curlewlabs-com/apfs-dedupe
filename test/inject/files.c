@@ -43,6 +43,10 @@
  *                      the test can also give a clone of its own.
  *   plain              paths, one per line, as dataless but clearing
  *                      UF_COMPRESSED, so a compressed file reads as plain.
+ *   theirs             paths, one per line. A successful fstat of a
+ *                      descriptor open on one of them reports the next uid
+ *                      as its owner, as for another account's file, which
+ *                      only root could make for real.
  *   getattrlist-reply  hex digits: fgetattrlist succeeds and fills the
  *                      caller's buffer with these bytes, not the kernel's
  *                      record, so a test can hand the engine a record no
@@ -148,6 +152,9 @@ static int fstat_as_set(int fd, struct stat *st) {
     int error;
     int result =
         FAIL_OR(begin(&c, "fstat", fd_name(fd, buf), &fstat_calls, &error), error, fstat(fd, st));
+    if (result == 0 && state_has_line("theirs", buf)) {
+        st->st_uid += 1;
+    }
     return end(&c, result);
 }
 
