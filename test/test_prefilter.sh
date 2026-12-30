@@ -14,12 +14,13 @@
 # test/test_report.sh's, through the engine's own reader, and the wrapper's
 # end-to-end prefilter runs are test/test.sh's.
 #
-# Run by test/test.sh: sh test/test_prefilter.sh ENGINE FS_PROBE, the engine
-# under test and the built test/helpers/fs_probe.c.
+# Run by test/test.sh: sh test/test_prefilter.sh ENGINE BUILT, the engine
+# under test and the directory holding the built test helpers and libraries.
 set -eu
 
 ENGINE=$1
-PROBE=$2
+BUILT=$2
+PROBE="$BUILT/fs_probe"
 WORK=$(mktemp -d /private/tmp/apfsdedupe-prefilter.XXXXXX)
 # As in test/test.sh, a run that stopped short, at an unset variable or a
 # signal, exits nonzero after its cleanup.
@@ -272,6 +273,31 @@ assert_true "walk: a clone whose twin is excluded is hashed" in_reach "$c/keep"
 assert_true "walk: a directory holding a name stdin cannot carry goes to fclones whole" \
     offered_whole "$c/odd"
 assert_true "walk: an unreadable directory goes to fclones, which reports it" is_offered "$c/locked"
+
+# An entry the listing returns without its type: the walk cannot tell what
+# fclones would make of it, a symlink it would follow if given it by path,
+# say, so its directory is not recorded and goes to fclones whole, the clone
+# set inside it included. The listing library clears the entry's type in the
+# real listing. A clone set beside the directory keeps the scope split, and
+# the one inside would split the directory, so a walk that recorded it would
+# offer its files by name and leave the entry out.
+u="$WORK/untyped"
+mkdir -p "$u/dir" "$WORK/untyped-state"
+body 65536 >"$u/s1"
+cp -c "$u/s1" "$u/s2"
+body 65537 >"$u/dir/c1"
+cp -c "$u/dir/c1" "$u/dir/c2"
+printf u >"$u/dir/entry"
+echo entry >"$WORK/untyped-state/unknown-type"
+rm -f "$OFFERED" "$SHARED"
+rc=0
+DYLD_INSERT_LIBRARIES="$BUILT/listing.dylib" INJECT_STATE="$WORK/untyped-state" \
+    "$ENGINE" prefilter --scope "$u" --min 1 --shared-out "$SHARED" >"$OFFERED" 2>/dev/null || rc=$?
+assert_eq "walk: an entry listed without its type keeps its directory's clone set from being withheld" \
+    "$rc:$(shared)" \
+    "0:{\"withheld\": 1, \"groups\": [{\"file_len\": 65536, \"files\": [\"$u/s1\", \"$u/s2\"]}]}"
+assert_true "walk: a directory holding an entry listed without its type goes to fclones whole" \
+    offered_whole "$u/dir"
 
 # A compressed clone set is hashed: decmpfs keeps the bytes outside the data
 # stream the clone id names. A control set keeps the scope split. The pair

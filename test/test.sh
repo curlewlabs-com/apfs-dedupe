@@ -2083,7 +2083,7 @@ if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" --no-cache
     && [ -s "$d/argv" ] && ! grep -qxF -- '--cache' "$d/argv"; then pass "cache: --no-cache runs the pinned scanner without --cache"; else fail "cache: --no-cache did not run the pinned scanner without --cache"; fi
 
 # ---- which files the prefilter withholds from fclones, and why that is safe ----
-if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT/fs_probe"; then FAILED=1; fi
+if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
 
 # ---- the engine's reader takes the report and the shared file as fclones and the prefilter wrote them ----
 if ! sh "$HERE/test_report.sh" "$INJECT/groups"; then FAILED=1; fi

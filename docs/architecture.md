@@ -134,10 +134,10 @@ Each library replaces the calls of one area, is named for it, and lists in its
 header comment the files it reads: `clock.c` moves the clock, `sysctl.c`
 answers as another Mac would, `files.c` gives the hook for the file-system
 calls a swap makes, a failure of any of them, and the file states no test can
-make for real, such as a dataless file or a malformed attribute record, and
-`procs.c` the process
-table views no test can make, such as a failed process list or what root
-sees. A state file is named for what it does, and one is added only
+make for real, such as a dataless file or a malformed attribute record,
+`listing.c` a directory listing's entry without its type, and `procs.c` the
+process table views no test can make, such as a failed process list or what
+root sees. A state file is named for what it does, and one is added only
 for a case no existing file can express: there is no general language for
 describing faults, so a reader of a test finds what it injects in the files
 the test writes and the headers of the libraries it loads.
