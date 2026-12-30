@@ -114,7 +114,8 @@ injected() {
 # ---- options ----
 
 printf '{"groups":[]}' >"$IN"
-USAGE="usage: apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-seconds N]
+USAGE="usage: apfs-dedupe-engine apply [--apply --work-dir DIR] [--verbose]
+                                [--shared FILE] [--scan-seconds N]
                                 [--files-scanned N] < REPORT"
 # An apply's summary says what it did, not what it would do; a reader of a
 # nightly log must not take a plan for a run. test_apply_start.sh covers the

@@ -43,7 +43,8 @@ int main(int argc, char **argv) {
     fputs("usage: apfs-dedupe-engine require-apfs SCOPE\n"
           "       apfs-dedupe-engine with-cache-lock --why FILE [--note FILE] -- COMMAND ARG...\n"
           "       apfs-dedupe-engine clear-cache\n"
-          "       apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-seconds N]\n"
+          "       apfs-dedupe-engine apply [--apply --work-dir DIR] [--verbose]\n"
+          "                                [--shared FILE] [--scan-seconds N]\n"
           "                                [--files-scanned N] < REPORT\n"
           "       apfs-dedupe-engine prefilter --scope DIR [--scope DIR]... --min SIZE\n"
           "                                    [--exclude GLOB]... --shared-out FILE\n",

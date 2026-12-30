@@ -62,9 +62,9 @@
 #include "work_dir.h"
 #include "writer_scan.h"
 
-static const char USAGE[] =
-    "usage: apfs-dedupe-engine apply [--verbose] [--shared FILE] [--scan-seconds N]\n"
-    "                                [--files-scanned N] < REPORT\n";
+static const char USAGE[] = "usage: apfs-dedupe-engine apply [--apply --work-dir DIR] [--verbose]\n"
+                            "                                [--shared FILE] [--scan-seconds N]\n"
+                            "                                [--files-scanned N] < REPORT\n";
 
 struct options {
     bool apply, report_busy, verbose;
