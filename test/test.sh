@@ -818,10 +818,12 @@ else
     fail "install preflight: a PATH-provided sw_vers affected the macOS check"
 fi
 
-# A replacement must be valid before unloading a running agent, and the
-# agent must be gone before bootstrap can reuse its label.
+# The old scope must survive a refused replacement, including at the next login.
 d="$WORK/install-replacement"
-mkdir -p "$d/bin" "$d/home" "$d/scope"
+plist_dir="$d/home/Library/LaunchAgents"
+plist="$plist_dir/com.curlewlabs.apfs-dedupe.daily.plist"
+mkdir -p "$d/bin" "$d/scope" "$d/old-scope" "$plist_dir"
+HOME="$d/home" "$TREE/install-daily.sh" --print --scope "$d/old-scope" >"$d/old.plist"
 cat >"$d/bin/launchctl" <<EOF
 #!/bin/sh
 set -eu
@@ -849,7 +851,17 @@ install_replacement() {
     : >"$d/launchctl.log"
     AGENT_STATE=$1 HOME="$d/home" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --scope "$d/scope"
 }
+assert_plist_preserved() {
+    if cmp -s "$d/old.plist" "$plist"; then
+        pass "install replacement: $1 preserves the installed plist"
+    else
+        fail "install replacement: $1 changed the installed plist"
+    fi
+    assert_eq "install replacement: $1 leaves no staged file" \
+        "$(ls -A "$plist_dir")" "${plist##*/}"
+}
 
+cp "$d/old.plist" "$plist"
 rc=0
 out=$(install_replacement invalid 2>&1) || rc=$?
 case "$rc:$out" in
@@ -862,7 +874,9 @@ case "$rc:$out" in
         ;;
     *) fail "install replacement: expected a plist error (rc=$rc, got: $out)" ;;
 esac
+assert_plist_preserved "failed lint"
 
+cp "$d/old.plist" "$plist"
 rc=0
 out=$(install_replacement loaded 2>&1) || rc=$?
 case "$rc:$out" in
@@ -873,10 +887,12 @@ print"
         ;;
     *) fail "install replacement: expected an unload error (rc=$rc, got: $out)" ;;
 esac
+assert_plist_preserved "failed unload"
 
 rc=0
 out=$(install_replacement delayed 2>&1) || rc=$?
-if [ "$rc" -eq 0 ] && [ "$(cat "$d/launchctl.log")" = "bootout
+if [ "$rc" -eq 0 ] && [ -f "$plist" ] && ! cmp -s "$d/old.plist" "$plist" \
+    && [ "$(cat "$d/launchctl.log")" = "bootout
 print
 print
 bootstrap" ]; then
