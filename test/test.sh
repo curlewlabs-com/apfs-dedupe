@@ -736,6 +736,12 @@ if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
 else
     fail "install excludes: the rendered job is not a valid plist"
 fi
+# User jobs need their log setting and scanner PATH even on a machine with
+# no Python installation for the engine.
+assert_eq "user preview: PATH and the log are the only environment settings" \
+    "$(plutil -extract EnvironmentVariables raw -expect dictionary -o - "$d/job.plist" | LC_ALL=C sort)" \
+    "APFS_DEDUPE_LOGFILE
+PATH"
 # A subshell, so rebuilding the job's argv in "$@" leaves the script's own alone.
 (
     i=0
@@ -753,51 +759,6 @@ for glob in 'App Support/**' '*.log' 'R&D/**'; do
         fail "install excludes: '$glob' did not reach fclones whole (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
     fi
 done
-
-# ---- the installer records its python3 by absolute path, and refuses a
-# python3 older than 3.12 ----
-# launchd starts the job with a PATH of its own, on which python3 can be an older
-# interpreter than the one the installer found, such as macOS's own. The
-# installer must refuse one with a message saying what is needed. The stub
-# stands in for an older python3: the version probe is all the installer asks
-# of the interpreter before refusing.
-d="$WORK/interpreter"
-mkdir -p "$d/old" "$d/bin" "$d/scope"
-printf '#!/bin/sh\nexit 1\n' >"$d/old/python3"
-printf '#!/bin/sh\nexit 0\n' >"$d/bin/fclones"
-chmod +x "$d/old/python3" "$d/bin/fclones"
-"$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job.plist"
-recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job.plist" 2>/dev/null || true)
-case "$recorded" in
-    /*) assert_eq "interpreter: the job records the installer's python3" "$recorded" "$(python3 -c 'import sys; print(sys.executable)')" ;;
-    *) fail "interpreter: the job does not name its python3 by absolute path (got '$recorded')" ;;
-esac
-# With no newer one anywhere it looks: the prefix search is pointed at a
-# directory that does not exist, so the real Homebrew prefixes cannot answer.
-rc=0
-err=$(PATH="$d/old:$PATH" APFS_DEDUPE_BREW_BINS="$d/nobrew" "$TREE/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    0:*) fail "interpreter: the installer accepted a python3 older than 3.12" ;;
-    *"none of these is"*"$d/old/python3"*"$d/nobrew/python3"*) pass "interpreter: the installer refuses, naming where it looked" ;;
-    *) fail "interpreter: the installer refused without saying where it looked (got: $err)" ;;
-esac
-
-# ---- under sudo, the installer finds a newer python3 in a Homebrew prefix
-# when the one on PATH is too old ----
-# sudo gives a command a PATH without the Homebrew prefixes, so python3 there
-# is the /usr/bin/python3 macOS ships, older than 3.12, even on a Mac with
-# Homebrew's Python installed. The stub ahead of /usr/bin keeps "too old"
-# certain whatever /usr/bin/python3 is, and APFS_DEDUPE_BREW_BINS points the
-# prefix search at a link to this run's python3.
-sudo_path="$d/old:/usr/bin:/bin:/usr/sbin:/sbin"
-mkdir -p "$d/brew"
-ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
-ln -s "$d/bin/fclones" "$d/brew/fclones"
-expected=$("$d/brew/python3" -c 'import sys; print(sys.executable)')
-rc=0
-env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
-recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job-sudo.plist" 2>/dev/null || true)
-assert_eq "interpreter: under a sudo PATH the installer records the python3 in a Homebrew prefix" "$rc:$recorded" "0:$expected"
 
 # A preview is the same preflight a scheduled apply must pass before launchd
 # receives it, and lets the tests exercise rejection without installing a job.
@@ -820,7 +781,6 @@ fi
 
 d="$WORK/install-requirements"
 mkdir -p "$d/scope" "$d/bin"
-test_python=$(python3 -c 'import sys; print(sys.executable)')
 expect_unschedulable() {
     reason=$1
     shift
@@ -837,31 +797,70 @@ expect_unschedulable() {
 }
 
 expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-    APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
+    APFS_DEDUPE_BREW_BINS="$d/no-brew" \
     "$TREE/install-daily.sh" --print --scope "$d/scope"
 
-# A daemon preview should tell the operator what to configure before checking
-# the deployment or tool paths, even if only one setting is missing.
-system_settings_error='error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.'
-expect_unschedulable "$system_settings_error" \
-    env -u APFS_DEDUPE_PYTHON_ROOT -u APFS_DEDUPE_PYTHON -u APFS_DEDUPE_FCLONES \
-    "$TREE/install-daily.sh" --system --print
-for missing in APFS_DEDUPE_PYTHON_ROOT APFS_DEDUPE_PYTHON APFS_DEDUPE_FCLONES; do
-    expect_unschedulable "$system_settings_error" env \
-        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
-        "$missing=" "$TREE/install-daily.sh" --system --print
-done
+# A preview should name the protected copy launchd will use. The source is
+# deliberately somewhere else so a plist tied to this checkout or Homebrew
+# fails the test, and the rotation rule is checked separately from the XML.
+mkdir -p "$d/first" "$d/second"
+ln -s /usr/bin/true "$d/first/fclones"
+ln -s /usr/bin/false "$d/second/fclones"
+runtime="/Library/Application Support/apfs-dedupe"
+if env -u APFS_DEDUPE_FCLONES APFS_DEDUPE_BREW_BINS="$d/first $d/second" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope" >"$d/preview" 2>"$d/scanner"; then
+    sed -n '1,/<\/plist>/p' "$d/preview" >"$d/daemon.plist"
+    if plutil -lint "$d/daemon.plist" >/dev/null 2>&1; then
+        pass "system preview: the rendered job is a valid plist"
+    else
+        fail "system preview: the rendered job is not a valid plist"
+    fi
+    assert_eq "system preview: launchd runs via the system shell" \
+        "$(plutil -extract ProgramArguments.0 raw -o - "$d/daemon.plist")" "/bin/sh"
+    assert_eq "system preview: the wrapper runs from the installed directory" \
+        "$(plutil -extract ProgramArguments.1 raw -o - "$d/daemon.plist")" "$runtime/apfs-dedupe.sh"
+    assert_eq "system preview: the scanner runs from the installed directory" \
+        "$(plutil -extract EnvironmentVariables.APFS_DEDUPE_FCLONES raw -o - "$d/daemon.plist")" "$runtime/bin/fclones"
+    assert_eq "system preview: the job uses the system PATH" \
+        "$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/daemon.plist")" "/usr/bin:/bin:/usr/sbin:/sbin"
+    # Read the keys to catch stale settings regardless of their values.
+    assert_eq "system preview: PATH and fclones are the only environment settings" \
+        "$(plutil -extract EnvironmentVariables raw -expect dictionary -o - "$d/daemon.plist" | LC_ALL=C sort)" \
+        "APFS_DEDUPE_FCLONES
+PATH"
+    assert_eq "system preview: uses the first Homebrew candidate and follows its symlink" \
+        "$(cat "$d/scanner")" "fclones source: /usr/bin/true"
+    if grep -qxF '/Library/Logs/apfs-dedupe.log  root:wheel  600  7  1024  *  NZ' "$d/preview"; then
+        pass "system preview: the rotation rule bounds the log and keeps archives private"
+    else
+        fail "system preview: the rotation rule is missing or changed"
+    fi
+else
+    fail "system preview: preflight failed ($(cat "$d/scanner"))"
+fi
 
-# A daemon must refuse before generating a job below an unsafe parent.
-expect_unsafe_daemon() {
-    expect_unschedulable "$1" env \
-        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
-        "$2" --system --print
-}
-cp "$TREE/install-daily.sh" "$d/install-daily.sh"
-expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "$d/install-daily.sh"
-expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh"
-[ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unsafe_daemon 'unsafe --system path:' "$HERE/../install-daily.sh"
+# A directory without a scanner must not mask a later Homebrew candidate.
+rc=0
+chosen=$(env -u APFS_DEDUPE_FCLONES APFS_DEDUPE_BREW_BINS="$d/no-brew $d/second" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "system scanner: skips a Homebrew prefix without a scanner" \
+    "$rc:$chosen" "0:fclones source: /usr/bin/false"
+
+# An explicit choice must beat the package search, and a broken pin must
+# refuse the install instead of silently substituting a different executable.
+rc=0
+chosen=$(APFS_DEDUPE_FCLONES="$d/second/fclones" APFS_DEDUPE_BREW_BINS="$d/first" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "system scanner: an explicit symlink overrides the Homebrew candidate" \
+    "$rc:$chosen" "0:fclones source: /usr/bin/false"
+expect_unschedulable "fclones not found or not executable at $d/missing" \
+    env APFS_DEDUPE_FCLONES="$d/missing" APFS_DEDUPE_BREW_BINS="$d/first" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope"
+
+# The system route must never choose a caller PATH binary implicitly.
+expect_unschedulable "fclones not found or not executable at $d/no-brew" \
+    env -u APFS_DEDUPE_FCLONES PATH="$d/first:$PATH" APFS_DEDUPE_BREW_BINS="$d/no-brew" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope"
 
 # Pasting the hint from a different directory must still find the installer.
 # Use the scratch home and suppress launchctl so the real agent is untouched.
@@ -889,7 +888,7 @@ cat >"$d/bin/sw_vers" <<EOF
 printf '%s\n' 14.7
 EOF
 chmod +x "$d/bin/sw_vers"
-if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" APFS_DEDUPE_PYTHON="$test_python" \
+if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" \
     "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
     recorded_path=$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/job.plist")
     case ":$recorded_path:" in
@@ -2564,7 +2563,7 @@ assert_eq "non-APFS: a scope whose filesystem cannot be read is refused" "$rc:$e
 d="$WORK/unbuilt"
 mkdir -p "$d/lib" "$d/scope"
 cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
-cp "$TREE/lib/"*.sh "$TREE/lib/"*.py "$d/lib/"
+cp "$TREE/lib/"*.sh "$d/lib/"
 unbuilt="1:error: the engine is not built ($d/lib/apfs-dedupe-engine is missing); run make in $d."
 rc=0
 err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
@@ -2580,7 +2579,7 @@ assert_eq "unbuilt: the installer says to run make" "$rc:$err" "$unbuilt"
 d="$WORK/stale"
 mkdir -p "$d/lib" "$d/scope"
 cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
-cp "$TREE/lib/"*.sh "$TREE/lib/"*.py "$TREE/lib/apfs-dedupe-engine" "$d/lib/"
+cp "$TREE/lib/"*.sh "$TREE/lib/apfs-dedupe-engine" "$d/lib/"
 cp -R "$HERE/../src" "$HERE/../Makefile" "$d/"
 touch -t 202001010000 "$d/lib/apfs-dedupe-engine"
 stale="1:error: the engine is older than its source ($d/lib/apfs-dedupe-engine); run make in $d."
@@ -2849,7 +2848,7 @@ done
 root_case="$d/root-refusal"
 mkdir -p "$root_case/bin" "$root_case/lib"
 cp "$TREE/apfs-dedupe.sh" "$root_case/"
-cp "$TREE/lib/"*.sh "$TREE/lib/"*.py "$root_case/lib/"
+cp "$TREE/lib/"*.sh "$root_case/lib/"
 # Substitute only the system UID query in the scratch copy. Do not put a
 # test override in the shipped commands or run the fixture under sudo.
 sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$TREE/install-daily.sh" >"$root_case/install-daily.sh"
@@ -2858,12 +2857,7 @@ cat >"$root_case/bin/id" <<EOF
 printf '%s\n' id >>"$root_case/calls"
 printf '%s\n' 0
 EOF
-cat >"$root_case/bin/python3" <<EOF
-#!/bin/sh
-printf '%s\n' python3 >>"$root_case/calls"
-exit 1
-EOF
-chmod +x "$root_case/bin/id" "$root_case/bin/python3"
+chmod +x "$root_case/bin/id"
 
 expect_root_refusal() {
     action=$1 want=$2
@@ -2871,7 +2865,7 @@ expect_root_refusal() {
     : >"$root_case/calls"
     rm -f "$d/launchctl.log"
     rc=0
-    err=$(HOME="$d/uhome" PATH="$root_case/bin:$d/bin:$PATH" APFS_DEDUPE_PYTHON=python3 \
+    err=$(HOME="$d/uhome" PATH="$root_case/bin:$d/bin:$PATH" \
         /bin/sh "$root_case/install-daily.sh" "$@" 2>&1 >"$root_case/stdout") || rc=$?
     case "$rc:$err" in
         1:*"$want"*) pass "installer root refusal: $action reports the refusal" ;;
