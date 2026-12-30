@@ -37,9 +37,10 @@ body:
     attributes:
       label: fclones version
       description: >
-        For a `--system` failure, run
+        For a failure of the installed `--system` job, run
         `"/Library/Application Support/apfs-dedupe/bin/fclones" --version`.
-        Otherwise, run `fclones --version` from `PATH`.
+        Otherwise, run `fclones --version` from `PATH`, or on the binary you
+        passed as `APFS_DEDUPE_FCLONES`.
       placeholder: "0.35.0"
     validations:
       required: false
