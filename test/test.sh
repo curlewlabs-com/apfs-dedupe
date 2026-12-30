@@ -901,6 +901,7 @@ print
 print
 bootstrap" ]; then
     pass "install replacement: waits for the agent to disappear before bootstrap"
+    assert_eq "install replacement: the published agent plist has mode 644" "$(perms "$plist")" "644"
 else
     fail "install replacement: did not wait for unload (rc=$rc, got: $out, calls: $(cat "$d/launchctl.log"))"
 fi

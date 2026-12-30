@@ -638,12 +638,11 @@ mkdir -p "$(dirname -- "$PLIST")" "$(dirname -- "$LOG")"
 # as the installed plist so publishing it is a rename.
 STAGED_PLIST=$(mktemp "$PLIST.XXXXXX")
 gen_plist >"$STAGED_PLIST"
+# Keep the installed plist's mode when publishing the private staging file.
+chmod 644 "$STAGED_PLIST"
 if [ "$MODE" = system ]; then
-    # launchd refuses a LaunchDaemon plist that is group/world-writable or
-    # has an owner other than root:wheel. Set ownership and mode explicitly
-    # so loading the job is independent of the installer's umask.
+    # launchd requires root:wheel ownership for a LaunchDaemon plist.
     chown root:wheel "$STAGED_PLIST"
-    chmod 644 "$STAGED_PLIST"
     # The daemon log contains full paths across every user's home. Create it
     # root-readable only before launchd opens StandardOutPath/StandardErrorPath.
     touch "$LOG"
