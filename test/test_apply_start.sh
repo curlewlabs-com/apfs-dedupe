@@ -238,13 +238,6 @@ outcome "lock: held by another run, --report-busy exits 75" 75 "$BUSY" "" \
     --apply --work-dir "$d/busy" --report-busy
 exec 3>&-
 wait "$holder"
-# EWOULDBLOCK, EINPROGRESS or EALREADY means the lock is held.
-for error in 35 36 37; do
-    echo "$error" >"$STATE/flock-errno"
-    injected files --apply --work-dir "$d/busy"
-    assert_eq "lock: errno $error reads as held by another run" "$RC:$(cut -c1-40 "$ERR")" \
-        "0:note: another apfs-dedupe run is applyin"
-done
 echo 77 >"$STATE/flock-errno"
 injected files --apply --work-dir "$d/busy"
 assert_eq "lock: a failure that is not another run's lock is an error" "$RC:$(cat "$ERR")" \

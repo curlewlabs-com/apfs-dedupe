@@ -251,18 +251,13 @@ static bool cache_kib(int dir, long long *kib, struct why *why) {
     return true;
 }
 
-/* The errors that mean a lock is held by someone else. */
-static bool held_elsewhere(int error) {
-    return error == EWOULDBLOCK || error == EALREADY || error == EINPROGRESS;
-}
-
 /*
  * Why the clear stopped on ERROR, from a call on NAME when there is one. A
  * lock held elsewhere is the one on db, which fclones holds while it has the
  * cache open.
  */
 static void failed(struct why *why, const char *name, int error) {
-    if (held_elsewhere(error)) {
+    if (error == EWOULDBLOCK) {
         snprintf(why->text, sizeof why->text, "%s", IN_USE);
     } else {
         reason(why, name, error);
@@ -565,7 +560,7 @@ int with_cache_lock(int argc, char **argv) {
         return cannot_lock(why, path, strerror(errno));
     }
     if (flock(dir, LOCK_EX | LOCK_NB) != 0) {
-        if (held_elsewhere(errno)) {
+        if (errno == EWOULDBLOCK) {
             return EX_TEMPFAIL;
         }
         return cannot_lock(why, path, strerror(errno));
@@ -607,7 +602,7 @@ int clear_cache(int argc, char **argv) {
     struct why why = {{0}};
     bool cleared = false;
     if (flock(dir, LOCK_EX | LOCK_NB) != 0) {
-        snprintf(why.text, sizeof why.text, "%s", held_elsewhere(errno) ? IN_USE : strerror(errno));
+        snprintf(why.text, sizeof why.text, "%s", errno == EWOULDBLOCK ? IN_USE : strerror(errno));
     } else {
         cleared = empty_cache(dir, &why);
     }

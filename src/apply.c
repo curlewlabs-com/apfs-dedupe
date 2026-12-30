@@ -219,8 +219,7 @@ static bool start_apply(const struct options *o, int *work_fd, int *status) {
         return false;
     }
     if (flock(*work_fd, LOCK_EX | LOCK_NB) != 0) {
-        /* flock says a held lock with EWOULDBLOCK; EALREADY and EINPROGRESS read the same. */
-        if (errno != EWOULDBLOCK && errno != EALREADY && errno != EINPROGRESS) {
+        if (errno != EWOULDBLOCK) {
             f = failure_of(errno);
             cannot_use_work_dir(work, &f);
             return false;
