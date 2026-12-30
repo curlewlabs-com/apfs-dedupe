@@ -38,19 +38,8 @@ struct inspection {
     struct extent *extents;
 };
 
-/*
- * Hands out the inspections of a list of files in list order, one at a time,
- * each taken when it is asked for.
- */
-struct inspector {
-    const struct path *files;
-    size_t next;
-};
-
-void inspector_start(struct inspector *in, const struct path *files);
-
-/* Fills OUT with the inspection of the next file in the list. */
-void inspector_take(struct inspector *in, struct inspection *out);
+/* Fills OUT with the inspection of FILE. */
+void inspect(const struct path *file, struct inspection *out);
 
 /* Whether A and B were both mapped, on the same device, to the same runs. */
 bool same_extents(const struct inspection *a, const struct inspection *b);

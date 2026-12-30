@@ -202,15 +202,14 @@ int apply(int argc, char **argv) {
     struct totals t = {0};
     struct progress p;
     progress_start(&p, file_count, &skips);
-    struct inspector in;
-    inspector_start(&in, r.files);
     struct inspection *inspected = alloc_array(largest, sizeof *inspected);
     for (size_t g = 0; g < r.group_count; g++) {
+        const struct path *files = &r.files[r.groups[g].first];
         size_t count = r.groups[g].count;
         for (size_t i = 0; i < count; i++) {
-            inspector_take(&in, &inspected[i]);
+            inspect(&files[i], &inspected[i]);
         }
-        dedupe_group(&r.files[r.groups[g].first], count, inspected, &skips, &t);
+        dedupe_group(files, count, inspected, &skips, &t);
         for (size_t i = 0; i < count; i++) {
             inspection_free(&inspected[i]);
         }

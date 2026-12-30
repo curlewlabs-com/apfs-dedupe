@@ -68,7 +68,7 @@ static void read_extents(int fd, struct inspection *out) {
     out->extents = extents;
 }
 
-static void inspect(const struct path *file, struct inspection *out) {
+void inspect(const struct path *file, struct inspection *out) {
     *out = (struct inspection){.error = 0};
     if (lstat(file->bytes, &out->st) != 0) {
         out->error = errno;
@@ -83,16 +83,6 @@ static void inspect(const struct path *file, struct inspection *out) {
     }
     read_extents(fd, out);
     close(fd);
-}
-
-void inspector_start(struct inspector *in, const struct path *files) {
-    in->files = files;
-    in->next = 0;
-}
-
-void inspector_take(struct inspector *in, struct inspection *out) {
-    inspect(&in->files[in->next], out);
-    in->next++;
 }
 
 bool same_extents(const struct inspection *a, const struct inspection *b) {
