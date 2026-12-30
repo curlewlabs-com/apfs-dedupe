@@ -17,18 +17,24 @@
  * set, and renameatx_np name nothing.
  *
  * The metadata copy: fcopyfile carries the mode, owner, flags, the access and
- * modification times and the extended attributes. Of the ACL it carries only
- * the entries not marked inherited, keeping the destination's inherited ones,
- * and the clone, made in the work directory, has none: so the source's ACL is
- * then set on the clone whole, inherited entries and their marks included.
- * Whether that took is not judged here: the clone's ACL is read back, as its
- * owner, group and mode are (swap.c), which also catches an fcopyfile that
- * reported success for writes it could not make. fcopyfile does not carry the
- * creation time, and a clone starts with its source's. So the creation time
- * is read from the source and set on the clone afterwards: a modification
- * time set earlier than the creation time moves the creation time back to
- * it. The read returns a 32-bit length and then the timespec, which the set
- * takes back as it is; a length other than the whole record fails with EIO.
+ * modification times and the extended attributes but one. Its attribute pass
+ * skips com.apple.quarantine, in clearing the destination's and in copying
+ * the source's, and the quarantine library then gives the clone the source's
+ * record with its time and agent rewritten, or nothing when the source has
+ * none, which leaves the clone the canonical's. So the source's quarantine
+ * bytes are set on the clone as they are, or the clone's removed when the
+ * source has none. Of the ACL it carries only the entries not marked
+ * inherited, keeping the destination's inherited ones, and the clone, made in
+ * the work directory, has none: so the source's ACL is then set on the clone
+ * whole, inherited entries and their marks included. Whether that took is not
+ * judged here: the clone's ACL is read back, as its owner, group and mode are
+ * (swap.c), which also catches an fcopyfile that reported success for writes
+ * it could not make. fcopyfile does not carry the creation time, and a clone
+ * starts with its source's. So the creation time is read from the source and
+ * set on the clone afterwards: a modification time set earlier than the
+ * creation time moves the creation time back to it. The read returns a 32-bit
+ * length and then the timespec, which the set takes back as it is; a length
+ * other than the whole record fails with EIO.
  * Only EACCES or EPERM from the set is a refusal to set times.
  *
  * Comparing bytes reads both files from the start, a MiB of each in turn,
@@ -48,6 +54,7 @@
 #include <sys/attr.h>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include "memory.h"
@@ -108,6 +115,36 @@ bool clone_into(int canonical_fd, int work_fd, const char *name, struct failure 
     return true;
 }
 
+static const char QUARANTINE[] = "com.apple.quarantine";
+
+/* Gives DST_FD SRC_FD's quarantine attribute as its bytes are, or none if it has none. */
+static bool copy_quarantine(int src_fd, int dst_fd, struct failure *f) {
+    ssize_t size = fgetxattr(src_fd, QUARANTINE, NULL, 0, 0, 0);
+    if (size < 0 && errno == ENOATTR) {
+        if (fremovexattr(dst_fd, QUARANTINE, 0) != 0 && errno != ENOATTR) {
+            *f = (struct failure){.error = errno,
+                                  .context = "cannot remove the quarantine attribute"};
+            return false;
+        }
+        return true;
+    }
+    if (size < 0) {
+        *f = failure_of(errno);
+        return false;
+    }
+    char *bytes = alloc_array((size_t)size + 1, 1);
+    ssize_t got = fgetxattr(src_fd, QUARANTINE, bytes, (size_t)size, 0, 0);
+    bool ok = got >= 0;
+    if (!ok) {
+        *f = failure_of(errno);
+    } else if (fsetxattr(dst_fd, QUARANTINE, bytes, (size_t)got, 0, 0) != 0) {
+        *f = (struct failure){.error = errno, .context = "cannot set the quarantine attribute"};
+        ok = false;
+    }
+    free(bytes);
+    return ok;
+}
+
 /* The creation time as getattrlist returns it: the record's length, then the time. */
 struct crtime_record {
     uint32_t length;
@@ -118,6 +155,9 @@ bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f
     *times_denied = false;
     if (fcopyfile(src_fd, dst_fd, NULL, COPYFILE_METADATA) != 0) {
         *f = failure_of(errno);
+        return false;
+    }
+    if (!copy_quarantine(src_fd, dst_fd, f)) {
         return false;
     }
     acl_t acl = acl_get_fd_np(src_fd, ACL_TYPE_EXTENDED);

@@ -129,6 +129,24 @@ scenario_acl() {
     report "$t/shared/a $t/shared/b $t/plain" >"$1/in"
 }
 
+# The quarantine attribute, which the metadata copy carries apart from the
+# others: a canonical quarantined beside a duplicate that is not, the
+# reverse, and both with different records.
+Q1='0081;65000000;Safari;11111111-1111-1111-1111-111111111111'
+Q2='0083;66000000;Chrome;22222222-2222-2222-2222-222222222222'
+scenario_quarantine() {
+    t=$1/tree
+    for pair in canon dup both; do
+        put "$t/$pair/a" small
+        put "$t/$pair/b" small
+    done
+    xattr -w com.apple.quarantine "$Q1" "$t/canon/a"
+    xattr -w com.apple.quarantine "$Q1" "$t/dup/b"
+    xattr -w com.apple.quarantine "$Q1" "$t/both/a"
+    xattr -w com.apple.quarantine "$Q2" "$t/both/b"
+    report "$t/canon/a $t/canon/b" "$t/dup/a $t/dup/b" "$t/both/a $t/both/b" >"$1/in"
+}
+
 scenario_skips() {
     t=$1/tree
     put "$t/a" big
@@ -337,6 +355,44 @@ cat >"$WORK/want.snap" <<'EOF'
 'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
 EOF
 applied "ACLs: inherited entries kept, and none given to a duplicate that had none" acl 1 --verbose
+
+# The snapshot holds each record's hash: the canonicals' are as they were.
+cat >"$WORK/want.out" <<'EOF'
+cloned ROOT/tree/canon/a -> ROOT/tree/canon/b  (8.0 KiB allocated (4.9 KiB logical))
+cloned ROOT/tree/dup/a -> ROOT/tree/dup/b  (8.0 KiB allocated (4.9 KiB logical))
+cloned ROOT/tree/both/a -> ROOT/tree/both/b  (8.0 KiB allocated (4.9 KiB logical))
+reclaimed: 24.0 KiB allocated (14.6 KiB logical) across 3 files
+note: not running as root, so N processes could not be read to check for open files.
+      A file one of them is writing could lose data. A run with sudo is expected to read every process, and stops and says so if it cannot.
+EOF
+cat >"$WORK/want.err" <<'EOF'
+checking 6 files in 3 groups...
+EOF
+cat >"$WORK/want.snap" <<'EOF'
+'tree' d mode=755 uid=U gid=G flags=0 links=5 size=160
+'tree/both' d mode=755 uid=U gid=G flags=0 links=4 size=128
+'tree/both/a' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164715.000000000 birth=1672977915.000000000 xattr:com.apple.quarantine=61e7eac25a769af0 content=627a3ba4110087fa share=s1
+'tree/both/b' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164776.000000000 birth=1673064316.000000000 xattr:com.apple.quarantine=ea53ed5683b13d75 content=627a3ba4110087fa share=s1
+'tree/canon' d mode=755 uid=U gid=G flags=0 links=4 size=128
+'tree/canon/a' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164471.000000000 birth=1672632311.000000000 xattr:com.apple.quarantine=61e7eac25a769af0 content=627a3ba4110087fa share=s2
+'tree/canon/b' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164532.000000000 birth=1672718712.000000000 content=627a3ba4110087fa share=s2
+'tree/dup' d mode=755 uid=U gid=G flags=0 links=4 size=128
+'tree/dup/a' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164593.000000000 birth=1672805113.000000000 content=627a3ba4110087fa share=s3
+'tree/dup/b' f mode=644 uid=U gid=G flags=0 links=1 size=5000 mtime=1704164654.000000000 birth=1672891514.000000000 xattr:com.apple.quarantine=61e7eac25a769af0 content=627a3ba4110087fa share=s3
+'work' d mode=700 uid=U gid=G flags=0 links=2 size=64
+EOF
+applied "quarantine: each duplicate keeps its own record, or none" quarantine 1 --verbose
+# And each duplicate's record byte for byte.
+q="$WORK/$N/tree"
+got=""
+for pair in canon dup both; do
+    got="$got|$(xattr -p com.apple.quarantine "$q/$pair/b" 2>/dev/null || echo none)"
+done
+if [ "$got" = "|none|$Q1|$Q2" ]; then
+    pass "quarantine: each duplicate's record, byte for byte"
+else
+    fail "quarantine: each duplicate's record, byte for byte (got '$got')"
+fi
 
 cat >"$WORK/want.out" <<'EOF'
 cloned ROOT/tree/a -> ROOT/tree/plain  (1.1 MiB allocated (1.1 MiB logical))

@@ -5,10 +5,10 @@
  *
  * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
  * readdir, fgetattrlist, fsetattrlist, fcopyfile, fchown, fchmodx_np,
- * fchmod, fclonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np. fchown,
- * fchmodx_np and fchmod are the calls fcopyfile makes to set a file's owner,
- * group and mode (fchmodx_np sets the group and the mode as well as the
- * ACL), and it reports success whether or not they worked.
+ * fchmod, fclonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np,
+ * fsetxattr. fchown, fchmodx_np and fchmod are the calls fcopyfile makes to
+ * set a file's owner, group and mode (fchmodx_np sets the group and the mode
+ * as well as the ACL), and it reports success whether or not they worked.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -48,6 +48,7 @@
 #include <sys/file.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include "inject.h"
@@ -416,6 +417,20 @@ static int acl_set_fd_np_as_set(int fd, acl_t acl, acl_type_t type) {
     return end(&c, result);
 }
 
+static unsigned long fsetxattr_calls;
+static int fsetxattr_as_set(int fd, const char *attr, const void *value, size_t size,
+                            uint32_t position, int options) {
+    if (passing()) {
+        return fsetxattr(fd, attr, value, size, position, options);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    int result = FAIL_OR(begin(&c, "fsetxattr", fd_name(fd, name), &fsetxattr_calls, &error), error,
+                         fsetxattr(fd, attr, value, size, position, options));
+    return end(&c, result);
+}
+
 #define INTERPOSE(replacement, replacee)                                                           \
     __attribute__((used, section("__DATA,__interpose"))) static const struct {                     \
         const void *with;                                                                          \
@@ -441,3 +456,4 @@ INTERPOSE(fclonefileat_as_set, fclonefileat);
 INTERPOSE(renameatx_np_as_set, renameatx_np);
 INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);
 INTERPOSE(acl_set_fd_np_as_set, acl_set_fd_np);
+INTERPOSE(fsetxattr_as_set, fsetxattr);

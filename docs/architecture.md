@@ -223,7 +223,9 @@ skipped and counted as protected. A run as root, which can set the owner and
 group, replaces such a duplicate. Flags and extended attributes are not read
 back: flags rightly differ between a duplicate and a clone of its canonical,
 and `fcopyfile` replaces the clone's extended attributes with the
-duplicate's.
+duplicate's, all but `com.apple.quarantine`: that record it rewrites, or
+leaves as the canonical's when the duplicate has none, so the engine then sets
+the duplicate's on the clone as its bytes are, or removes the clone's.
 
 ### 3. Fail-safe
 

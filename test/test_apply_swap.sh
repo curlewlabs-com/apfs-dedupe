@@ -279,6 +279,22 @@ assert_eq "fault: the clone's ACL not set: counted as protected, and the duplica
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(ls -le "$T/b" | sed 1d | tr '\n' ';'):$(work_files)" \
     "0:skip R/tree/b: its ACL could not be given to its clone; left as it is:$ino: 0: group:everyone allow read; 1: group:everyone inherited allow write;:"
 
+# The duplicate's quarantine record is set on the clone after the metadata
+# copy, whose own fsetxattr calls on the clone, for the duplicate's other
+# attributes, come first. With that set failing, the swap is not made and
+# the duplicate keeps its record.
+fresh
+qrec='0081;65000000;Safari;11111111-1111-1111-1111-111111111111'
+xattr -w com.apple.quarantine "$qrec" "$T/b"
+ino=$(stat -f %i "$T/b")
+cp "$WORK/fault-hook" "$STATE/hook"
+echo "fsetxattr */.apfsdedupe-* 3 5" >"$STATE/fail-at"
+echo fsetxattr >"$STATE/hook-on"
+injected files
+assert_eq "fault: setting the clone's quarantine record: the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
+    "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:$qrec:"
+
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
 warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
