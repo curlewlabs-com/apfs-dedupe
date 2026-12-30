@@ -151,7 +151,10 @@ truncate_and_regrow() {
     "$PROBE" truncate "$1" 1048576
     body 2097152 >>"$1"
 }
-extend_with_hole() { "$PROBE" truncate "$1" $((3145728 + 4096)); }
+extend_with_hole() {
+    _size=$((3145728 + 4096))
+    "$PROBE" truncate "$1" "$_size"
+}
 mmap_write() { "$PROBE" mmap-write "$1" 5000; }
 punch_hole() { "$PROBE" punch "$1" 1048576 1048576; }
 # moves CHANGE FILE OTHER: a fresh pair shares one clone id, and once CHANGE

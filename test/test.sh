@@ -913,9 +913,9 @@ escaped() {
     done
     ok=1
     for verb in "would clone" cloned; do
-        apply=''
-        [ "$verb" = cloned ] && apply=--apply
-        out=$("$SCRIPT" --scope "$root" --min 1 --no-cache --verbose ${apply:+"$apply"} 2>/dev/null) || ok=0
+        set -- --scope "$root" --min 1 --no-cache --verbose
+        [ "$verb" = cloned ] && set -- "$@" --apply
+        out=$("$SCRIPT" "$@" 2>/dev/null) || ok=0
         if [ "$prefiltered" = 1 ]; then
             case "$nl$out" in
                 *"${nl}not re-hashed: 1 files"*) ;;
@@ -1100,7 +1100,8 @@ assert_eq "format: size unit boundaries and the GiB->TiB fall-through" "$bad" ""
 bad=""
 for case in "0|0s" "5|5s" "59|59s" "60|1m00s" "61|1m01s" "599|9m59s" "3599|59m59s" "3600|1h00m" \
     "3661|1h01m"; do
-    got=$(printf '{"groups":[]}' | "$ENGINE" apply --scan-seconds "${case%%|*}" 2>/dev/null | head -n1)
+    seconds=${case%%|*}
+    got=$(printf '{"groups":[]}' | "$ENGINE" apply --scan-seconds "$seconds" 2>/dev/null | head -n1)
     [ "$got" = "scan completed in ${case#*|}" ] || bad="$bad ${case%%|*}:$got"
 done
 assert_eq "format: scan time seconds/minutes/hours boundaries" "$bad" ""
