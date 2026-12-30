@@ -19,6 +19,12 @@
  * the engine's environment less its DYLD_ variables, INJECT_STATE included,
  * and stdio on /dev/null, and the call waits for it. A script that does not exit 0 stops the engine
  * with abort(), so a hook whose action failed cannot let a test pass.
+ *
+ * The bound, for every library: the file alarm, a number of seconds, is read
+ * once as the library starts, and the engine gets SIGALRM, which ends it,
+ * that long after. A test whose engine could wait for ever if the code under
+ * test regressed sets it, so the case fails instead of hanging the suite;
+ * the bound ends with the engine, and nothing is left to cancel.
  */
 #ifndef INJECT_H
 #define INJECT_H
@@ -44,8 +50,6 @@ extern char **environ;
  * calls.
  */
 static bool inject_started;
-
-__attribute__((constructor)) static void inject_start(void) { inject_started = true; }
 
 /*
  * Reads the state file NAME into BUF, NUL-terminated, and returns true; or
@@ -120,6 +124,14 @@ static inline bool state_number(const char *name, long long *value) {
     }
     *value = strtoll(text, NULL, 10);
     return true;
+}
+
+__attribute__((constructor)) static void inject_start(void) {
+    inject_started = true;
+    long long seconds;
+    if (state_number("alarm", &seconds)) {
+        alarm((unsigned)seconds);
+    }
 }
 
 static inline void hook_failed(const char *when, const char *function, const char *n) {

@@ -48,6 +48,10 @@ assert_eq() { # assert_eq LABEL ACTUAL EXPECTED
 # changes the file it lands in.
 yes 'the duplicates of the swap cases' | head -c 5000 >"$WORK/content"
 printf 'NEW' >"$WORK/new"
+# The engine's bound in the cases where code that regressed could wait for
+# ever (the alarm file, inject.h): a healthy run takes milliseconds, so this
+# decides only how long such a regression takes to fail its case.
+BOUND=60
 
 # fresh [DUP...]: a new run directory $R: the tree $T holding the canonical a
 # and the duplicates DUP (b by default), each a copy of a, with metadata of
@@ -527,31 +531,29 @@ assert_eq "change: a canonical that is no longer a regular file stops the swap b
 
 # A duplicate that has become a fifo since its fresh look: the swap's opens
 # do not wait for a writer, and the device-and-inode check turns the fifo
-# away. Should an open wait, a guard the hook starts ends the engine after a
-# while, so a regression fails the case rather than hanging the suite; once
-# the engine is done the test ends the guard.
-changed "a fifo at the look" \
-    '"before openat 4") rm "$T/b"; mkfifo "$T/b"; (sleep 30; kill -9 "$PPID") </dev/null >/dev/null 2>&1 & echo $! >"$R/guard"'
-kill "$(cat "$R/guard")" 2>/dev/null || true
+# away. Should an open wait, the engine's bound ends it, so a regression
+# fails the case rather than hanging the suite.
+fresh
+echo "$BOUND" >"$STATE/alarm"
+printf '[ "$1 $2 $3" = "before openat 4" ] || exit 0\nrm "%s"; mkfifo "%s"\n' "$T/b" "$T/b" \
+    >"$STATE/hook"
+echo openat >"$STATE/hook-on"
+injected files
 assert_eq "change: a duplicate that became a fifo is left as it is, and no open waits for a writer" \
     "$RC:$(cat "$ERR"):$([ -p "$T/b" ] && echo fifo):$(work_files)" \
     "0:skip R/tree/b: replaced since it was checked; left as it is:fifo:"
 
 # The same for the inspection's open: the duplicate becomes a fifo between
-# the inspection's lstat and its open, with the same guard, started once.
-# The open does not wait, the fifo gives no extent map, and the fresh lstat
-# before the swap passes it over as not a regular file, with no skip
-# counted, as the inspection passes over one.
+# the inspection's lstat and its open, with the same bound. The open does
+# not wait, the fifo gives no extent map, and the fresh lstat before the
+# swap passes it over as not a regular file, with no skip counted, as the
+# inspection passes over one.
 fresh
-{
-    printf "T='%s' R='%s'\n" "$T" "$R"
-    printf '[ "$1 $2 $4" = "before open %s" ] && [ ! -e "$R/guard" ] || exit 0\n' "$T/b"
-    printf 'rm "$T/b"; mkfifo "$T/b"\n'
-    printf '(sleep 30; kill -9 "$PPID") </dev/null >/dev/null 2>&1 & echo $! >"$R/guard"\n'
-} >"$STATE/hook"
+echo "$BOUND" >"$STATE/alarm"
+printf '[ "$1 $2 $4" = "before open %s" ] || exit 0\nrm "%s"; mkfifo "%s"\n' "$T/b" "$T/b" "$T/b" \
+    >"$STATE/hook"
 echo open >"$STATE/hook-on"
 injected files
-kill "$(cat "$R/guard")" 2>/dev/null || true
 assert_eq "change: a duplicate that became a fifo before the inspection's open is passed over, and the open does not wait" \
     "$RC:$(cat "$ERR"):$([ -p "$T/b" ] && echo fifo):$(work_files):$(cat "$OUT")" \
     "0::fifo::reclaimed: 0.0 B allocated (0.0 B logical) across 0 files"
