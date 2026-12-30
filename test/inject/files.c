@@ -9,6 +9,11 @@
  * fsetxattr. fchown, fchmodx_np and fchmod are the calls fcopyfile makes to
  * set a file's owner, group and mode (fchmodx_np sets the group and the mode
  * as well as the ACL), and it reports success whether or not they worked.
+ * fsetxattr is taken only for com.apple.quarantine, and every other
+ * attribute goes straight through: fcopyfile sets the others on the clone
+ * first, as many as the file has, and the system adds attributes of its own
+ * to some files a process makes and not others, so a count over them all
+ * would differ from Mac to Mac.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -420,7 +425,7 @@ static int acl_set_fd_np_as_set(int fd, acl_t acl, acl_type_t type) {
 static unsigned long fsetxattr_calls;
 static int fsetxattr_as_set(int fd, const char *attr, const void *value, size_t size,
                             uint32_t position, int options) {
-    if (passing()) {
+    if (passing() || strcmp(attr, "com.apple.quarantine") != 0) {
         return fsetxattr(fd, attr, value, size, position, options);
     }
     char name[MAXPATHLEN];
