@@ -3,7 +3,11 @@
  * and lib/apply.py's helpers with the same arguments and the same failures.
  *
  * Every descriptor is opened close-on-exec, and every name opened in a
- * directory descriptor with O_NOFOLLOW. The parent directory is opened with
+ * directory descriptor with O_NOFOLLOW and O_NONBLOCK: a name that has
+ * become a fifo since it was looked at must not hold the run, its scope lock
+ * and its pending swaps while it waits for a writer. The non-blocking flag
+ * changes nothing for a regular file, and the checks on the opened
+ * descriptor turn anything else away. The parent directory is opened with
  * O_NOFOLLOW_ANY, and the clone's source path read with CLONE_NOFOLLOW_ANY,
  * so neither follows a symlink in any component.
  *
@@ -71,7 +75,7 @@ bool open_parent_dir(const struct path *file, int *fd, struct failure *f) {
 }
 
 bool open_in(int dirfd, const char *name, int flags, int *fd, struct failure *f) {
-    *fd = openat(dirfd, name, flags | O_NOFOLLOW | O_CLOEXEC);
+    *fd = openat(dirfd, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (*fd < 0) {
         *f = failure_named(errno, name, strlen(name));
         return false;

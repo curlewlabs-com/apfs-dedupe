@@ -20,7 +20,9 @@
  * The map is read with fcntl alone and never read(), so it cannot pull a
  * cloud file's bytes down. The open refuses only a symlink as the last
  * component: the dry-run must work on every release, and a symlinked
- * directory here can only make a map unreadable, which fails safe.
+ * directory here can only make a map unreadable, which fails safe. It does
+ * not wait, so a name that has become a fifo since the lstat cannot hold the
+ * run, and a descriptor that is not a regular file gives no map.
  *
  * A dataless file is never opened, since the apply skips it whatever its map
  * is. An fstat failure on the descriptor just opened, which lib/apply.py let
@@ -38,7 +40,7 @@
 
 static void read_extents(int fd, struct inspection *out) {
     struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
         return;
     }
     size_t count = 0;
@@ -77,7 +79,7 @@ void inspect(const struct path *file, struct inspection *out) {
     if (!S_ISREG(out->st.st_mode) || (out->st.st_flags & SF_DATALESS) != 0) {
         return;
     }
-    int fd = open(file->bytes, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open(file->bytes, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         return;
     }
