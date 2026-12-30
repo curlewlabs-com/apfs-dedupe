@@ -180,8 +180,8 @@ EOF
 done
 printf '{"withheld":9223372036854775807,"groups":[]}' >"$WORK/shared"
 engine --scan-seconds 1 --files-scanned 9223372036854775807 --shared "$WORK/shared"
-assert_eq "scan line: the largest file count and withheld count add up" "$(sed -n 2p "$OUT")" \
-    "scanned: 18446744073709551614 files in 1s"
+assert_eq "scan line: the largest file count and withheld count add up" "$RC|$(sed -n 2p "$OUT")" \
+    "0|scanned: 18446744073709551614 files in 1s"
 
 # ---- what is left alone, and why ----
 
@@ -388,8 +388,8 @@ skip $d/d: dataless (cloud-evicted); skipped to avoid forcing a download
 skip $d/d: dataless (cloud-evicted); skipping group to avoid forcing a download
 EOF
 assert_eq "dataless: both are counted, and only the other duplicate is planned" \
-    "$(grep -c '^would clone' "$OUT")|$(grep cloud-evicted "$OUT")" \
-    "1|  2  cloud-evicted (a clone would re-download them)"
+    "$RC|$(grep -c '^would clone' "$OUT")|$(grep cloud-evicted "$OUT")" \
+    "0|1|  2  cloud-evicted (a clone would re-download them)"
 rm "$STATE/dataless"
 
 # A compressed file holds its bytes on the disk, so only the dataless flag
@@ -429,8 +429,8 @@ EOF
 injected files --verbose
 chmod -N "$d/d"
 assert_eq "ACL: one that cannot be read skips the duplicate, with the read's error" \
-    "$(sed -n 2p "$ERR")|$(grep -c '^would clone' "$OUT")|$(grep 'unreadable (' "$OUT")" \
-    "skip $d/d: cannot read its ACL: [Errno 13] Permission denied|0|  1  unreadable (privacy protection or permissions)"
+    "$RC|$(sed -n 2p "$ERR")|$(grep -c '^would clone' "$OUT")|$(grep 'unreadable (' "$OUT")" \
+    "0|skip $d/d: cannot read its ACL: [Errno 13] Permission denied|0|  1  unreadable (privacy protection or permissions)"
 rm "$STATE/hook-on" "$STATE/hook"
 
 # ---- progress ----

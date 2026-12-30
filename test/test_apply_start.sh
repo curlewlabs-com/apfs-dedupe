@@ -224,7 +224,9 @@ for case in \
     record ${case%%|*}
     rest=${case#*|}
     injected files --apply --work-dir "$d/record"
-    assert_eq "privacy record: ${rest#*|}" "$(tail -n1 "$ERR")" "${rest%|*}"
+    want_rc=1
+    [ -n "${rest%|*}" ] || want_rc=0
+    assert_eq "privacy record: ${rest#*|}" "$RC:$(tail -n1 "$ERR")" "$want_rc:${rest%|*}"
 done
 rm "$STATE/getattrlist-reply"
 
