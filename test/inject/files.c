@@ -6,7 +6,7 @@
  * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
  * readdir, fgetattrlist, fsetattrlist, fcopyfile, fchown, fchmodx_np,
  * fchmod, fclonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np,
- * fsetxattr. fchown, fchmodx_np and fchmod are the calls fcopyfile makes to
+ * fsetxattr, fgetxattr. fchown, fchmodx_np and fchmod are the calls fcopyfile makes to
  * set a file's owner, group and mode (fchmodx_np sets the group and the mode
  * as well as the ACL), and it reports success whether or not they worked.
  * fsetxattr is taken only for com.apple.quarantine, and every other
@@ -16,6 +16,11 @@
  * would differ from Mac to Mac. fsetattrlist is taken only for a list that
  * names the creation time alone, for the same reason: fcopyfile sets the
  * clone's other times with it, in as many calls as its release makes.
+ * fgetxattr is taken only for a size query of com.apple.quarantine, no
+ * buffer and no capacity, the call the engine makes before it reads the
+ * record: fcopyfile and the quarantine library read attributes in ways a
+ * release may change, and a case that counts these calls sees one of theirs
+ * as a second call, so it fails rather than passing by mistake.
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -440,6 +445,27 @@ static int fsetxattr_as_set(int fd, const char *attr, const void *value, size_t 
     return end(&c, result);
 }
 
+static unsigned long fgetxattr_calls;
+static ssize_t fgetxattr_as_set(int fd, const char *attr, void *value, size_t size,
+                                uint32_t position, int options) {
+    if (passing() || value != NULL || size != 0 || strcmp(attr, "com.apple.quarantine") != 0) {
+        return fgetxattr(fd, attr, value, size, position, options);
+    }
+    char name[MAXPATHLEN];
+    struct call c;
+    int error;
+    if (begin(&c, "fgetxattr", fd_name(fd, name), &fgetxattr_calls, &error)) {
+        errno = error;
+        int result = -1;
+        return end(&c, result);
+    }
+    ssize_t got = fgetxattr(fd, attr, value, size, position, options);
+    int saved = errno;
+    run_hook("after", c.function, c.n, c.name, &hook_running);
+    errno = saved;
+    return got;
+}
+
 #define INTERPOSE(replacement, replacee)                                                           \
     __attribute__((used, section("__DATA,__interpose"))) static const struct {                     \
         const void *with;                                                                          \
@@ -466,3 +492,4 @@ INTERPOSE(renameatx_np_as_set, renameatx_np);
 INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);
 INTERPOSE(acl_set_fd_np_as_set, acl_set_fd_np);
 INTERPOSE(fsetxattr_as_set, fsetxattr);
+INTERPOSE(fgetxattr_as_set, fgetxattr);

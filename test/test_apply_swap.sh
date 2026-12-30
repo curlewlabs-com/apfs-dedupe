@@ -309,6 +309,26 @@ assert_eq "fault: setting the quarantine record on a clone lent owner-write: the
     "$RC:$(cat "$ERR"):$(stat -f %i:%Lp "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
     "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:400:$qrec:"
 
+# An empty record that grows between the engine's size query and its read:
+# the read, never of capacity 0, which would be a second size query, fails
+# for want of room, and the duplicate is left as it is. The library takes
+# only that size query (see its header), so the hook runs after the engine's,
+# and a second one, a system library's, would show in the count.
+fresh
+xattr -w com.apple.quarantine "" "$T/b"
+ino=$(stat -f %i "$T/b")
+cat >"$STATE/hook" <<EOF
+[ "\$1" = after ] || exit 0
+echo "\$3" >>"$R/queries"
+[ "\$3" = 1 ] && xattr -w com.apple.quarantine "$qrec" "$T/b"
+exit 0
+EOF
+echo fgetxattr >"$STATE/hook-on"
+injected files
+assert_eq "fault: a quarantine record that grows before it is read: the duplicate left as it is" \
+    "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files):$(cat "$R/queries")" \
+    "0:skip R/tree/b: [Errno 34] Result too large:$ino:$qrec::1"
+
 # The swap goes by the flags of what it has open, not the inspection's: here
 # the library tells the inspection a plain duplicate is compressed, so only
 # the swap's own check, on the clone of a compressed canonical and the
