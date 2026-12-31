@@ -569,11 +569,12 @@ assert_eq "usage: no --shared-out is a usage error, before any scope is examined
 # files.dylib gives by refusing the engine threads. A walk that visited
 # directories in the order their listings finished would list the sets in
 # another order. Such a walk failed every one of twenty runs with sixteen
-# directories here, and four in five with eight; forty leave room for a Mac
-# with fewer cores.
+# directories here, and four in five with eight. There are more directories
+# than the listing runs ahead by (LIST_AHEAD in walk.c) on purpose, so the
+# ring wraps and a slot left marked done hands the walk a stale listing.
 p="$WORK/pool-order"
 k=0
-while [ "$k" -lt 40 ]; do
+while [ "$k" -lt 80 ]; do
     mkdir -p "$p/dir$k"
     if [ $((k % 4)) -eq 0 ]; then
         seq -f "$p/dir$k/other%g" 1 200 | xargs touch
@@ -581,9 +582,9 @@ while [ "$k" -lt 40 ]; do
     k=$((k + 1))
 done
 k=0
-while [ "$k" -lt 40 ]; do
+while [ "$k" -lt 80 ]; do
     body 4096 >"$p/dir$k/set$k"
-    cp -c "$p/dir$k/set$k" "$p/dir$(((k + 1) % 40))/clone$k"
+    cp -c "$p/dir$k/set$k" "$p/dir$(((k + 1) % 80))/clone$k"
     k=$((k + 1))
 done
 prefilter --scope "$p" --min 1
@@ -593,7 +594,7 @@ DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/no-state" "$ENGIN
     --scope "$p" --min 1 --shared-out "$WORK/one.shared" >"$WORK/one.offered" 2>/dev/null || one_rc=$?
 assert_eq "pool: what fclones is given and the shared file are the one thread's, whatever order listings finish in" \
     "$rc:$(cmp -s "$OFFERED" "$WORK/one.offered" && echo same):$(cmp -s "$SHARED" "$WORK/one.shared" && echo same):$(sed -n 's/^{"withheld": \([0-9]*\),.*/\1/p' "$SHARED")" \
-    "$one_rc:same:same:40"
+    "$one_rc:same:same:80"
 
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1

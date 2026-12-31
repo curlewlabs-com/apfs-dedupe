@@ -699,11 +699,13 @@ applied "the scan's figures in the summary" stats 1 --scan-seconds 75 --files-sc
 
 # ---- the pool ----
 
-# one_thread ARG...: the engine with ARG..., on one thread: files.dylib
-# refuses it threads, and changes nothing else without state files.
+# one_thread ARG...: the engine with ARG..., on one thread, ended after a
+# minute: files.dylib refuses it threads, and with no state file but the
+# bound changes nothing else.
 one_thread() {
-    mkdir -p "$WORK/no-state"
-    DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/no-state" "$ENGINE" "$@"
+    mkdir -p "$WORK/one-thread"
+    echo 60 >"$WORK/one-thread/alarm"
+    DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/one-thread" "$ENGINE" "$@"
 }
 
 # bounded ARG...: the engine with ARG... on its threads, ended after a
@@ -754,7 +756,10 @@ assert_eq "pool: a dry run's plan and skip lines are the one thread's, whatever 
 # waited for a whole group's inspections before taking any would wait for
 # ever here, and the bound ends it. One file more than the window is all
 # it takes, and names that are not there are the cheapest files the
-# inspection can be given.
+# inspection can be given. The same input on one thread must give the same
+# answer: there the main thread works each item out itself when it comes to
+# it, so a slot left marked done when the ring wraps hands back the item a
+# window earlier, where the threads may already have rewritten the slot.
 p="$WORK/pool-group"
 mkdir -p "$p"
 printf same >"$p/canonical"
@@ -769,8 +774,11 @@ printf same >"$p/canonical"
 } >"$p/in"
 rc=0
 bounded apply <"$p/in" >"$p/out" 2>"$p/err" || rc=$?
+one_rc=0
+one_thread apply <"$p/in" >"$p/one.out" 2>"$p/one.err" || one_rc=$?
 assert_eq "pool: a group larger than the inspection's window goes through" \
-    "$rc:$(grep -c '^  1024  could not be examined' "$p/out")" "0:1"
+    "$rc:$(grep -c '^  1024  could not be examined' "$p/out"):$one_rc:$(grep -c '^  1024  could not be examined' "$p/one.out")" \
+    "0:1:0:1"
 
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1
