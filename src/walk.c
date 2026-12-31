@@ -24,7 +24,11 @@
  * files, which fclones skips without -L and -S.
  *
  * The listing is one call from a directory to its entries or an errno
- * (list_dir), with all the bookkeeping here, between calls.
+ * (list_dir), made on the pool's threads ahead of the walk (pool.c), with
+ * all the bookkeeping here, on the main thread. The walk takes the listings
+ * in the order it queued the directories, so it records the candidates in
+ * the same order whatever order the listings finish in, and that order
+ * decides the order of the sets and of the files within one.
  */
 #include "walk.h"
 
@@ -35,7 +39,15 @@
 
 #include "bulk.h"
 #include "memory.h"
+#include "pool.h"
 #include "utf8.h"
+
+/*
+ * How many directories the listing may run ahead of the walk: enough to keep
+ * the pool's threads busy, while each listing waits in memory, whole, until
+ * the walk takes it.
+ */
+enum { LIST_AHEAD = 64 };
 
 struct dir {
     struct dir *parent; /* NULL for a scope */
@@ -404,6 +416,19 @@ static void offer_paths(struct walk *w, struct dir **scopes, size_t scope_count,
     free(kept);
 }
 
+/* What the pool gives back for a directory: its entries, or the errno that stopped the listing. */
+struct listed {
+    int error;
+    struct listing listing;
+};
+
+static void list_item(const void *item, void *result, void *scratch) {
+    const struct dir *d = item;
+    struct listed *out = result;
+    out->listing = (struct listing){0};
+    out->error = list_dir(d->path, scratch, &out->listing);
+}
+
 int walk_scopes(char *const *scopes, size_t count, uint64_t min_size, const struct excludes *x,
                 struct walk_result *out) {
     *out = (struct walk_result){0};
@@ -421,16 +446,21 @@ int walk_scopes(char *const *scopes, size_t count, uint64_t min_size, const stru
     for (size_t i = 0; i < count; i++) {
         roots[i] = new_dir(&w, NULL, scopes[i], strlen(scopes[i]));
     }
-    unsigned char *buf = alloc_array(BULK_BUFFER, 1);
-    struct listing l = {0};
+    struct pool *pool = pool_start(LIST_AHEAD, sizeof(struct listed), BULK_BUFFER, list_item);
+    size_t put = 0;
     while (w.queue_head < w.queue_len) {
-        struct dir *d = w.queue[w.queue_head++];
-        if (list_dir(d->path, buf, &l) == 0) {
-            visit(&w, d, &l);
+        while (put < w.queue_len && !pool_full(pool)) {
+            pool_put(pool, w.queue[put++]);
         }
+        struct listed *l = pool_next(pool);
+        struct dir *d = w.queue[w.queue_head++];
+        if (l->error == 0) {
+            visit(&w, d, &l->listing);
+        }
+        free_listing(&l->listing);
+        pool_release(pool);
     }
-    free_listing(&l);
-    free(buf);
+    pool_stop(pool);
     make_sets(&w, out);
     offer_paths(&w, roots, count, out);
     return 0;

@@ -510,7 +510,7 @@ does the same on every Mac. When no thread has taken the file the main thread ne
 next, the main thread inspects it itself, so a pool whose threads could not be
 started makes the one-thread run, call for call; the suite's library that counts
 calls refuses the engine its threads for that reason. The prefilter's listing runs on
-one thread.
+a pool in the same way (see [Re-runs](#re-runs-hashing-only-what-changed)).
 
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.
@@ -729,8 +729,11 @@ itself; and collapsing them to one spelling would let an `--exclude` that tells
 the spellings apart select other files than `fclones` does from the scopes as
 given.
 
-The listing runs on one thread. What it saves is the reading of every withheld
-file. Until the walk ends the prefilter keeps a record of every directory it
+The listing runs on the pool's threads, at most a fixed number of directories
+ahead of the walk, which takes the listings in the order it queued the
+directories: it records the candidates in that order, which decides the order of
+the sets, so its output is one thread's. What it saves is the reading of every
+withheld file. Until the walk ends the prefilter keeps a record of every directory it
 lists, with the names of the files and subdirectories in it, and the path of
 every clone candidate, so its memory grows with the number of entries under the
 scopes. The apply keeps the withheld sets in memory until it has merged them
