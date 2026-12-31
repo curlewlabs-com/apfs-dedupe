@@ -587,10 +587,17 @@ while [ "$k" -lt 80 ]; do
     cp -c "$p/dir$k/set$k" "$p/dir$(((k + 1) % 80))/clone$k"
     k=$((k + 1))
 done
-prefilter --scope "$p" --min 1
-mkdir -p "$WORK/no-state"
+# Both runs end by the bound (inject.h), sysctl.dylib loaded for it alone:
+# this is the one case whose listing ring wraps, so a walk that hung only
+# then would otherwise hang the suite here, before the bounded cases below.
+mkdir -p "$WORK/bound"
+echo 60 >"$WORK/bound/alarm"
+rm -f "$OFFERED" "$SHARED"
+rc=0
+DYLD_INSERT_LIBRARIES="$BUILT/sysctl.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" prefilter \
+    --scope "$p" --min 1 --shared-out "$SHARED" >"$OFFERED" 2>/dev/null || rc=$?
 one_rc=0
-DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/no-state" "$ENGINE" prefilter \
+DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" prefilter \
     --scope "$p" --min 1 --shared-out "$WORK/one.shared" >"$WORK/one.offered" 2>/dev/null || one_rc=$?
 assert_eq "pool: what fclones is given and the shared file are the one thread's, whatever order listings finish in" \
     "$rc:$(cmp -s "$OFFERED" "$WORK/one.offered" && echo same):$(cmp -s "$SHARED" "$WORK/one.shared" && echo same):$(sed -n 's/^{"withheld": \([0-9]*\),.*/\1/p' "$SHARED")" \

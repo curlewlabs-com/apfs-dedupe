@@ -783,9 +783,9 @@ assert_eq "pool: a group larger than the inspection's window goes through" \
 # The same canonical and duplicate in two groups, with a batch of other
 # swaps between them (SETTLE_MAX_PENDING in swaps.h), so the first swap of d
 # has settled when the second group's turn comes. The pool can inspect d
-# for the second group before that swap or after it, and either way d is
-# replaced once: inspected after, it is a clone already; inspected before,
-# the file at its path is no longer the one inspected (dedupe.c).
+# for the second group before that swap or after it; either way d is
+# replaced once (dedupe.c), and that is all the case asserts, not how the
+# second group counts it.
 p="$WORK/pool-twice"
 mkdir -p "$p/tree"
 printf twice >"$p/tree/c"
