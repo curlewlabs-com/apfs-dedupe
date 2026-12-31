@@ -697,5 +697,80 @@ cat >"$WORK/want.snap" <<'EOF'
 EOF
 applied "the scan's figures in the summary" stats 1 --scan-seconds 75 --files-scanned 12
 
+# ---- the pool ----
+
+# one_thread ARG...: the engine with ARG..., on one thread: files.dylib
+# refuses it threads, and changes nothing else without state files.
+one_thread() {
+    mkdir -p "$WORK/no-state"
+    DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/no-state" "$ENGINE" "$@"
+}
+
+# bounded ARG...: the engine with ARG... on its threads, ended after a
+# minute: sysctl.dylib is loaded for its bound alone.
+bounded() {
+    mkdir -p "$WORK/bound"
+    echo 60 >"$WORK/bound/alarm"
+    DYLD_INSERT_LIBRARIES="$BUILT/sysctl.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" "$@"
+}
+
+# The pool's threads inspect files ahead of the apply, and the apply takes
+# each inspection in report order (pool.c). Here the groups' duplicates cost
+# the inspection different amounts (a copy to map, a name that is not there,
+# a hard link, a directory), so inspections finish out of order, and the dry
+# run's plan and --verbose lines must be those of the run on one thread. A
+# pool that handed results back in the order they finished would give a
+# file another's inspection. Such a pool failed every one of twenty runs
+# with eight groups here; forty leave room for a Mac with fewer cores.
+p="$WORK/pool-order"
+mkdir -p "$p/tree"
+{
+    printf '{"groups":['
+    k=0
+    while [ "$k" -lt 40 ]; do
+        printf same >"$p/tree/c$k"
+        case $((k % 4)) in
+            0) printf same >"$p/tree/d$k" ;;
+            2) printf same >"$p/tree/d$k" && ln "$p/tree/d$k" "$p/tree/link$k" ;;
+            3) mkdir "$p/tree/d$k" ;;
+        esac
+        [ "$k" -eq 0 ] || printf ','
+        printf '{"files":["%s","%s"]}' "$p/tree/c$k" "$p/tree/d$k"
+        k=$((k + 1))
+    done
+    printf ']}'
+} >"$p/in"
+rc=0
+bounded apply --verbose <"$p/in" >"$p/out" 2>"$p/err" || rc=$?
+one_rc=0
+one_thread apply --verbose <"$p/in" >"$p/one.out" 2>"$p/one.err" || one_rc=$?
+assert_eq "pool: a dry run's plan and skip lines are the one thread's, whatever order inspections finish in" \
+    "$rc:$(cmp -s "$p/out" "$p/one.out" && echo same):$(cmp -s "$p/err" "$p/one.err" && echo same):$(grep -c '^would clone ' "$p/out")" \
+    "$one_rc:same:same:10"
+
+# A group larger than the window the inspection runs ahead in (INSPECT_AHEAD
+# in apply.c): the apply takes each inspection, and frees its place, before
+# it puts the next, so a group of any size goes through. A main thread that
+# waited for a whole group's inspections before taking any would wait for
+# ever here, and the bound ends it. One file more than the window is all
+# it takes, and names that are not there are the cheapest files the
+# inspection can be given.
+p="$WORK/pool-group"
+mkdir -p "$p"
+printf same >"$p/canonical"
+{
+    printf '{"groups":[{"files":["%s"' "$p/canonical"
+    k=0
+    while [ "$k" -lt 1024 ]; do
+        printf ',"%s"' "$p/gone$k"
+        k=$((k + 1))
+    done
+    printf ']}]}'
+} >"$p/in"
+rc=0
+bounded apply <"$p/in" >"$p/out" 2>"$p/err" || rc=$?
+assert_eq "pool: a group larger than the inspection's window goes through" \
+    "$rc:$(grep -c '^  1024  could not be examined' "$p/out")" "0:1"
+
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1

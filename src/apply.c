@@ -27,17 +27,19 @@
  * one line and status 1. Then the report is read.
  *
  * Files are inspected in report order, a whole group before any of its
- * duplicates is planned, on the one thread (docs/architecture.md,
- * "Inspecting files"); an apply checks whether its batch of swaps is due
- * before each inspection (swaps.c). At the end an apply settles what is
- * pending, and after its summary says what it could not check. It exits 71,
- * EX_OSERR, when a scan for open files could not be relied on and it stopped
- * replacing files: nothing is wrong with what it did, but it is not the run a
- * status of 0 promises, and a caller that sees only the status has no
- * warning to read. A write to standard output that failed is reported last,
- * with status 1, or 71 if the run stopped. So, in an apply, is one to
- * standard error, where the warnings naming the files a swap kept went: on
- * standard output, if it still works, with the work directory to look in.
+ * duplicates is planned, on the pool's threads ahead of the main thread
+ * (pool.c), which takes each inspection in that order and does everything
+ * else (docs/architecture.md, "Inspecting files"); an apply checks whether
+ * its batch of swaps is due before it takes each inspection (swaps.c). At
+ * the end an apply settles what is pending, and after its summary says what
+ * it could not check. It exits 71, EX_OSERR, when a scan for open files
+ * could not be relied on and it stopped replacing files: nothing is wrong
+ * with what it did, but it is not the run a status of 0 promises, and a
+ * caller that sees only the status has no warning to read. A write to
+ * standard output that failed is reported last, with status 1, or 71 if the
+ * run stopped. So, in an apply, is one to standard error, where the warnings
+ * naming the files a swap kept went: on standard output, if it still works,
+ * with the work directory to look in.
  *
  * An apply ignores SIGPIPE, the one signal any subcommand of the engine
  * sets aside: a reader that closes stdout or stderr (an apply piped into
@@ -63,6 +65,7 @@
 #include "inspect.h"
 #include "machine.h"
 #include "memory.h"
+#include "pool.h"
 #include "progress.h"
 #include "quote.h"
 #include "report.h"
@@ -147,6 +150,35 @@ static bool parse_options(int argc, char **argv, struct options *o) {
         }
     }
     return true;
+}
+
+/*
+ * How many files the inspection may run ahead of the apply, the earlier
+ * engine's figure: enough to keep the pool's threads busy, and few enough
+ * that an inspection is seconds old at most when the apply reaches its file.
+ */
+enum { INSPECT_AHEAD = 1024 };
+
+static void inspect_item(const void *item, void *result, void *scratch) {
+    (void)scratch;
+    inspect(item, result);
+}
+
+/*
+ * Puts R's files in the pool, in the order they are inspected, from the file
+ * *FILE of group *GROUP on, for as long as it has room.
+ */
+static void put_ahead(struct pool *pool, const struct report *r, size_t *group, size_t *file) {
+    while (!pool_full(pool)) {
+        while (*group < r->group_count && *file == r->groups[*group].count) {
+            (*group)++;
+            *file = 0;
+        }
+        if (*group == r->group_count) {
+            return;
+        }
+        pool_put(pool, &r->files[r->groups[*group].first + (*file)++]);
+    }
 }
 
 static void print_summary(const struct options *o, const struct report *r, const struct totals *t,
@@ -301,6 +333,8 @@ int apply(int argc, char **argv) {
     struct progress p;
     progress_start(&p, file_count, &skips, swaps != NULL ? &swaps->run.cloned : NULL);
     struct inspection *inspected = alloc_array(largest, sizeof *inspected);
+    struct pool *pool = pool_start(INSPECT_AHEAD, sizeof(struct inspection), 0, inspect_item);
+    size_t put_group = 0, put_file = 0;
     for (size_t g = 0; g < r.group_count; g++) {
         const struct path *files = &r.files[r.groups[g].first];
         size_t count = r.groups[g].count;
@@ -308,7 +342,9 @@ int apply(int argc, char **argv) {
             if (swaps != NULL) {
                 settle_due(swaps);
             }
-            inspect(&files[i], &inspected[i]);
+            put_ahead(pool, &r, &put_group, &put_file);
+            inspected[i] = *(struct inspection *)pool_next(pool);
+            pool_release(pool);
         }
         dedupe_group(files, count, inspected, swaps, &skips, &t);
         for (size_t i = 0; i < count; i++) {
@@ -316,6 +352,7 @@ int apply(int argc, char **argv) {
         }
         progress_advance(&p, count);
     }
+    pool_stop(pool);
     free(inspected);
     if (swaps != NULL) {
         flush(swaps);

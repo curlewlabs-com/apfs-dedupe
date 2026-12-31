@@ -6,7 +6,8 @@
  * Replaced: lstat, fstat, fstatat, open, openat, read, unlinkat, flock,
  * readdir, fgetattrlist, fsetattrlist, fcopyfile, fchown, fchmodx_np,
  * fchmod, fclonefileat, renameatx_np, acl_get_fd_np, acl_set_fd_np,
- * fsetxattr, fgetxattr. fchown, fchmodx_np and fchmod are the calls fcopyfile makes to
+ * fsetxattr, fgetxattr, pthread_create.
+ * fchown, fchmodx_np and fchmod are the calls fcopyfile makes to
  * set a file's owner, group and mode (fchmodx_np sets the group and the mode
  * as well as the ACL), and it reports success whether or not they worked.
  * fsetxattr is taken only for com.apple.quarantine, and every other
@@ -21,6 +22,11 @@
  * record: fcopyfile and the quarantine library read attributes in ways a
  * release may change, and a case that counts these calls sees one of theirs
  * as a second call, so it fails rather than passing by mistake.
+ *
+ * pthread_create fails with EAGAIN and starts nothing, so the engine runs
+ * on its main thread alone: the counts, the hook and its call numbers here
+ * assume one thread, and an engine whose pool has no threads makes its
+ * calls one at a time, in the order one thread makes them (src/pool.c).
  *
  * State, in the directory INJECT_STATE names (see inject.h):
  *
@@ -56,6 +62,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -478,6 +485,14 @@ static ssize_t fgetxattr_as_set(int fd, const char *attr, void *value, size_t si
     return got;
 }
 
+static int pthread_create_refused(pthread_t *thread, const pthread_attr_t *attr,
+                                  void *(*start)(void *), void *arg) {
+    if (passing()) {
+        return pthread_create(thread, attr, start, arg);
+    }
+    return EAGAIN;
+}
+
 #define INTERPOSE(replacement, replacee)                                                           \
     __attribute__((used, section("__DATA,__interpose"))) static const struct {                     \
         const void *with;                                                                          \
@@ -505,3 +520,4 @@ INTERPOSE(acl_get_fd_np_as_set, acl_get_fd_np);
 INTERPOSE(acl_set_fd_np_as_set, acl_set_fd_np);
 INTERPOSE(fsetxattr_as_set, fsetxattr);
 INTERPOSE(fgetxattr_as_set, fgetxattr);
+INTERPOSE(pthread_create_refused, pthread_create);

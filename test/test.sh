@@ -46,16 +46,21 @@ trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=
 # source, and runs it from a copy of the tree. The engine there is the
 # sanitizer build, or with "release" the -O2 build make leaves in lib/, which
 # is what users run and where a miscompile that rests on undefined behaviour
-# would show.
+# would show, or with "tsan" the thread-sanitizer build, which runs only the
+# two scripts whose engine runs its pool's threads (below).
 case "${1:-}" in
     "") BUILT="$HERE/../build/sanitize/apfs-dedupe-engine" ;;
     release) BUILT="$HERE/../lib/apfs-dedupe-engine" ;;
+    tsan) BUILT="$HERE/../build/tsan/apfs-dedupe-engine" ;;
     *)
-        echo "usage: sh test/test.sh [release]" >&2
+        echo "usage: sh test/test.sh [release | tsan]" >&2
         exit 2
         ;;
 esac
 make -s -C "$HERE/.." all test-build
+if [ "${1:-}" = tsan ]; then
+    make -s -C "$HERE/.." test-tsan
+fi
 TREE="$WORK/tree"
 mkdir -p "$TREE/lib"
 cp "$HERE/../apfs-dedupe.sh" "$HERE/../install-daily.sh" "$TREE/"
@@ -66,6 +71,22 @@ SCRIPT="$TREE/apfs-dedupe.sh"
 INJECT="$HERE/../build/test"
 
 FAILED=0
+
+# The thread sanitizer reports a race between the pool's threads and the main
+# thread, which the other two builds cannot see. A report ends the engine, so
+# the case that ran it fails. Elsewhere the engine runs on one thread: the
+# suite's files library refuses it threads.
+if [ "${1:-}" = tsan ]; then
+    TSAN_OPTIONS=halt_on_error=1:abort_on_error=1
+    export TSAN_OPTIONS
+    if ! sh "$HERE/test_prefilter.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+    if ! sh "$HERE/test_apply_trees.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+    echo
+    if [ "$FAILED" -eq 0 ]; then echo "all tests passed"; else echo "some tests FAILED"; fi
+    [ "$FAILED" -eq 0 ] || exit "$FAILED"
+    RUN_COMPLETE=1
+    exit 0
+fi
 pass() { printf 'PASS: %s\n' "$1"; }
 fail() {
     printf 'FAIL: %s\n' "$1"

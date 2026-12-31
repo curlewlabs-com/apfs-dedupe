@@ -136,8 +136,10 @@ Each library replaces the calls of one area, is named for it, and lists in its
 header comment the files it reads: `clock.c` moves the clock, `sysctl.c`
 answers as another Mac would, `files.c` gives the hook for the file-system
 calls a swap makes, a failure of any of them, and the file states no test can
-make for real, such as a dataless file or a malformed attribute record,
-`listing.c` a directory listing's entry without its type, and `procs.c` the
+make for real, such as a dataless file or a malformed attribute record, and
+refuses the engine the threads its counts and hook do not allow for (see
+[Inspecting files](#inspecting-files)), `listing.c` a directory listing's entry
+without its type, and `procs.c` the
 process table views no test can make, such as a failed process list or what
 root sees. A state file is named for what it does, and one is added only
 for a case no existing file can express: there is no general language for
@@ -493,18 +495,22 @@ and clears past 4 GiB even inside a scope or an excluded tree; `--no-cache` does
 ## Inspecting files
 
 Most of a repeat run is reading: an `lstat` and an extent map for every file, to find
-the few that are not already clones. The engine does that reading on its one thread,
-a file at a time in report order, and takes all of a group's inspections before it
-plans or applies any of the group's duplicates. Nothing it reads is kept beyond the
-group.
+the few that are not already clones. A pool of threads (`src/pool.c`) does that
+reading, at most a fixed number of files ahead of the main thread. The main thread
+takes each file's inspection in report order, takes all of a group's inspections
+before it plans or applies any of the group's duplicates, and does everything else.
+Nothing it reads is kept beyond the group.
 
-**One thread, at a cost.** Measured at background priority, as the scheduled job
-runs, against the same work on four threads, the inspection takes about 1.5 to 1.7
-times as long on one thread, and the prefilter's listing about 1.9 times. It stays on
-one thread because nobody waits on a nightly job, threads would add processor time,
-memory and concurrency to a program that replaces files, and one thread keeps the
-engine simple. An inspection is a function of one path that shares nothing, so a pool
-can be added later.
+**Threads for reading, one thread for everything else.** The reading waits on the
+kernel for file metadata, and on a tree whose metadata does not stay in memory each
+read waits on the disk, so a few threads keep a few reads in flight. Every decision,
+every write and every line printed stays on the main thread, so a run's output is the
+same, line for line, as one thread's. The pool has four threads, fixed so that a run
+does the same on every Mac. When no thread has taken the file the main thread needs
+next, the main thread inspects it itself, so a pool whose threads could not be
+started makes the one-thread run, call for call; the suite's library that counts
+calls refuses the engine its threads for that reason. The prefilter's listing runs on
+one thread.
 
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.

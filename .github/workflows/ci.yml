@@ -73,6 +73,10 @@ jobs:
       # undefined behaviour shows only there.
       - name: integration test on the release build
         run: sh test/test.sh release
+      # The pool's threads under the thread sanitizer, which cannot share a
+      # build with the address sanitizer.
+      - name: integration test on the thread-sanitizer build
+        run: sh test/test.sh tsan
 
   baseline:
     # The checks every Curlew Labs repository runs, in one place:
