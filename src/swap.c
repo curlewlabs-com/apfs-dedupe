@@ -13,8 +13,9 @@
  *      which must also still be a regular file: the inspection that passed
  *      them can be minutes old, and a clone made for a protected file, or of
  *      a canonical that has become a directory, could not be removed.
- *      Either gets "skipped without cloning". Before it is opened, the
- *      canonical must still not be dataless, as its inspection found it.
+ *      Either gets "skipped without cloning". The canonical must also still
+ *      not be dataless, as its inspection found it, before it is opened and
+ *      on the descriptor.
  *   2. The clone of the canonical into the work directory, from the
  *      descriptor its check was made on, so it is of the file that was
  *      checked whatever has been put at its name since. From here on the
@@ -171,12 +172,23 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
     return READY;
 }
 
+static void skip_dataless_canonical(struct swap_run *run, const struct path *canonical,
+                                    const struct path *dup) {
+    if (skip(run->skips, SKIP_DATALESS, dup)) {
+        fputs("its canonical ", stderr);
+        print_path(stderr, canonical->bytes, canonical->len);
+        fputs(" is now dataless (cloud-evicted); skipped to avoid forcing a download\n", stderr);
+    }
+}
+
 /*
  * The canonical's check and its clone into the work directory as TMP_NAME,
  * both on one descriptor: no lookup of its name comes between them. Returns
- * true once the clone exists; otherwise DUP's skip is counted. Before that,
- * an lstat, which reads no bytes, finds a canonical its cloud provider has
- * evicted since its inspection: the clone would download it.
+ * true once the clone exists; otherwise DUP's skip is counted.
+ *
+ * A canonical its cloud provider has evicted since its inspection would be
+ * downloaded by the clone. An lstat, which reads no bytes, finds it before
+ * it is opened, and the descriptor's flags find one evicted since the lstat.
  */
 static bool clone_canonical(struct swap_run *run, const struct path *canonical,
                             const struct path *dup, const char *tmp_name) {
@@ -188,12 +200,7 @@ static bool clone_canonical(struct swap_run *run, const struct path *canonical,
         return false;
     }
     if ((before.st_flags & SF_DATALESS) != 0) {
-        if (skip(run->skips, SKIP_DATALESS, dup)) {
-            fputs("its canonical ", stderr);
-            print_path(stderr, canonical->bytes, canonical->len);
-            fputs(" is now dataless (cloud-evicted); skipped to avoid forcing a download\n",
-                  stderr);
-        }
+        skip_dataless_canonical(run, canonical, dup);
         return false;
     }
     int fd;
@@ -212,6 +219,10 @@ static bool clone_canonical(struct swap_run *run, const struct path *canonical,
             print_path(stderr, canonical->bytes, canonical->len);
             fputs(" is no longer a regular file; skipped without cloning\n", stderr);
         }
+        return false;
+    } else if ((st.st_flags & SF_DATALESS) != 0) {
+        close(fd);
+        skip_dataless_canonical(run, canonical, dup);
         return false;
     } else if (locked_flags(st.st_flags)) {
         close(fd);

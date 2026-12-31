@@ -622,11 +622,12 @@ assert_eq "change: at the exchange, the duplicate's directory holds nothing of t
     "$RC:$(cat "$R/listing")" "0:a b "
 
 # The calls these cases count: lstat 1 and 2 inspect a and b, 3 is b's
-# fresh look and 4 a's, before its open in the swap; open 5 is the canonical's in the swap, which its check and its
-# clone are made on, after open 1 of the work directory's parent, 2 and 3 of
-# a and b for their inspection, and 4 of b's directory; openat 1 is the work
-# directory's, opened in its parent, 2 and 3 are the probe's, 4 the look at b
-# in the swap and 5 the open of b the swap copies from.
+# fresh look and 4 a's, before its open in the swap; open 5 is the
+# canonical's in the swap, which its check and its clone are made on, after
+# open 1 of the work directory's parent, 2 and 3 of a and b for their
+# inspection, and 4 of b's directory; openat 1 is the work directory's,
+# opened in its parent, 2 and 3 are the probe's, 4 the look at b in the swap
+# and 5 the open of b the swap copies from.
 
 # Its extent map was never compared with the canonical's, so it is not
 # known not to be a clone of it already, as a swap earlier in the run can
@@ -685,6 +686,15 @@ changed "the canonical evicted" '"before lstat 4") echo "$T/a" >"$R/state/datale
 assert_eq "change: a canonical made dataless after inspection stops the swap before its open" \
     "$RC:$(cat "$ERR"):$(work_files)" \
     "0:skip R/tree/b: its canonical R/tree/a is now dataless (cloud-evicted); skipped to avoid forcing a download:"
+
+# Evicted after that lstat and before the descriptor the clone would be made
+# from is read: its flags stop the swap before the clone is attempted.
+changed "the canonical evicted after its open" \
+    '"after open 5") echo "$T/a" >"$R/state/dataless"' \
+    '"before fclonefileat 1") : >"$R/cloned"'
+assert_eq "change: a canonical made dataless after its open stops the swap before the clone" \
+    "$RC:$(cat "$ERR"):$(work_files):$([ -e "$R/cloned" ] && echo cloned)" \
+    "0:skip R/tree/b: its canonical R/tree/a is now dataless (cloud-evicted); skipped to avoid forcing a download::"
 
 # A canonical that has become a directory since inspection: cloned, it would
 # put a directory in the work directory that the cleanup cannot remove, so

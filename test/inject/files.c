@@ -40,10 +40,11 @@
  *                      there, each call of FUNCTION fails with it and does
  *                      nothing. A hook that writes the file before the call
  *                      it picks and removes it after fails that one call.
- *   dataless           paths, one per line. A successful lstat of one of them
- *                      adds SF_DATALESS to st_flags, as for a file whose
- *                      bytes a cloud provider has evicted, which only a
- *                      signed-in cloud account can make for real.
+ *   dataless           paths, one per line. A successful lstat of one of them,
+ *                      or fstat of a descriptor open on one, adds SF_DATALESS
+ *                      to st_flags, as for a file whose bytes a cloud
+ *                      provider has evicted, which only a signed-in cloud
+ *                      account can make for real.
  *   compressed         paths, one per line, as dataless but adding
  *                      UF_COMPRESSED, which no command here sets on a file
  *                      the test can also give a clone of its own.
@@ -161,6 +162,9 @@ static int fstat_as_set(int fd, struct stat *st) {
         FAIL_OR(begin(&c, "fstat", fd_name(fd, buf), &fstat_calls, &error), error, fstat(fd, st));
     if (result == 0 && state_has_line("theirs", buf)) {
         st->st_uid += 1;
+    }
+    if (result == 0 && state_has_line("dataless", buf)) {
+        st->st_flags |= SF_DATALESS;
     }
     return end(&c, result);
 }
