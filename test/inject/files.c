@@ -156,14 +156,14 @@ static int fstat_as_set(int fd, struct stat *st) {
         return fstat(fd, st);
     }
     char buf[MAXPATHLEN];
+    const char *name = fd_name(fd, buf);
     struct call c;
     int error;
-    int result =
-        FAIL_OR(begin(&c, "fstat", fd_name(fd, buf), &fstat_calls, &error), error, fstat(fd, st));
-    if (result == 0 && state_has_line("theirs", buf)) {
+    int result = FAIL_OR(begin(&c, "fstat", name, &fstat_calls, &error), error, fstat(fd, st));
+    if (result == 0 && state_has_line("theirs", name)) {
         st->st_uid += 1;
     }
-    if (result == 0 && state_has_line("dataless", buf)) {
+    if (result == 0 && state_has_line("dataless", name)) {
         st->st_flags |= SF_DATALESS;
     }
     return end(&c, result);
