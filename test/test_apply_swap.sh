@@ -507,10 +507,10 @@ assert_eq "writer: one mapping the duplicate writable, its descriptor closed, ke
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
     "0:skip R/tree/b: open for writing by another process:$ino:NEW:"
 
-# The look finds a writer by the file's inode, so it has to be the inode the
-# path holds when the swap is made, not the one inspected: here b is saved
-# again after its inspection (lstat call 2), before the look, and the new
-# file mapped writable with its descriptor closed.
+# b saved again after its inspection (lstat call 2), before the look, and
+# the new file mapped writable with its descriptor closed: the fresh look
+# finds it is no longer the file inspected, so it is left as it is before
+# the look would have to find the writer by the new inode.
 fresh
 open_writers
 cat >"$STATE/hook" <<EOF
@@ -528,7 +528,7 @@ injected files
 end_writers
 assert_eq "writer: one mapping a file saved over the duplicate after its inspection keeps it, and its write lands" \
     "$RC:$WRITER:$(cat "$ERR"):$(stat -f %i "$T/b"):$(head -c 3 "$T/b"):$(work_files)" \
-    "0:0:skip R/tree/b: open for writing by another process:$(cat "$R/saved"):NEW:"
+    "0:0:skip R/tree/b: replaced since it was inspected; left as it is:$(cat "$R/saved"):NEW:"
 
 # One that opens the duplicate after the look, just before the exchange,
 # holds the original: the swap is put back, and its write lands at the path.
@@ -621,18 +621,32 @@ changed "the directory at the exchange" '"before renameatx_np 1") ls -A "$T" | t
 assert_eq "change: at the exchange, the duplicate's directory holds nothing of the run's" \
     "$RC:$(cat "$R/listing")" "0:a b "
 
-# The calls these cases count: lstat 1 and 2 inspect a and b, and 3 is b's
-# fresh look; open 5 is the canonical's in the swap, which its check and its
+# The calls these cases count: lstat 1 and 2 inspect a and b, 3 is b's
+# fresh look and 4 a's, before its open in the swap; open 5 is the canonical's in the swap, which its check and its
 # clone are made on, after open 1 of the work directory's parent, 2 and 3 of
 # a and b for their inspection, and 4 of b's directory; openat 1 is the work
 # directory's, opened in its parent, 2 and 3 are the probe's, 4 the look at b
 # in the swap and 5 the open of b the swap copies from.
 
+# Its extent map was never compared with the canonical's, so it is not
+# known not to be a clone of it already, as a swap earlier in the run can
+# have made it.
 changed "replaced after inspection" \
     '"before lstat 3") rm "$T/b"; cat "$T/a" >"$T/b"; stat -f %i "$T/b" >"$R/saved"'
-assert_eq "change: a file saved over the duplicate after its inspection is judged afresh, and swapped" \
+assert_eq "change: a file saved over the duplicate after its inspection is left as it is" \
     "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //'):$([ -s "$R/saved" ] && swapped_from "$T/b" "$(cat "$R/saved")")" \
-    "0:::1 files:swapped"
+    "0:skip R/tree/b: replaced since it was inspected; left as it is::0 files:same"
+
+# The same duplicate named twice in a group: both names are inspected before
+# the first is swapped, so the second finds the clone that swap made, whose
+# extent map was never compared; replacing it again would count its space
+# twice.
+fresh b b
+ino=$(stat -f %i "$T/b")
+injected ""
+assert_eq "change: a duplicate named twice in a group is replaced once" \
+    "$RC:$(cat "$ERR"):$(work_files):$(grep '^reclaimed' "$OUT" | sed 's/.* across //'):$(swapped_from "$T/b" "$ino"):$(content "$T/b")" \
+    "0:skip R/tree/b: replaced since it was inspected; left as it is::1 files:swapped:a"
 
 changed "linked after inspection" '"before lstat 3") ln "$T/b" "$R/elsewhere"'
 assert_eq "change: a link made after inspection is found by the fresh look" \
@@ -663,6 +677,14 @@ changed "the canonical locked" '"before open 5") chflags uchg "$T/a"'
 assert_eq "change: a canonical made immutable after inspection stops the swap before the clone" \
     "$RC:$(cat "$ERR"):$(work_files)" \
     "0:skip R/tree/b: its canonical R/tree/a is now immutable or undeletable; skipped without cloning:"
+
+# A canonical its cloud provider evicted after its inspection: the clone
+# would download it, so the duplicate is skipped before the canonical is
+# opened.
+changed "the canonical evicted" '"before lstat 4") echo "$T/a" >"$R/state/dataless"'
+assert_eq "change: a canonical made dataless after inspection stops the swap before its open" \
+    "$RC:$(cat "$ERR"):$(work_files)" \
+    "0:skip R/tree/b: its canonical R/tree/a is now dataless (cloud-evicted); skipped to avoid forcing a download:"
 
 # A canonical that has become a directory since inspection: cloned, it would
 # put a directory in the work directory that the cleanup cannot remove, so

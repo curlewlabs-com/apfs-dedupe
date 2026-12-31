@@ -30,11 +30,15 @@
  *
  * An apply checks whether the batch is due before each duplicate, and for a
  * duplicate that passes these checks takes a fresh lstat, since the
- * inspection could be seconds old, and runs the candidate checks again on
- * it. The look (swaps.c) then goes by its inode, and only the look catches a
- * writer that mapped a file and closed its descriptor. Then the duplicate's
- * parent directory is opened, refusing a symlink in any component, and the
- * swap is anchored on it, the work directory and the canonical (swap.c).
+ * inspection can be minutes old, and runs the candidate checks again on it.
+ * One that is no longer the file inspected (device and inode) is left as it
+ * is, as changed: its extent map was never compared, and it can be a clone
+ * an earlier swap in this run made. So a file is swapped only if its
+ * inspection found it not to be a clone already. The look (swaps.c) then
+ * goes by its inode, and only the look catches a writer that mapped a file
+ * and closed its descriptor. Then the duplicate's parent directory is
+ * opened, refusing a symlink in any component, and the swap is anchored on
+ * it, the work directory and the canonical (swap.c).
  */
 #include "dedupe.h"
 
@@ -175,7 +179,16 @@ void dedupe_group(const struct path *files, size_t count, const struct inspectio
             skip_failure(skips, dup, "", &f);
             continue;
         }
-        if (!clone_candidate(dup, &fresh, &ci->st, skips) || refuses(swaps, dup, &fresh)) {
+        if (!clone_candidate(dup, &fresh, &ci->st, skips)) {
+            continue;
+        }
+        if (fresh.st_dev != seen->st.st_dev || fresh.st_ino != seen->st.st_ino) {
+            if (skip(skips, SKIP_CHANGED, dup)) {
+                fputs("replaced since it was inspected; left as it is\n", stderr);
+            }
+            continue;
+        }
+        if (refuses(swaps, dup, &fresh)) {
             continue;
         }
         int dirfd;

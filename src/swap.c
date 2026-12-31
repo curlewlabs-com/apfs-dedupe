@@ -11,9 +11,10 @@
  *   1. The protection check again, on the duplicate as it is now, opened by
  *      name, and on the canonical, opened by its path with no symlink in it,
  *      which must also still be a regular file: the inspection that passed
- *      them can be seconds old, and a clone made for a protected file, or of
+ *      them can be minutes old, and a clone made for a protected file, or of
  *      a canonical that has become a directory, could not be removed.
- *      Either gets "skipped without cloning".
+ *      Either gets "skipped without cloning". Before it is opened, the
+ *      canonical must still not be dataless, as its inspection found it.
  *   2. The clone of the canonical into the work directory, from the
  *      descriptor its check was made on, so it is of the file that was
  *      checked whatever has been put at its name since. From here on the
@@ -173,11 +174,28 @@ static enum open_outcome check_and_copy(struct swap_run *run, const struct path 
 /*
  * The canonical's check and its clone into the work directory as TMP_NAME,
  * both on one descriptor: no lookup of its name comes between them. Returns
- * true once the clone exists; otherwise DUP's skip is counted.
+ * true once the clone exists; otherwise DUP's skip is counted. Before that,
+ * an lstat, which reads no bytes, finds a canonical its cloud provider has
+ * evicted since its inspection: the clone would download it.
  */
 static bool clone_canonical(struct swap_run *run, const struct path *canonical,
                             const struct path *dup, const char *tmp_name) {
     struct failure f;
+    struct stat before;
+    if (lstat(canonical->bytes, &before) != 0) {
+        f = failure_named(errno, canonical->bytes, canonical->len);
+        skip_failure(run->skips, dup, "", &f);
+        return false;
+    }
+    if ((before.st_flags & SF_DATALESS) != 0) {
+        if (skip(run->skips, SKIP_DATALESS, dup)) {
+            fputs("its canonical ", stderr);
+            print_path(stderr, canonical->bytes, canonical->len);
+            fputs(" is now dataless (cloud-evicted); skipped to avoid forcing a download\n",
+                  stderr);
+        }
+        return false;
+    }
     int fd;
     if (!open_canonical(canonical, &fd, &f)) {
         skip_failure(run->skips, dup, "", &f);

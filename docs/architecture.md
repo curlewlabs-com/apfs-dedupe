@@ -515,11 +515,19 @@ a pool in the same way (see [Re-runs](#re-runs-hashing-only-what-changed)).
 **An inspection only ever decides to leave a file alone.** In a large group it can be
 minutes old when the apply reaches a file, since the whole group is inspected first.
 That is harmless for the skip decisions: a file wrongly skipped is picked up on the
-next run. It is not harmless for anything else, so a duplicate on its way to a swap
-gets a fresh `lstat` and its checks run again. `refuses` goes by inode and is the only
-check that sees a writer whose fd is closed, so a stale inode there would miss it. For
-the same reason the swap goes ahead only if the duplicate it opens is still the inode
-those checks judged: a file saved over the path since then is left for the next run.
+next run. It is not harmless for anything else, so what a swap rests on is read again
+at the swap, and a file that fails is left for the next run:
+
+- the duplicate: a fresh `lstat`, on which its checks run again, and which must still
+  be the inode inspected, since the extent map of any other file at the path (one
+  saved over it, or the clone an earlier swap in the run made) was never compared
+  with the canonical's; `refuses` goes by that inode, and is the only check that sees
+  a writer whose fd is closed; and the swap goes ahead only if the duplicate it opens
+  is still that inode, and still not protected;
+- the canonical: an `lstat` before it is opened, so that one its cloud provider has
+  evicted since is not downloaded by the clone, then the regular-file and protection
+  checks on the descriptor the clone is made from.
+
 Most duplicates never reach that line, so the second look costs little.
 
 ## Skipping files already cloned on an earlier run
