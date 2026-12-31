@@ -22,12 +22,14 @@ make WERROR=-Werror                          # the engine, with every compiler w
 make format-check                            # the C sources against .clang-format
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
 sh test/test.sh release                      # the same, on the -O2 engine users run
+sh test/test.sh tsan                         # the pool's tests, on a thread-sanitizer engine
 ```
 
 `make format` rewrites the C sources in the style `.clang-format` sets, with
 the `clang-format` Apple's developer tools ship. `test/test.sh` builds its own
 engine with the address and undefined-behaviour sanitizers and runs that one,
-or with `release` the engine in `lib/`;
+with `release` the engine in `lib/`, or with `tsan` the pool's tests on an
+engine built with the thread sanitizer;
 [the architecture guide](docs/architecture.md#the-engine-and-how-it-is-built)
 says how. A test that needs a system call to fail adds a library under
 `test/inject/` rather than anything in the engine; see

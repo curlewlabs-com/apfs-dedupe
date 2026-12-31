@@ -154,8 +154,10 @@ static bool parse_options(int argc, char **argv, struct options *o) {
 
 /*
  * How many files the inspection may run ahead of the apply, the earlier
- * engine's figure: enough to keep the pool's threads busy, and few enough
- * that an inspection is seconds old at most when the apply reaches its file.
+ * engine's figure: enough to keep the pool's threads busy. It bounds a count
+ * of files, not an age: an inspection is as old, when the apply reaches its
+ * file, as the swaps before it took, which the swap's checks allow for
+ * (dedupe.c, swap.c).
  */
 enum { INSPECT_AHEAD = 1024 };
 

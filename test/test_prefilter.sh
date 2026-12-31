@@ -596,5 +596,21 @@ assert_eq "pool: what fclones is given and the shared file are the one thread's,
     "$rc:$(cmp -s "$OFFERED" "$WORK/one.offered" && echo same):$(cmp -s "$SHARED" "$WORK/one.shared" && echo same):$(sed -n 's/^{"withheld": \([0-9]*\),.*/\1/p' "$SHARED")" \
     "$one_rc:same:same:80"
 
+# The same tree, with the main thread's listing of each directory under the
+# scope waiting until a thread of the pool has listed one
+# (test/inject/threads.c): a walk whose pool threads took no item would
+# pass every other case here, and here the bound ends it. The scope itself
+# is not held: it is listed once on the main thread before the walk, and
+# the walk starts with it alone, which leaves the threads nothing else to
+# take.
+mkdir -p "$WORK/held"
+echo 60 >"$WORK/held/alarm"
+find "$p" -mindepth 1 -type d >"$WORK/held/hold-main"
+rc=0
+DYLD_INSERT_LIBRARIES="$BUILT/threads.dylib" INJECT_STATE="$WORK/held" "$ENGINE" prefilter \
+    --scope "$p" --min 1 --shared-out "$WORK/held.shared" >/dev/null 2>&1 || rc=$?
+assert_eq "pool: the pool's threads list directories" \
+    "$rc:$(cmp -s "$WORK/one.shared" "$WORK/held.shared" && echo same)" "0:same"
+
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1

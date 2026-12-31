@@ -47,7 +47,7 @@ trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=
 # sanitizer build, or with "release" the -O2 build make leaves in lib/, which
 # is what users run and where a miscompile that rests on undefined behaviour
 # would show, or with "tsan" the thread-sanitizer build, which runs only the
-# two scripts whose engine runs its pool's threads (below).
+# two scripts that hold the cases written for the pool (below).
 case "${1:-}" in
     "") BUILT="$HERE/../build/sanitize/apfs-dedupe-engine" ;;
     release) BUILT="$HERE/../lib/apfs-dedupe-engine" ;;
@@ -74,8 +74,11 @@ FAILED=0
 
 # The thread sanitizer reports a race between the pool's threads and the main
 # thread, which the other two builds cannot see. A report ends the engine, so
-# the case that ran it fails. Elsewhere the engine runs on one thread: the
-# suite's files library refuses it threads.
+# the case that ran it fails. Every case that does not load the files library
+# runs the engine on its threads, in each build; this mode runs the two
+# scripts that hold the cases written for the pool, for the inspection and
+# the listing, since the rest were written for something else and would add
+# this slower build's run time.
 if [ "${1:-}" = tsan ]; then
     TSAN_OPTIONS=halt_on_error=1:abort_on_error=1
     export TSAN_OPTIONS

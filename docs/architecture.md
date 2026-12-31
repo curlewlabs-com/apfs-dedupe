@@ -85,7 +85,7 @@ as it leaves. `fileops` runs one of the file operations a swap is made of
 `snapshot` writes everything about a tree an apply could change, so
 `test/test_apply_trees.sh` can require the tree the engine leaves, and
 `lock` holds a flock on a file or directory for as long as a test needs
-another process to. The helpers run on that build in both of the suite's
+another process to. The helpers run on that build in each of the suite's
 runs. The engine itself carries no subcommand that only a test uses.
 `test/test.sh` makes both, copies the scripts and `lib/` into a scratch tree
 with the sanitizer engine in place of the one in `lib/`, and runs everything
@@ -93,7 +93,12 @@ from there. A sanitizer build is never installed: it is slower, and its runtime
 takes options from the environment. `sh test/test.sh release` runs the same
 suite on the `-O2` engine from `lib/` instead, the build users run, where a
 miscompile that rests on undefined behaviour would show and the sanitizer build
-could hide it. CI runs the suite both ways.
+could hide it. `sh test/test.sh tsan` builds the engine with the thread sanitizer,
+which cannot share a build with the address sanitizer, and runs only the trees and
+prefilter tests, which hold the cases written for the pool. Every other case that
+does not load `files.c` runs the engine on its threads too, in each build, but was
+written for something else, and would add the slower build's run time. CI runs all
+three.
 
 ### How the tests make a system call fail
 
@@ -139,7 +144,8 @@ calls a swap makes, a failure of any of them, and the file states no test can
 make for real, such as a dataless file or a malformed attribute record, and
 refuses the engine the threads its counts and hook do not allow for (see
 [Inspecting files](#inspecting-files)), `listing.c` a directory listing's entry
-without its type, and `procs.c` the
+without its type, `threads.c` a main thread that waits until the pool's threads
+have taken work, so a case fails if they take none, and `procs.c` the
 process table views no test can make, such as a failed process list or what
 root sees. A state file is named for what it does, and one is added only
 for a case no existing file can express: there is no general language for
@@ -512,8 +518,10 @@ started makes the one-thread run, call for call; the suite's library that counts
 calls refuses the engine its threads for that reason. The prefilter's listing runs on
 a pool in the same way (see [Re-runs](#re-runs-hashing-only-what-changed)).
 
-**An inspection only ever decides to leave a file alone.** In a large group it can be
-minutes old when the apply reaches a file, since the whole group is inspected first.
+**An inspection only ever decides to leave a file alone.** It can be minutes old when
+the apply reaches its file: the whole group is inspected first, and the pool runs
+up to a fixed count of files ahead of the apply, however long the swaps between
+take.
 That is harmless for the skip decisions: a file wrongly skipped is picked up on the
 next run. It is not harmless for anything else, so what a swap rests on is read again
 at the swap, and a file that fails is left for the next run:

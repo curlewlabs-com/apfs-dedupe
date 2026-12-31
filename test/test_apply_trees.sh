@@ -780,5 +780,44 @@ assert_eq "pool: a group larger than the inspection's window goes through" \
     "$rc:$(grep -c '^  1024  could not be examined' "$p/out"):$one_rc:$(grep -c '^  1024  could not be examined' "$p/one.out")" \
     "0:1:0:1"
 
+# The same canonical and duplicate in two groups, with a batch of other
+# swaps between them (SETTLE_MAX_PENDING in swaps.h), so the first swap of d
+# has settled when the second group's turn comes. The pool can inspect d
+# for the second group before that swap or after it, and either way d is
+# replaced once: inspected after, it is a clone already; inspected before,
+# the file at its path is no longer the one inspected (dedupe.c).
+p="$WORK/pool-twice"
+mkdir -p "$p/tree"
+printf twice >"$p/tree/c"
+printf twice >"$p/tree/d"
+{
+    printf '{"groups":[{"files":["%s","%s"]}' "$p/tree/c" "$p/tree/d"
+    k=0
+    while [ "$k" -lt 128 ]; do
+        printf 'other%s' "$k" >"$p/tree/o$k"
+        printf 'other%s' "$k" >"$p/tree/p$k"
+        printf ',{"files":["%s","%s"]}' "$p/tree/o$k" "$p/tree/p$k"
+        k=$((k + 1))
+    done
+    printf ',{"files":["%s","%s"]}]}' "$p/tree/c" "$p/tree/d"
+} >"$p/in"
+rc=0
+bounded apply --apply --work-dir "$p/work" <"$p/in" >"$p/out" 2>"$p/err" || rc=$?
+assert_eq "pool: a duplicate in two groups is replaced once, whenever its second inspection ran" \
+    "$rc:$(grep '^reclaimed' "$p/out" | sed 's/.* across //'):$("$BUILT/fileops" shares "$p/tree/c" "$p/tree/d"):$(ls -A "$p/work")" \
+    "0:129 files:ok shares:"
+
+# A dry run whose main thread's first inspection waits until a thread of
+# the pool has inspected a file (test/inject/threads.c): a pool whose
+# threads took no item, the main thread working every file itself, would
+# pass every other case here and only run slower; here the bound ends it.
+p="$WORK/pool-order"
+mkdir -p "$p/held"
+echo 60 >"$p/held/alarm"
+find "$p/tree" -type f >"$p/held/hold-main"
+rc=0
+DYLD_INSERT_LIBRARIES="$BUILT/threads.dylib" INJECT_STATE="$p/held" "$ENGINE" apply <"$p/in" >"$p/held.out" 2>&1 || rc=$?
+assert_eq "pool: the pool's threads inspect files" "$rc:$(grep -c '^would clone ' "$p/held.out")" "0:10"
+
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1
