@@ -532,9 +532,9 @@ at the swap, and a file that fails is left for the next run:
   with the canonical's; `refuses` goes by that inode, and is the only check that sees
   a writer whose fd is closed; and the swap goes ahead only if the duplicate it opens
   is still that inode, and still not protected. A report that names one file in two
-  groups, which `fclones` does not write, can still have it counted both as
-  reclaimed and as saved by an earlier clone, or swapped again when the second
-  group names another canonical;
+  groups can still have it counted both as reclaimed and as saved by an earlier
+  clone, or swapped again when the second group names another canonical or the
+  extent maps cannot be compared, each swap still checked byte for byte;
 - the canonical: an `lstat` before it is opened, so that one its cloud provider has
   evicted since is not downloaded by the clone, then the regular-file, dataless and
   protection checks on the descriptor the clone is made from. An eviction between
