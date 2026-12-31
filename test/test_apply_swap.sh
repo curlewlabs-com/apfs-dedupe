@@ -351,24 +351,38 @@ assert_eq "fault: a quarantine record that grows before it is read: the duplicat
 mkdir -p "$WORK/compressed"
 compressed_files "$WORK/compressed" >"$WORK/compressed/files"
 zsource=$(head -n 1 "$WORK/compressed/files")
-fresh
+# built NAME...: the flags the files were built with, read before the
+# engine runs.
+built() { for f in "$@"; do if compressed "$T/$f"; then printf /compressed; else printf /plain; fi; done; }
 if [ -n "$zsource" ]; then
+    fresh
     rm "$T/a" "$T/b"
     cp -c "$zsource" "$T/a"
     cp -c "$zsource" "$T/b"
-    # The flags the pair was built with, read before the engine runs.
-    built=""
-    for f in a b; do
-        if compressed "$T/$f"; then built="$built/compressed"; else built="$built/plain"; fi
-    done
+    flags=$(built a b)
     ino=$(stat -f %i "$T/b")
     echo "$T/a" >"$STATE/plain"
     injected files
     assert_eq "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read" \
-        "$built:$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
+        "$flags:$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(work_files)" \
         "/compressed/compressed:0:skip R/tree/b: its canonical is compressed; left as it is:$ino:"
+    # The same for a plain duplicate, the pair whose clone, given the
+    # duplicate's flags, would read as empty: the check goes by the clone
+    # alone, whatever the duplicate's flags.
+    fresh
+    rm "$T/a" "$T/b"
+    cp -c "$zsource" "$T/a"
+    cat "$zsource" >"$T/b"
+    flags=$(built a b)
+    ino=$(stat -f %i "$T/b")
+    echo "$T/a" >"$STATE/plain"
+    injected files
+    assert_eq "compressed: the swap leaves a plain duplicate of a compressed canonical, whatever the inspection read" \
+        "$flags:$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(built b):$(cmp -s "$zsource" "$T/b" && echo same):$(work_files):$(grep -c '^reclaimed: .* across 0 files$' "$OUT")" \
+        "/compressed/plain:0:skip R/tree/b: its canonical is compressed; left as it is:$ino:/plain:same::1"
 else
     fail "compressed: the swap leaves a duplicate of a compressed canonical, whatever the inspection read (no compressed file could be made or found)"
+    fail "compressed: the swap leaves a plain duplicate of a compressed canonical, whatever the inspection read (no compressed file could be made or found)"
 fi
 
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
