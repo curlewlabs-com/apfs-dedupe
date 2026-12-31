@@ -510,10 +510,10 @@ Nothing it reads is kept beyond the group.
 **Threads for reading, one thread for everything else.** The reading waits on the
 kernel for file metadata, and on a tree whose metadata does not stay in memory each
 read waits on the disk, so a few threads keep a few reads in flight. Every decision,
-every write and every line printed stays on the main thread, so a run's output is the
-same, line for line, as one thread's, but for a file a report names in two groups,
-which can be counted differently by when its second inspection runs (see the
-duplicate's checks below). The pool has four threads, fixed so that a run
+write and line printed stays on the main thread, which takes the inspections in
+report order, so on a tree nothing else changes meanwhile the plan, skips and
+summary are one thread's, but for a file named in two groups (see below);
+progress lines go by elapsed time. The pool has four threads, fixed so that a run
 does the same on every Mac. When no thread has taken the file the main thread needs
 next, the main thread inspects it itself, so a pool whose threads could not be
 started makes the one-thread run, call for call; the suite's library that counts

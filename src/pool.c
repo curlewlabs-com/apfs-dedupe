@@ -1,7 +1,7 @@
 /*
  * The pool: a few threads that run one read-only function ahead of the main
- * thread, which takes the results back in the order it put the items, so
- * everything it prints and decides comes out as it would on one thread.
+ * thread, which takes the results back in put order and does all else
+ * itself, so it decides as one thread would on input that does not change.
  *
  * Items go round a ring of window slots, in put order. A worker takes the
  * oldest item no thread has taken, works it out unlocked and marks its slot
