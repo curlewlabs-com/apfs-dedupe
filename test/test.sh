@@ -2640,13 +2640,13 @@ d="$WORK/unbuilt"
 mkdir -p "$d/lib" "$d/scope"
 cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
 cp "$TREE/lib/"*.sh "$d/lib/"
-unbuilt="1:error: the engine is not built ($d/lib/apfs-dedupe-engine is missing); run make in $d."
+unbuilt="1:error: the engine ($d/lib/apfs-dedupe-engine) is missing from this installed copy; install apfs-dedupe again."
 rc=0
 err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-assert_eq "unbuilt: the wrapper says to run make" "$rc:$err" "$unbuilt"
+assert_eq "unbuilt: the wrapper says to install again" "$rc:$err" "$unbuilt"
 rc=0
 err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-assert_eq "unbuilt: the installer says to run make" "$rc:$err" "$unbuilt"
+assert_eq "unbuilt: the installer says to install again" "$rc:$err" "$unbuilt"
 
 # ---- a checkout builds its engine when it is missing or older than its source ----
 # After a clone, or a pull that changed the source, the engine is not a build

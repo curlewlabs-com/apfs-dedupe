@@ -17,7 +17,7 @@ require_engine() {
     ENGINE="$1/lib/apfs-dedupe-engine"
     if [ ! -d "$1/src" ]; then
         [ -x "$ENGINE" ] && return 0
-        echo "error: the engine is not built ($ENGINE is missing); run make in $1." >&2
+        echo "error: the engine ($ENGINE) is missing from this installed copy; install apfs-dedupe again." >&2
         return 1
     fi
     if [ -x "$ENGINE" ]; then
