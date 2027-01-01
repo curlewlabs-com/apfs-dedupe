@@ -462,8 +462,9 @@ reports the error so you can retry. An already absent job can still be cleaned u
 Run a per-user uninstall as the account that installed the agent. If launchd
 cannot inspect the agent from an SSH session, retry after logging in at the GUI.
 
-Installation and `--print` require macOS 15 or newer, APFS scopes, a built
-engine, and `fclones`. For a source checkout, run `make` as your normal user.
+Installation and `--print` require macOS 15 or newer, APFS scopes, and
+`fclones`; from a source checkout they build the engine first when it needs
+it, as a run does.
 
 With Homebrew, use `apfs-dedupe-install-daily` in the commands below. For a
 system install, use the absolute path:
@@ -499,8 +500,8 @@ install doesn't use).
 
 A LaunchAgent runs only while you're logged in, so if the Mac is asleep at 02:00
 the run happens at the next wake. A Homebrew job follows the active keg. A job
-installed from source uses its checkout, so run `make` again after pulling
-engine source changes.
+installed from source uses its checkout, and builds its engine on the first
+run after a pull that changed the engine's source.
 
 **All users (`--system`)** - a root **LaunchDaemon** that runs every day at 02:00
 over all of `/Users`, covering every account:
@@ -533,15 +534,16 @@ The installer follows a Homebrew symlink and copies the executable it points to.
 
 Trust the checkout and the scanner you supply when you invoke the installer
 with `sudo`, including any libraries the scanner loads. The nightly job uses
-the checked root-owned copy on the startup disk. After rebuilding the checkout,
+the checked root-owned copy on the startup disk. After pulling the checkout,
 upgrading the Homebrew package, or updating `fclones`, run the same system
 install command again. A preflight refusal leaves the existing job in place.
 If installation fails after stopping the old job, the installer removes the
 plist and the incomplete copy; retry the install command.
 
 System uninstall removes the job and its installed copy. It uses the engine
-beside the installer to clear root's hash cache. If that engine is missing or
-stale, or the cache is busy, the cache stays in place.
+beside the installer to clear root's hash cache, building it first from a
+checkout as a run does. If that engine is missing and cannot be built, or the
+cache is busy, the cache stays in place.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
 into the job and passed to the CLI's own `--exclude`, on top of the defaults
