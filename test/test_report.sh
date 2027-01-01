@@ -412,11 +412,14 @@ err=$(printf '{}' | "$HELPER" --shared "$d" 2>&1 >/dev/null) || rc=$?
 assert_eq "shared: a directory is refused, named as an open failure names it" "$rc:$err" \
     "1:error: could not read prefilter report $d: Is a directory"
 
-# A report that cannot be read is one line too.
+# A report that cannot be read is one line too. Standard input is a
+# directory, which opens and fails when read, rather than closed: the first
+# descriptor a process opens takes the lowest number free, so with 0 closed,
+# whatever the runtime opens first would be read as the report.
 rc=0
-err=$("$HELPER" <&- 2>&1 >/dev/null) || rc=$?
+err=$("$HELPER" <"$d" 2>&1 >/dev/null) || rc=$?
 assert_eq "report: a report that cannot be read is named on one line" "$rc:$err" \
-    "1:error: could not read fclones JSON report: Bad file descriptor"
+    "1:error: could not read fclones JSON report: Is a directory"
 
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1

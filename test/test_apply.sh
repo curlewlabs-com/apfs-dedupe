@@ -509,8 +509,10 @@ assert_eq "report: a malformed report is refused in one line, before any check" 
     "$RC:$(cat "$ERR"):$(cat "$OUT")" \
     "1:error: could not parse fclones JSON report: unexpected end of input at byte 10:"
 cp "$WORK/plain" "$IN"
+# Standard output is open for reading only, so every write fails, rather
+# than closed, where the first descriptor the runtime opened would take it.
 RC=0
-"$ENGINE" apply <"$IN" >&- 2>"$ERR" || RC=$?
+"$ENGINE" apply <"$IN" 1<"$IN" 2>"$ERR" || RC=$?
 assert_eq "output: a plan that cannot be written is an error, not a quiet success" \
     "$RC:$(tail -n1 "$ERR")" \
     "1:error: could not write the plan to standard output"
