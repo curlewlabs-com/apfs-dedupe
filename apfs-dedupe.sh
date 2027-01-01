@@ -446,15 +446,15 @@ ROOTS=$(mktemp)
 # Why the hash cache could not be locked, when it could not (the engine's
 # with-cache-lock, src/cache_lock.c).
 LOCKWHY=$(mktemp)
-# What with-cache-lock has to say about the cache's size, when it has anything.
-# Best effort: without it the note comes on fclones' stderr instead (an empty
-# --note to with-cache-lock), out of its usual place but still said.
-LOCKNOTE=$(mktemp 2>/dev/null) || LOCKNOTE=""
+# What with-cache-lock has to say about the cache's size, when it has anything:
+# in a file of its own, since on fclones' stderr a clearing failure's
+# "Operation not permitted" would be counted as a folder it could not read.
+LOCKNOTE=$(mktemp)
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
 RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
-trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY" ${LOCKNOTE:+"$LOCKNOTE"}; exit "$_trap_rc"' EXIT INT TERM
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY" "$LOCKNOTE"; exit "$_trap_rc"' EXIT INT TERM
 
 # Cloud-backed files (iCloud Drive, third-party File Providers, Photos library
 # originals) can be "dataless" -- evicted to the cloud, holding no local bytes.
@@ -650,7 +650,7 @@ if [ "$LOCK_RC" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0
 fi
-if [ -n "$LOCKNOTE" ] && [ -s "$LOCKNOTE" ]; then
+if [ -s "$LOCKNOTE" ]; then
     cat "$LOCKNOTE" >&2 || true
 fi
 case "$LOCK_RC" in

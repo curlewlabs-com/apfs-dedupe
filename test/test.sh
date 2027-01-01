@@ -1722,21 +1722,19 @@ for odd in link-snapshot link-db link-conf other-snapshot db-in-capitals conf-in
     assert_eq "cache size: $odd leaves fclones' files in place" "$left" "67"
     assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
 done
-# With no note file, or one that cannot be written, what became of the cache
-# still reaches stderr, which the wrapper replays: the whole note, as one line,
-# and the cache it describes is gone.
-for note in "" "$d/no-such-dir/note"; do
-    fill_cache
-    rc=0
-    err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
-    case "$rc:$err" in
-        0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr without a note file (${note:-empty})" ;;
-        *) fail "cache size: the note was lost without a note file (${note:-empty}; rc=$rc, got: $err)" ;;
-    esac
-    assert_eq "cache size: the note on stderr is the whole note (${note:-empty})" "$err" \
-        "note: the hash cache ($fc) held 4.1 GiB, past 4 GiB, so it was cleared; this run hashes from scratch."
-    assert_eq "cache size: the cache the note on stderr describes is cleared (${note:-empty})" "$(cache_files)" "0"
-done
+# With a note file that cannot be written, what became of the cache still
+# reaches stderr, which the wrapper replays: the whole note, as one line, and
+# the cache it describes is gone.
+fill_cache
+rc=0
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$d/no-such-dir/note" -- true 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr when its file cannot be written" ;;
+    *) fail "cache size: the note was lost when its file could not be written (rc=$rc, got: $err)" ;;
+esac
+assert_eq "cache size: the note on stderr is the whole note" "$err" \
+    "note: the hash cache ($fc) held 4.1 GiB, past 4 GiB, so it was cleared; this run hashes from scratch."
+assert_eq "cache size: the cache the note on stderr describes is cleared" "$(cache_files)" "0"
 # The descriptors the command inherits: 0, 1 and 2, the locked cache
 # directory, whose lock it then holds, and after a clear that removed db the
 # removed db, whose lock keeps an fclones that opened it just before from

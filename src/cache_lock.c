@@ -453,11 +453,11 @@ static void print_note(FILE *out, const char *path, bool measured, double gib, b
 }
 
 /*
- * Clear the cache when it is past LIMIT_KIB, and leave a note saying so for
- * the wrapper to print. With no note file, or one that cannot be written, the
- * note goes to stderr, which the wrapper replays as fclones' own, so what
- * became of the cache is said either way. A failure to say so (a full disk)
- * does not stop the run.
+ * Clear the cache when it is past LIMIT_KIB, and leave a note saying so in
+ * NOTE for the wrapper to print. A note file that cannot be written leaves the
+ * note on stderr, which the wrapper replays as fclones' own, so what became of
+ * the cache is still said. A failure to say so (a full disk) does not stop the
+ * run.
  */
 static void check_size(int dir, const char *path, const char *note) {
     struct why why = {{0}};
@@ -469,13 +469,11 @@ static void check_size(int dir, const char *path, const char *note) {
     /* The size is printed only here, so it is formatted here too. */
     double gib = (double)kib / (1024 * 1024);
     bool cleared = measured && empty_cache(dir, &why);
-    if (note[0] != '\0') {
-        FILE *f = fopen(note, "w");
-        if (f != NULL) {
-            print_note(f, path, measured, gib, cleared, &why);
-            if (fclose(f) == 0) {
-                return;
-            }
+    FILE *f = fopen(note, "w");
+    if (f != NULL) {
+        print_note(f, path, measured, gib, cleared, &why);
+        if (fclose(f) == 0) {
+            return;
         }
     }
     print_note(stderr, path, measured, gib, cleared, &why);
