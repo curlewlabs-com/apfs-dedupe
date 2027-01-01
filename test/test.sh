@@ -2647,7 +2647,8 @@ err=$(DYLD_INSERT_LIBRARIES="$INJECT/statfs_eio.dylib" "$TREE/lib/apfs-dedupe-en
 assert_eq "non-APFS: a scope whose filesystem cannot be read is refused" "$rc:$err" \
     "1:error: cannot determine filesystem for scope $WORK: Input/output error"
 
-# ---- a checkout whose engine has not been built says so, in one line ----
+# ---- a copy without src/ whose engine is missing says so, in one line ----
+# It has no source to build, as a Homebrew keg or the system job's copy.
 d="$WORK/unbuilt"
 mkdir -p "$d/lib" "$d/scope"
 cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
@@ -2660,42 +2661,61 @@ rc=0
 err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 assert_eq "unbuilt: the installer says to run make" "$rc:$err" "$unbuilt"
 
-# ---- a checkout whose engine is older than its source says so, in one line ----
-# After a pull without make, the engine is a build of other source than the
-# scripts beside it expect. The rest of the suite runs a copy without src/,
-# which has nothing to compare with and is not checked.
+# ---- a checkout builds its engine when it is missing or older than its source ----
+# After a clone, or a pull that changed the source, the engine is not a build
+# of the source beside it, and the run builds it with the checkout's make and
+# goes on. The rest of the suite runs a copy without src/, which has nothing
+# to compare with and is not checked.
 d="$WORK/stale"
 mkdir -p "$d/lib" "$d/scope"
 cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
-cp "$TREE/lib/"*.sh "$TREE/lib/apfs-dedupe-engine" "$d/lib/"
+cp "$TREE/lib/"*.sh "$d/lib/"
 cp -R "$HERE/../src" "$HERE/../Makefile" "$d/"
-touch -t 202001010000 "$d/lib/apfs-dedupe-engine"
-stale="1:error: the engine is older than its source ($d/lib/apfs-dedupe-engine); run make in $d."
+building="note: building the engine in $d (make)."
+# fresh_engine: whether the engine is there and no build input is newer.
+fresh_engine() {
+    [ -x "$d/lib/apfs-dedupe-engine" ] \
+        && [ -z "$(find "$d/Makefile" "$d/src" -type f -newer "$d/lib/apfs-dedupe-engine")" ]
+}
 rc=0
-err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-assert_eq "stale: the wrapper says to run make" "$rc:$err" "$stale"
-rc=0
-err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-assert_eq "stale: the installer says to run make" "$rc:$err" "$stale"
-touch "$d/lib/apfs-dedupe-engine"
-rc=0
-"$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache >/dev/null 2>&1 || rc=$?
-assert_eq "stale: an engine newer than its source runs" "$rc" "0"
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a checkout without an engine builds it first and runs" \
+    "$rc:$(printf '%s\n' "$err" | head -n 1):$(fresh_engine && echo fresh)" "0:$building:fresh"
 # Only the build's inputs count: a file Finder or an editor leaves under src/
-# after the build, or a new directory there, would otherwise stop every run,
-# the scheduled one included, until someone ran make for no change.
+# after the build, or a new directory there, would otherwise start a build
+# on every run, the scheduled one included.
 # Dated after the build, whatever the clock's resolution.
 : >"$d/src/.DS_Store"
 : >"$d/src/quote.c~"
 mkdir "$d/src/notes"
 touch -t 203001010000 "$d/src/.DS_Store" "$d/src/quote.c~" "$d/src/notes" "$d/src"
 rc=0
-"$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache >/dev/null 2>&1 || rc=$?
-assert_eq "stale: a file under src/ that is not a build input does not stop a run" "$rc" "0"
-touch -t 203001010000 "$d/src/quote.h"
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    "0:"*"$building"*) fail "stale: a file under src/ that is not a build input started a build" ;;
+    "0:"*) pass "stale: a file under src/ that is not a build input builds nothing" ;;
+    *) fail "stale: the run after the build failed (rc=$rc, got: $err)" ;;
+esac
+rm -r "$d/src/.DS_Store" "$d/src/quote.c~" "$d/src/notes"
+# A header is a build input: the engine dated between the rest of the
+# source and the header is older than its source by the header alone.
+find "$d/Makefile" "$d/src" -type f -exec touch -t 202001010000 {} +
+touch -t 202101010000 "$d/lib/apfs-dedupe-engine"
+touch -t 202201010000 "$d/src/quote.h"
 rc=0
-err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-assert_eq "stale: a header changed after the build stops a run" "$rc:$err" "$stale"
+err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a header changed after the build has the installer build the engine" \
+    "$rc:$err:$(fresh_engine && echo fresh)" "0:$building:fresh"
+# A build that fails says so after make's own error and stops the run.
+printf '#error broken on purpose\n' >>"$d/src/quote.c"
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    "1:$building"*"broken on purpose"*"error: the engine could not be built (above); fix that, or run make in $d to see it again.")
+        pass "stale: a build that fails stops the run with make's error and one line"
+        ;;
+    *) fail "stale: a build that fails did not stop the run as it should (rc=$rc, got: $err)" ;;
+esac
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"

@@ -36,18 +36,20 @@ keg during a scan, that run can fail. The next run uses the active keg.
 ### Source checkout
 
 ```sh
-xcode-select --install                    # Apple's Command Line Tools: clang and make
 brew install fclones
 git clone https://github.com/curlewlabs-com/apfs-dedupe.git
 cd apfs-dedupe
-make                                      # builds the engine, lib/apfs-dedupe-engine
 ./apfs-dedupe.sh --scope ~/Projects       # dry-run: shows what it would reclaim
 ```
 
-Run `make` again after each `git pull`: the scripts and the engine they run
-come from the same commit. A checkout without the built engine, or with one
-older than its source (the `Makefile` and the `.c` and `.h` files under `src/`),
-refuses to run and says so in one line.
+The first run builds the engine, `lib/apfs-dedupe-engine`, with `make`, and so
+does the first run after a `git pull` that changed its source (the `Makefile`
+and the `.c` and `.h` files under `src/`), so the scripts and the engine come
+from the same commit. Building needs Apple's Command Line Tools (Xcode includes
+them). Without them, the run asks macOS to install them, which opens Apple's
+installer (`xcode-select --install`), and stops; run it again once they are
+installed. Where no installer can open, as over SSH, run
+`xcode-select --install` in a session at the Mac.
 
 ```
 Scanning /Users/you/Projects (files >= 1M) with fclones...
@@ -294,8 +296,9 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 The Homebrew package requires macOS 15 or newer on Apple silicon.
 
 Requires macOS on Apple silicon (APFS), `fclones`, and Apple's Command Line
-Tools to build the engine with `make` (`xcode-select --install`; Xcode includes
-them); every run uses the engine, dry-run included. The tool requires
+Tools to build the engine in a source checkout (see
+[Source checkout](#source-checkout)); every run uses the engine, dry-run
+included. The tool requires
 **macOS 15+**, the oldest release it is built and tested on, and refuses to run
 on an older one. Every scope must be on an APFS volume, including in dry-run
 mode.

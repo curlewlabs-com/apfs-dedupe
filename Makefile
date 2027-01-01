@@ -17,8 +17,8 @@
 #
 # make and make test-build compile everything, every time they run, so a
 # build is never older than its source. That matters because the scripts
-# refuse an engine older than this Makefile or any .c or .h file under src/,
-# comparing to the nanosecond, while this make compares whole seconds and could
+# build an engine older than this Makefile or any .c or .h file under src/
+# again (lib/engine.sh), comparing to the nanosecond, while this make compares whole seconds and could
 # take a file saved in the same second as a build for built.
 
 # Apple's tools by their system paths, not whichever clang a package manager
@@ -102,8 +102,14 @@ SCAN = src/failure.c src/file_ops.c src/memory.c src/quote.c src/utf8.c src/work
 FILE_OPS = src/failure.c src/file_ops.c src/inspect.c src/memory.c src/protect.c src/quote.c \
 	src/utf8.c
 
+# The linker removes its output and writes a new file at the same name, so a
+# run starting the engine meanwhile could find it absent or part-written: the
+# build is linked to a name of its own and renamed over the engine, which
+# replaces it whole.
 all:
-	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine $(SOURCES)
+	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine.$$$$ $(SOURCES) \
+		&& mv -f lib/apfs-dedupe-engine.$$$$ lib/apfs-dedupe-engine \
+		|| { rm -f lib/apfs-dedupe-engine.$$$$; exit 1; }
 
 # The sanitizer build is never copied into lib/: it is slower, and its runtime
 # takes options from the environment, so it is not a build to install.
@@ -145,6 +151,6 @@ format-check:
 	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.[ch] test/helpers/*.c
 
 clean:
-	rm -rf build lib/apfs-dedupe-engine
+	rm -rf build lib/apfs-dedupe-engine lib/apfs-dedupe-engine.*
 
 .PHONY: all test-build test-tsan analyze format format-check clean

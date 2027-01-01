@@ -423,7 +423,7 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
     exit 1
 }
 
-# The compiled engine, which make builds in lib/; see "Quick start" in README.md.
+# The compiled engine in lib/, which a checkout builds when it needs to.
 # shellcheck source=lib/engine.sh
 . "$HERE/lib/engine.sh"
 require_engine "$HERE" || exit 1

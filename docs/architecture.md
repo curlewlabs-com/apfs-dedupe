@@ -59,18 +59,20 @@ newest runner.
 `make` and `make test-build` compile everything every time they run, which
 leaves no object files or header dependencies to track. It also means a
 build is never older than its source, which the scripts rely on. Before they
-run the engine (`lib/engine.sh`), they check that it is there
-and, in a checkout with `src/` beside them, that none of its build's inputs, the
-`Makefile` and the `.c` and `.h` files under `src/`, is newer than it (a
-`.DS_Store` or an editor's backup file there does not count): after a
-`git pull` without `make`, the engine would be a build of other source than the
-scripts expect. Either way
-they say in one line to run `make`. `find -newer` compares to the nanosecond,
-and the `make` macOS ships compares whole seconds, so a `make` that skipped an
-up-to-date target could leave the scripts refusing an engine it calls current.
-A copy without `src/` has nothing to compare with and is not checked. The
-scripts do not build the engine themselves, since under `sudo` that would run
-a compiler as root in a checkout another account may own.
+run the engine (`lib/engine.sh`), in a checkout with `src/` beside them, they
+build it with the checkout's `make` when it is missing or any of its build's
+inputs, the `Makefile` and the `.c` and `.h` files under `src/`, is newer
+than it (a `.DS_Store` or an editor's backup file there does not count): after
+a clone, or a `git pull` that changed the source, the engine is not a build of
+the source beside it. Without Apple's Command Line Tools they ask macOS to
+install them and stop. `find -newer` compares to the nanosecond, and the
+`make` macOS ships compares whole seconds, so a `make` that skipped an
+up-to-date target could leave the scripts building an engine it calls current.
+The linker removes its output and writes a new file, so `make` links to a name
+of its own and renames it over the engine, and a run starting the engine while
+another builds it starts the old one or the new one, whole. A copy without
+`src/` has nothing to build or compare with, and says in one line when its
+engine is missing.
 
 `make test-build` builds a second engine under `build/` with the address and
 undefined-behaviour sanitizers, set to stop at the first report. It also
