@@ -60,8 +60,12 @@ int main(int argc, char **argv) {
     printf("%d\n", (int)getpid());
     fflush(stdout);
     if (strcmp(argv[1], "bare") == 0) {
-        close(STDIN_FILENO);
-        close(STDERR_FILENO);
+        /* Those its caller left open too: a CI runner can hand the suite some. */
+        for (long fd = sysconf(_SC_OPEN_MAX) - 1; fd >= 0; fd--) {
+            if (fd != STDOUT_FILENO) {
+                close((int)fd);
+            }
+        }
         close(STDOUT_FILENO);
         for (;;) {
             pause();
