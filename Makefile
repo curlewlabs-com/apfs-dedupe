@@ -6,9 +6,10 @@
 #   make test-build        what test/test.sh runs: the engine built with the
 #                          address and undefined-behaviour sanitizers, the
 #                          libraries in test/inject that make its system calls
-#                          fail or act at a moment a test chooses, and the programs in test/helpers built from
-#                          the engine's sources with the sanitizers, with every
-#                          warning an error
+#                          fail or act at a moment a test chooses, and the
+#                          programs in test/helpers built from the engine's
+#                          sources with the sanitizers, with every warning an
+#                          error
 #   make test-tsan         the engine built with the thread sanitizer, which
 #                          sh test/test.sh tsan runs
 #   make analyze           run the static analyzer, failing on any report
