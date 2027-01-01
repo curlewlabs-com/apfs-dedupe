@@ -1741,10 +1741,19 @@ done
 # removed db, whose lock keeps an fclones that opened it just before from
 # writing a snapshot for a database that is gone. A clear that stopped before
 # removing db leaves no descriptor to it, so fclones can lock the db it opens.
+# Descriptors above 2 that the suite was given (a CI runner can leave some
+# open) are passed on to the command too, and are not counted.
+fds() { # fds COMMAND...: "fd name" for each descriptor of sh run by COMMAND
+    "$@" sh -c '/usr/sbin/lsof -a -p $$ -d 0-1023 -F fn; :' </dev/null 2>/dev/null \
+        | awk '/^f/ { fd = substr($0, 2) } /^n/ { print fd, substr($0, 2) }'
+}
 inherited() { # inherited: with-cache-lock's command lists its descriptors
-    HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$d/note" -- \
-        sh -c '/usr/sbin/lsof -a -p $$ -d 0-1023 -F fn; :' </dev/null 2>/dev/null \
-        | awk '/^f/ { fd = substr($0, 2) } /^n/ { printf "%s ", (fd < 3 ? fd : substr($0, 2)) }'
+    fds env >"$d/given"
+    fds env HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" \
+        --note "$d/note" -- \
+        | awk 'NR == FNR { given[$1] = 1; next }
+            $1 < 3 { printf "%s ", $1; next }
+            !($1 in given) { printf "%s ", substr($0, length($1) + 2) }' "$d/given" -
 }
 fill_cache
 assert_eq "cache lock: after a clear the command inherits 0-2, the cache directory and the removed db" \
