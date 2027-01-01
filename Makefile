@@ -11,6 +11,7 @@
 #                          warning an error
 #   make test-tsan         the engine built with the thread sanitizer, which
 #                          sh test/test.sh tsan runs
+#   make analyze           run the static analyzer, failing on any report
 #   make format            reformat the C sources; make format-check only reports
 #   make clean             remove everything make built
 #
@@ -26,12 +27,43 @@
 CC = /usr/bin/clang
 CLANG_FORMAT = /usr/bin/xcrun clang-format
 
-WARNINGS = -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-	-Wstrict-prototypes -Wmissing-prototypes -Wvla -Wformat=2
+# Every warning clang has, but for these, which are about something the code
+# is not or does not do:
+#   -Wno-padded                   padding, which almost every struct has; a
+#                                 struct's fields are in the order it reads best
+#   -Wno-declaration-after-statement, -Wno-pre-c11-compat
+#                                 C before C17, which the engine is not written in
+#   -Wno-implicit-void-ptr-cast, -Wno-c++-keyword, -Wno-jump-misses-init
+#                                 C++, which it is not either
+#   -Wno-nrvo                     a note that a returned struct is copied
+#   -Wno-switch-default           a switch names every value of its enum, and
+#                                 -Wswitch-enum reports one it leaves out, which
+#                                 a default would hide
+#   -Wno-global-constructors      the test libraries start in a constructor,
+#                                 which is how a library dyld inserts runs first
+#   -Wno-allocator-wrappers       asks, of alloc_array by its name, for Apple's
+#                                 typed-allocation annotation, which needs a
+#                                 typed variant of each allocator
+#   -Wno-poison-system-directories
+#                                 Apple's clang names /usr/local/include in its
+#                                 own search path, then warns that it does
+#   -Wno-unknown-warning-option   an older clang, such as the macOS 15 runner's,
+#                                 does not know some of these names
+WARNINGS = -std=c17 -Weverything -Wno-padded -Wno-declaration-after-statement \
+	-Wno-pre-c11-compat -Wno-implicit-void-ptr-cast -Wno-c++-keyword -Wno-jump-misses-init \
+	-Wno-nrvo -Wno-switch-default -Wno-global-constructors -Wno-allocator-wrappers \
+	-Wno-poison-system-directories -Wno-unknown-warning-option
 # Empty for a user's or a packager's build, so that a newer compiler with a new
 # warning cannot stop an install.
 WERROR =
-RELEASE = -O2
+# Against a memory fault that a name, a file's metadata or the report could
+# steer, in a run that may be root's over every home folder: a stack canary in
+# each function with a local array or a local whose address is taken, not
+# only those with a large char array as by default, and locals zeroed where
+# the compiler cannot see them set, so a read of one before it is set gets 0
+# rather than what an earlier call left. _FORTIFY_SOURCE=2 and a
+# position-independent executable are on by default.
+RELEASE = -O2 -fstack-protector-strong -ftrivial-auto-var-init=zero
 # The test build stops at the first report, so a sanitizer finding fails the
 # test that caused it rather than scrolling past in its output.
 SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
@@ -87,6 +119,14 @@ test-tsan:
 	mkdir -p build/tsan
 	$(CC) $(WARNINGS) -Werror $(TSAN) -o build/tsan/apfs-dedupe-engine $(SOURCES)
 
+# The static analyzer over the engine's sources, failing on any report. The
+# checker left out flags every memcpy and fprintf for not being C11's Annex K
+# function, which the macOS C library does not have.
+analyze:
+	$(CC) -std=c17 --analyze -Xclang -analyzer-output=text -Xclang -analyzer-werror \
+		-Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling \
+		$(SOURCES)
+
 format:
 	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS) test/inject/*.[ch] test/helpers/*.c
 
@@ -96,4 +136,4 @@ format-check:
 clean:
 	rm -rf build lib/apfs-dedupe-engine
 
-.PHONY: all test-build test-tsan format format-check clean
+.PHONY: all test-build test-tsan analyze format format-check clean

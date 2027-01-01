@@ -50,6 +50,10 @@ jobs:
         run: |
           /usr/bin/xcrun clang-format --version
           make format-check
+      # The static analyzer of the newest runner's clang; any report fails it.
+      - name: analyze the engine
+        if: matrix.os == 'macos-26'
+        run: make analyze
       # The runner image ships rustup but not a fixed Rust, so the toolchain
       # that builds fclones is installed at an exact release.
       - name: install Rust

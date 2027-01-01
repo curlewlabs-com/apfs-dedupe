@@ -47,7 +47,8 @@ trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=
 # sanitizer build, or with "release" the -O2 build make leaves in lib/, which
 # is what users run and where a miscompile that rests on undefined behaviour
 # would show, or with "tsan" the thread-sanitizer build, which runs only the
-# two scripts that hold the cases written for the pool (below).
+# two scripts that hold the cases written for the pool (below). Every build
+# has each warning as an error, the -O2 one too, as CI's does.
 case "${1:-}" in
     "") BUILT="$HERE/../build/sanitize/apfs-dedupe-engine" ;;
     release) BUILT="$HERE/../lib/apfs-dedupe-engine" ;;
@@ -57,7 +58,7 @@ case "${1:-}" in
         exit 2
         ;;
 esac
-make -s -C "$HERE/.." all test-build
+make -s -C "$HERE/.." WERROR=-Werror all test-build
 if [ "${1:-}" = tsan ]; then
     make -s -C "$HERE/.." test-tsan
 fi

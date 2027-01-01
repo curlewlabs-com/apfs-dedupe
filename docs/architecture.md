@@ -45,12 +45,16 @@ status 1, or 71 if it had stopped replacing files. A failed write to standard
 error, where the warnings naming the files a swap kept go, is reported on
 standard output, with the work directory to look in.
 
-`make` builds it into `lib/` with a warning set that includes `-Wconversion`,
-since the engine reads input any account can shape and a silent narrowing of a
-length is how a bounds check goes wrong. A plain `make` shows warnings without
-stopping, so a newer compiler with a new warning cannot stop an install; CI
-builds with `make WERROR=-Werror`, and the test build always makes every
-warning an error.
+`make` builds it into `lib/` with every warning clang has but those the
+`Makefile` lists with a reason each, since the engine reads input any account
+can shape and a silent narrowing of a length is how a bounds check goes wrong.
+A plain `make` shows warnings without stopping, so a newer compiler with a new
+warning cannot stop an install; CI builds with `make WERROR=-Werror`, and the
+suite's builds always make every warning an error. The `-O2` build adds the
+hardening the `Makefile` names against a memory fault that a name, a file's
+metadata or the report could steer. `make analyze` runs clang's static
+analyzer over the engine's sources and fails on any report; CI runs it on the
+newest runner.
 
 `make` and `make test-build` compile everything every time they run, which
 leaves no object files or header dependencies to track. It also means a

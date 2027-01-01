@@ -20,6 +20,7 @@ own (see the README "Development" section):
 ```sh
 make WERROR=-Werror                          # the engine, with every compiler warning an error
 make format-check                            # the C sources against .clang-format
+make analyze                                 # clang's static analyzer; any report fails it
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
 sh test/test.sh release                      # the same, on the -O2 engine users run
 sh test/test.sh tsan                         # the pool's tests, on a thread-sanitizer engine
