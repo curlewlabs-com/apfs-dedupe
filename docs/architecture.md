@@ -68,9 +68,10 @@ the source beside it. Without Apple's Command Line Tools they ask macOS to
 install them and stop. `find -newer` compares to the nanosecond, and the
 `make` macOS ships compares whole seconds, so a `make` that skipped an
 up-to-date target could leave the scripts building an engine it calls current.
-The linker removes its output and writes a new file, so `make` links to a name
-of its own and renames it over the engine, and a run starting the engine while
-another builds it starts the old one or the new one, whole. A copy without
+The linker removes its output and writes a new file, so `make` links under the
+engine's own name in a directory of its own in `lib/` and renames it over the
+engine, and a run starting the engine while another builds it starts the old
+one or the new one, whole. A copy without
 `src/` has nothing to build or compare with, and says in one line when its
 engine is missing.
 
