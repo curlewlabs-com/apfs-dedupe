@@ -247,9 +247,11 @@ What can still go wrong:
 
 Three outcomes need your attention, and the run reports each, with or without
 `--verbose`. The plan and engine diagnostics display literal backslashes as
-`\\` and control characters as escapes such as `\n`. Use the actual filename
-when opening a path from a diagnostic. Save stderr for these recovery paths
-when recording any apply, even if the command exits successfully.
+`\\`, and control characters, bytes that are not UTF-8 and the few characters
+that reorder or break a line as escapes such as `\n` and `\xNN`. Use the
+actual filename when opening a path from a diagnostic. Save stderr for these
+recovery paths when recording any apply, even if the command exits
+successfully.
 
 - **`warning: ... Check <path>`**: a swap could not be settled or cleaned up.
   Check the named file in the work directory (`<scope>/.apfsdedupe-work`) for

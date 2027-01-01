@@ -173,7 +173,10 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < entry_count; i++) {
         const struct entry *en = &entries[i];
         const struct stat *st = &en->st;
-        print_quoted(stdout, en->path + base, strlen(en->path + base));
+        /* Between single quotes, so a path holding a space reads as one. */
+        putchar('\'');
+        print_path(stdout, en->path + base, strlen(en->path + base));
+        putchar('\'');
         char type = S_ISREG(st->st_mode)   ? 'f'
                     : S_ISDIR(st->st_mode) ? 'd'
                     : S_ISLNK(st->st_mode) ? 'l'

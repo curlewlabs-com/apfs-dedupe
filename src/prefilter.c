@@ -124,9 +124,9 @@ static int cannot_run(void) {
     return CANNOT_RUN;
 }
 
-static void say_quoted(const char *before, const char *s, const char *after) {
+static void say_named(const char *before, const char *s, const char *after) {
     fprintf(stderr, "prefilter: %s", before);
-    print_quoted(stderr, s, strlen(s));
+    print_path(stderr, s, strlen(s));
     fputs(after, stderr);
 }
 
@@ -137,12 +137,12 @@ static void say_quoted(const char *before, const char *s, const char *after) {
 static int check(char *const *scopes, size_t scope_count, const char *min, uint64_t *min_size,
                  char *const *excludes, size_t exclude_count, struct scope_check *accepted) {
     if (!parse_min(min, min_size)) {
-        say_quoted("cannot read --min ", min, "");
+        say_named("cannot read --min ", min, "");
         return cannot_run();
     }
     for (size_t i = 0; i < exclude_count; i++) {
         if (exclude_unread(excludes[i])) {
-            say_quoted("cannot read --exclude ", excludes[i], " the way fclones does");
+            say_named("cannot read --exclude ", excludes[i], " the way fclones does");
             return cannot_run();
         }
     }
@@ -152,7 +152,7 @@ static int check(char *const *scopes, size_t scope_count, const char *min, uint6
         *accepted = c;
         return 0;
     case SCOPE_NOT_DESCRIBABLE:
-        say_quoted("cannot give fclones the scope ", c.scope, " on stdin");
+        say_named("cannot give fclones the scope ", c.scope, " on stdin");
         break;
     case SCOPE_UNLISTABLE:
         fputs("prefilter: cannot list ", stderr);

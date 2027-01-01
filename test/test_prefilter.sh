@@ -482,7 +482,7 @@ for glob in '**/@(target|brace)/**' '**/+(target|brace)/**' '**/?(a)target/**' \
         test -s "$WORK/kept" -a -s "$WORK/dropped"
     prefilter --scope "$g" --min 1 --exclude "$glob"
     assert_eq "globs: $glob is refused" "$rc:$err" \
-        "3:prefilter: cannot read --exclude '$glob' the way fclones does; hashing every file"
+        "3:prefilter: cannot read --exclude $glob the way fclones does; hashing every file"
 done
 
 # ---- what the prefilter declines to run on, leaving the scan to the plain walk ----
@@ -493,10 +493,10 @@ prefilter --scope "$k" --min 1 --exclude '**/target/**' --exclude 'plain/*' --ex
 assert_eq "check: a plain scope and the excludes it reads are accepted" "$rc:$err:$(shared)" "0::$NONE"
 prefilter --scope "$k" --min 1Q
 assert_eq "check: an unreadable --min is refused" "$rc:$err" \
-    "3:prefilter: cannot read --min '1Q'; hashing every file"
+    "3:prefilter: cannot read --min 1Q; hashing every file"
 prefilter --scope "$k" --min x
 assert_eq "check: a --min without a number is refused" "$rc:$err" \
-    "3:prefilter: cannot read --min 'x'; hashing every file"
+    "3:prefilter: cannot read --min x; hashing every file"
 # A scope holding a newline would reach fclones' stdin as two paths, and the
 # second could name a tree outside the scope.
 mkdir "$WORK/check
@@ -504,7 +504,7 @@ scope"
 prefilter --scope "$WORK/check
 scope" --min 1
 assert_eq "check: a scope a line of stdin cannot carry is refused" "$rc:$err" \
-    "3:prefilter: cannot give fclones the scope '$WORK/check\\nscope' on stdin; hashing every file"
+    "3:prefilter: cannot give fclones the scope $WORK/check\\nscope on stdin; hashing every file"
 prefilter --scope "$k/missing" --min 1
 assert_eq "check: a scope that cannot be listed is refused" "$rc:$err" \
     "3:prefilter: cannot list $k/missing: No such file or directory; hashing every file"
@@ -544,7 +544,7 @@ done
 for min in " 1M" "1 M" "1M " "1 0"; do
     prefilter --scope "$s" --min "$min"
     assert_eq "min: --min '$min' is not read" "$rc:$err" \
-        "3:prefilter: cannot read --min '$min'; hashing every file"
+        "3:prefilter: cannot read --min $min; hashing every file"
 done
 
 # ---- usage ----

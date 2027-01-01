@@ -2635,7 +2635,7 @@ rc=0
 err=$("$TREE/lib/apfs-dedupe-engine" require-apfs "$d/gone
 error: forged" 2>&1) || rc=$?
 assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "$rc:$err" \
-    "1:error: cannot determine filesystem for scope '$d/gone\\nerror: forged': No such file or directory"
+    "1:error: cannot determine filesystem for scope $d/gone\\nerror: forged: No such file or directory"
 
 # A scope whose filesystem cannot be read is refused, never taken for APFS.
 # The failure comes from a library dyld loads into the engine, run directly
@@ -2644,7 +2644,7 @@ assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "
 rc=0
 err=$(DYLD_INSERT_LIBRARIES="$INJECT/statfs_eio.dylib" "$TREE/lib/apfs-dedupe-engine" require-apfs "$WORK" 2>&1) || rc=$?
 assert_eq "non-APFS: a scope whose filesystem cannot be read is refused" "$rc:$err" \
-    "1:error: cannot determine filesystem for scope '$WORK': Input/output error"
+    "1:error: cannot determine filesystem for scope $WORK: Input/output error"
 
 # ---- a checkout whose engine has not been built says so, in one line ----
 d="$WORK/unbuilt"

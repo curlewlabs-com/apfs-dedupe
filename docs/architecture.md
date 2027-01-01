@@ -33,8 +33,9 @@ describes; the wrapper runs it. The engine reads no file beside
 itself, and nothing it reads from its environment decides what it trusts, so a
 build behaves the same wherever it is installed and whoever starts it; the
 header of `src/main.c` names what it does read, and why. A path in one of its
-messages is written by `src/quote.c`, which says how, escaped whenever it holds
-a backslash or a character that is not printable, so a name any account can
+messages is written by `src/quote.c`, which says how, escaped where it holds a
+backslash, a control character, a byte that is not UTF-8 or a character that
+reorders or breaks a line, so a name any account can
 create cannot add a line to a log or reach a terminal raw. Every subcommand
 keeps the signal dispositions it was started with but one: an apply ignores
 `SIGPIPE`, so a reader that closes its standard output or standard error (an

@@ -45,13 +45,13 @@ int require_apfs(int argc, char **argv) {
     if (statfs(scope, &fs) != 0) {
         int error = errno;
         fputs("error: cannot determine filesystem for scope ", stderr);
-        print_quoted(stderr, scope, strlen(scope));
+        print_path(stderr, scope, strlen(scope));
         fprintf(stderr, ": %s\n", strerror(error));
         return 1;
     }
     if (strncmp(fs.f_fstypename, "apfs", sizeof fs.f_fstypename) != 0) {
         fputs("error: scope ", stderr);
-        print_quoted(stderr, scope, strlen(scope));
+        print_path(stderr, scope, strlen(scope));
         fputs(" uses ", stderr);
         print_fstype(stderr, &fs);
         fputs(". An APFS volume is required.\n", stderr);

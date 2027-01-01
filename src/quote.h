@@ -7,10 +7,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* Writes the LEN bytes at PATH to OUT, quoted and escaped; see quote.c. */
-void print_quoted(FILE *out, const char *path, size_t len);
-
-/* Writes the LEN bytes at PATH to OUT as a plan or warning line shows them. */
+/* Writes the LEN bytes at PATH to OUT, with the escapes quote.c names. */
 void print_path(FILE *out, const char *path, size_t len);
 
 #endif

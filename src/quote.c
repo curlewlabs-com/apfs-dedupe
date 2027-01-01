@@ -3,145 +3,58 @@
  * hold a newline that would forge a second line in a log, a terminal escape,
  * or bytes that are not UTF-8.
  *
- * Each form is the one earlier releases printed, kept so that a log reads the
- * same across releases, and each takes the name decoded as UTF-8 with invalid
- * bytes kept. print_quoted is the form an error message names a file in:
+ * A name is written as it is, but for these, which are written as backslash
+ * escapes, so a backslash in the output always starts one:
  *
- *   - in single quotes, or in double quotes if the name holds a single quote
- *     and no double quote;
- *   - the quote in use and a backslash escaped with a backslash;
- *   - tab, newline and carriage return as \t, \n and \r;
- *   - any other character that is not printable as \xNN, \uNNNN or
- *     \UNNNNNNNN by its code point;
- *   - a byte that does not start a well-formed UTF-8 sequence as \udcNN,
- *     where NN is the byte.
+ *   - a backslash as \\, and tab, newline and carriage return as \t, \n, \r;
+ *   - every other byte of an ASCII control, DEL or a C1 control (U+0080 to
+ *     U+009F), which a terminal can take as the start of a command, as \xNN;
+ *   - every byte that is not part of a well-formed UTF-8 sequence as \xNN;
+ *   - every byte of the code points below as \xNN:
+ *     - U+2028 and U+2029, the line and paragraph separators, which some
+ *       viewers show as the end of a line;
+ *     - U+202A to U+202E and U+2066 to U+2069, the bidirectional embeddings,
+ *       overrides and isolates, which reorder how the rest of a line is shown.
  *
- * print_path is the form a plan line, a skip line or a warning names a file
- * in: the name as it is when every character is printable and none is a
- * backslash, so the common case reads plainly, and otherwise what
- * print_quoted writes between its quotes, so a backslash in the output always
- * starts an escape.
- *
- * Printable means not a control, format, private-use, surrogate or separator
- * character, other than the space, and not a noncharacter. An unassigned code
- * point is printed as it is, since which code points are unassigned changes
- * with each Unicode release.
+ * So the output is ASCII but for well-formed UTF-8 above U+009F, and the
+ * escapes give back the name's bytes.
  */
 #include "quote.h"
 #include "utf8.h"
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
 
-/*
- * The code points from U+0080 up that are controls, format characters,
- * private-use characters, surrogates or separators, as Unicode 16.0 assigns
- * them (Unicode 17.0 changes none of them).
- */
-static const struct {
-    uint32_t first, last;
-} not_printable[] = {
-    {0x80, 0xa0},       {0xad, 0xad},       {0x600, 0x605},       {0x61c, 0x61c},
-    {0x6dd, 0x6dd},     {0x70f, 0x70f},     {0x890, 0x891},       {0x8e2, 0x8e2},
-    {0x1680, 0x1680},   {0x180e, 0x180e},   {0x2000, 0x200f},     {0x2028, 0x202f},
-    {0x205f, 0x2064},   {0x2066, 0x206f},   {0x3000, 0x3000},     {0xd800, 0xf8ff},
-    {0xfeff, 0xfeff},   {0xfff9, 0xfffb},   {0x110bd, 0x110bd},   {0x110cd, 0x110cd},
-    {0x13430, 0x1343f}, {0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a},   {0xe0001, 0xe0001},
-    {0xe0020, 0xe007f}, {0xf0000, 0xffffd}, {0x100000, 0x10fffd},
-};
-
-static bool printable(uint32_t c) {
-    if (c < 0x80) {
-        return c >= 0x20 && c != 0x7f;
-    }
-    if ((c & 0xfffe) == 0xfffe || (c >= 0xfdd0 && c <= 0xfdef)) {
-        return false;
-    }
-    for (size_t i = 0; i < sizeof not_printable / sizeof not_printable[0]; i++) {
-        if (c >= not_printable[i].first && c <= not_printable[i].last) {
-            return false;
-        }
-    }
-    return true;
+/* Whether the well-formed sequence for C is written as \xNN bytes. */
+static bool escaped(uint32_t c) {
+    return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029 ||
+           (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
 }
 
-static void print_code_point(FILE *out, uint32_t c) {
-    if (c < 0x100) {
-        fprintf(out, "\\x%02x", c);
-    } else if (c < 0x10000) {
-        fprintf(out, "\\u%04x", c);
-    } else {
-        fprintf(out, "\\U%08x", c);
-    }
-}
-
-/*
- * The quote print_quoted puts around the LEN bytes at S: a double quote if
- * they hold a single quote and no double quote, else a single one.
- */
-static int repr_quote(const unsigned char *s, size_t len) {
-    bool single = memchr(s, '\'', len) != NULL;
-    bool dbl = memchr(s, '"', len) != NULL;
-    return single && !dbl ? '"' : '\'';
-}
-
-/* What print_quoted writes between its quotes, with QUOTE the one it chose. */
-static void print_escaped(FILE *out, const unsigned char *s, size_t len, int quote) {
+void print_path(FILE *out, const char *path, size_t len) {
+    const unsigned char *s = (const unsigned char *)path;
     size_t i = 0;
     while (i < len) {
         uint32_t c;
         size_t n = utf8_sequence(s + i, len - i, &c);
         if (n == 0) {
-            fprintf(out, "\\udc%02x", s[i]);
-            i++;
-            continue;
-        }
-        if (c == (uint32_t)quote || c == '\\') {
-            putc('\\', out);
-            putc((int)c, out);
+            fprintf(out, "\\x%02x", s[i]);
+            n = 1;
+        } else if (c == '\\') {
+            fputs("\\\\", out);
         } else if (c == '\t') {
             fputs("\\t", out);
         } else if (c == '\n') {
             fputs("\\n", out);
         } else if (c == '\r') {
             fputs("\\r", out);
-        } else if (printable(c)) {
-            fwrite(s + i, 1, n, out);
+        } else if (escaped(c)) {
+            for (size_t k = 0; k < n; k++) {
+                fprintf(out, "\\x%02x", s[i + k]);
+            }
         } else {
-            print_code_point(out, c);
+            fwrite(s + i, 1, n, out);
         }
         i += n;
-    }
-}
-
-/* Whether every character is printable and none is a backslash. */
-static bool shown_as_it_is(const unsigned char *s, size_t len) {
-    size_t i = 0;
-    while (i < len) {
-        uint32_t c;
-        size_t n = utf8_sequence(s + i, len - i, &c);
-        if (n == 0 || c == '\\' || !printable(c)) {
-            return false;
-        }
-        i += n;
-    }
-    return true;
-}
-
-void print_quoted(FILE *out, const char *path, size_t len) {
-    const unsigned char *s = (const unsigned char *)path;
-    int quote = repr_quote(s, len);
-    putc(quote, out);
-    print_escaped(out, s, len, quote);
-    putc(quote, out);
-}
-
-void print_path(FILE *out, const char *path, size_t len) {
-    const unsigned char *s = (const unsigned char *)path;
-    if (shown_as_it_is(s, len)) {
-        fwrite(s, 1, len, out);
-    } else {
-        print_escaped(out, s, len, repr_quote(s, len));
     }
 }
