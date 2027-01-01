@@ -18,8 +18,9 @@
 # make and make test-build compile everything, every time they run, so a
 # build is never older than its source. That matters because the scripts
 # build an engine older than this Makefile or any .c or .h file under src/
-# again (lib/engine.sh), comparing to the nanosecond, while this make compares whole seconds and could
-# take a file saved in the same second as a build for built.
+# again (lib/engine.sh), comparing to the nanosecond, while this make compares
+# whole seconds and could take a file saved in the same second as a build for
+# built.
 
 # Apple's tools by their system paths, not whichever clang a package manager
 # puts first on PATH: the warning set and the formatting are checked against
