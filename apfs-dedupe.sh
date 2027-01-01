@@ -309,9 +309,9 @@ if [ -n "${APFS_DEDUPE_LOGFILE:-}" ]; then
     rotate_log "$APFS_DEDUPE_LOGFILE"
 fi
 
-# shellcheck source=lib/apply_requirements.sh
-. "$HERE/lib/apply_requirements.sh"
-require_apply_macos || exit 1
+# shellcheck source=lib/macos_version.sh
+. "$HERE/lib/macos_version.sh"
+require_macos || exit 1
 
 # Default to /Users when no --scope was given.
 if [ "$SCOPE_COUNT" -eq 0 ]; then

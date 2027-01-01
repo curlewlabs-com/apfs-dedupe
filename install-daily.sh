@@ -375,9 +375,9 @@ job_path() {
 }
 
 if [ "$ACTION" != uninstall ]; then
-    # shellcheck source=lib/apply_requirements.sh
-    . "$HERE/lib/apply_requirements.sh"
-    require_apply_macos || exit 1
+    # shellcheck source=lib/macos_version.sh
+    . "$HERE/lib/macos_version.sh"
+    require_macos || exit 1
 
     # shellcheck source=lib/engine.sh
     . "$HERE/lib/engine.sh"

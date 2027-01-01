@@ -705,16 +705,16 @@ done
 # receives it, and lets the tests exercise rejection without installing a job.
 # Check the OS floor directly because the installer must use Apple's
 # version command even when tool directories are on its PATH.
-# shellcheck source=lib/apply_requirements.sh
-. "$TREE/lib/apply_requirements.sh"
+# shellcheck source=lib/macos_version.sh
+. "$TREE/lib/macos_version.sh"
 for unsupported in 14.7 unknown; do
-    if macos_supports_apply "$unsupported"; then
+    if macos_supported "$unsupported"; then
         fail "install preflight: the macOS floor accepts $unsupported"
     else
         pass "install preflight: the macOS floor rejects $unsupported"
     fi
 done
-if macos_supports_apply 15.0; then
+if macos_supported 15.0; then
     pass "install preflight: the macOS floor accepts 15.0"
 else
     fail "install preflight: the macOS floor rejects 15.0"
