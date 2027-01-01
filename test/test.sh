@@ -398,7 +398,7 @@ ino_before=$(ino "$d/attacker/sub/dup")
 rc=0
 err=$(report "$d/canon" "$d/real/sub/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 >/dev/null) || rc=$?
 if [ "$rc:$err" = "0:checking 2 files in 1 groups...
-skip $d/real/sub/dup: cannot open parent dir: [Errno 62] Too many levels of symbolic links: '$d/real/sub'" ] \
+skip $d/real/sub/dup: cannot open parent dir: $d/real/sub: Too many levels of symbolic links" ] \
     && [ "$(ino "$d/attacker/sub/dup")" = "$ino_before" ] && [ "$(ls -A "$d/attacker/sub")" = dup ]; then
     pass "path: intermediate symlink component is refused (O_NOFOLLOW_ANY)"
 else
@@ -1627,15 +1627,16 @@ else
 fi
 # A file that cannot be removed stops the clearing there, before every file
 # after it: with the first snapshot stuck, the other snapshots, db and conf are
-# all still there for fclones to open. The reason is the errno's name, so the
-# wrapper does not count it as a folder it could not read.
+# all still there for fclones to open. The note reaches the wrapper in its own
+# file, not in fclones' stderr, so its "Operation not permitted" is not counted
+# as a folder it could not read.
 fill_cache
 chflags uchg "$fc/snap.0000000000000001"
 rc=0
 err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 chflags nouchg "$fc/snap.0000000000000001"
 case "$rc:$err" in
-    0:*"could not be cleared (snap.0000000000000001: EPERM)"*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
+    0:*"could not be cleared (snap.0000000000000001: Operation not permitted)"*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
     *) fail "cache size: a file that cannot be removed was not reported (rc=$rc, got: $err)" ;;
 esac
 case "$err" in
@@ -1785,7 +1786,7 @@ cache_engine with-cache-lock --why "$d/why" --note "$d/note" -- sh -c 'echo ran'
 rm "$cs/readdir-errno"
 assert_eq "cache lock: a listing that fails leaves the cannot-measure note and runs the command" \
     "$rc|$out|$(cat "$d/note")|$(cache_files)" \
-    "0|ran|note: cannot measure the hash cache ($fc: EIO).|67"
+    "0|ran|note: cannot measure the hash cache ($fc: Input/output error).|67"
 # A lock that fails for any reason but another holder is not contention:
 # with-cache-lock sends the run uncached with the reason, and clear-cache
 # leaves the cache, saying why.
@@ -2625,7 +2626,7 @@ rc=0
 err=$("$TREE/lib/apfs-dedupe-engine" require-apfs "$d/gone
 error: forged" 2>&1) || rc=$?
 assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "$rc:$err" \
-    "1:error: cannot determine filesystem for scope '$d/gone\\nerror: forged': [Errno 2] No such file or directory"
+    "1:error: cannot determine filesystem for scope '$d/gone\\nerror: forged': No such file or directory"
 
 # A scope whose filesystem cannot be read is refused, never taken for APFS.
 # The failure comes from a library dyld loads into the engine, run directly
@@ -2634,7 +2635,7 @@ assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "
 rc=0
 err=$(DYLD_INSERT_LIBRARIES="$INJECT/statfs_eio.dylib" "$TREE/lib/apfs-dedupe-engine" require-apfs "$WORK" 2>&1) || rc=$?
 assert_eq "non-APFS: a scope whose filesystem cannot be read is refused" "$rc:$err" \
-    "1:error: cannot determine filesystem for scope '$WORK': [Errno 5] Input/output error"
+    "1:error: cannot determine filesystem for scope '$WORK': Input/output error"
 
 # ---- a checkout whose engine has not been built says so, in one line ----
 d="$WORK/unbuilt"

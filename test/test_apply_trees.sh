@@ -560,10 +560,10 @@ skip ROOT/tree/append-only: immutable or undeletable; skipped without cloning
 skip ROOT/tree/no-delete: an ACL entry denies deleting it; skipped without cloning
 skip ROOT/tree/changed: changed since scan, no longer identical to ROOT/tree/a
 skip ROOT/tree/shorter: changed since scan, no longer identical to ROOT/tree/a
-skip ROOT/tree/gone: [Errno 2] No such file or directory: 'ROOT/tree/gone'
-skip ROOT/tree/unreadable: [Errno 13] Permission denied: 'unreadable'
-skip ROOT/tree/fixed/dup: [Errno 13] Permission denied
-skip ROOT/tree/via/dup: cannot open parent dir: [Errno 62] Too many levels of symbolic links: 'ROOT/tree/via'
+skip ROOT/tree/gone: No such file or directory
+skip ROOT/tree/unreadable: Permission denied
+skip ROOT/tree/fixed/dup: Permission denied
+skip ROOT/tree/via/dup: cannot open parent dir: ROOT/tree/via: Too many levels of symbolic links
 EOF
 cat >"$WORK/want.snap" <<'EOF'
 'tree' d mode=755 uid=U gid=G flags=0 links=17 size=544
@@ -661,8 +661,8 @@ note: not running as root, so N processes could not be read to check for open fi
 EOF
 cat >"$WORK/want.err" <<'EOF'
 checking 7 files in 3 groups...
-skip ROOT/tree/denies: [Errno 13] cannot set the creation time: Permission denied; left as it is
-skip ROOT/tree/d: [Errno 62] Too many levels of symbolic links: 'ROOT/tree/via/c'
+skip ROOT/tree/denies: cannot set the creation time: Permission denied; left as it is
+skip ROOT/tree/d: ROOT/tree/via/c: Too many levels of symbolic links
 EOF
 cat >"$WORK/want.snap" <<'EOF'
 'tree' d mode=755 uid=U gid=G flags=0 links=10 size=320

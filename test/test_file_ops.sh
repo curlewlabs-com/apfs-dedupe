@@ -52,7 +52,7 @@ assert_eq "parent: opens the file's directory" "$("$OPS" parent "$d/real/sub/f")
     "ok $(dev_ino "$d/real/sub")"
 assert_eq "parent: refuses a symlinked component, naming the parent" \
     "$("$OPS" parent "$d/link/sub/f")" \
-    "fail [Errno 62] Too many levels of symbolic links: '$d/link/sub'"
+    "fail $d/link/sub: Too many levels of symbolic links"
 # The parent is the one src/file_ops.h describes, which the skip line names.
 assert_eq "parent: of a bare name is the current directory" \
     "$(cd "$d/plain" && "$OPS" parent f)" "ok $(dev_ino "$d/plain")"
@@ -61,14 +61,14 @@ assert_eq "parent: drops the slashes before the name" \
 assert_eq "parent: of a name in the root is the root" "$("$OPS" parent /f)" "ok $(dev_ino /)"
 assert_eq "parent: one that is missing is named as dirname gives it" \
     "$(cd "$d" && "$OPS" parent no//such/f)" \
-    "fail [Errno 2] No such file or directory: 'no//such'"
+    "fail no//such: No such file or directory"
 
 # ---- a name in a directory ----
 
 ln -s sub/f "$d/real/flink"
 assert_eq "open: a name in the directory" "$("$OPS" open "$d/real/sub" f)" "ok"
 assert_eq "open: refuses a symlink at the name, naming it" "$("$OPS" open "$d/real" flink)" \
-    "fail [Errno 62] Too many levels of symbolic links: 'flink'"
+    "fail flink: Too many levels of symbolic links"
 
 # ---- the clone ----
 
@@ -85,12 +85,12 @@ assert_eq "clone: makes the clone in the work directory" \
 # it, naming the path, and the clone is made only from that open.
 assert_eq "clone: refuses a symlinked component of the source" \
     "$("$OPS" clone "$c/srclink/in/canonical" "$c/work" t2)|$(find "$c/work" -name t2 | wc -l | tr -d ' ')" \
-    "fail [Errno 62] Too many levels of symbolic links: '$c/srclink/in/canonical'|0"
+    "fail $c/srclink/in/canonical: Too many levels of symbolic links|0"
 assert_eq "clone: refuses a source that is a symlink" \
     "$("$OPS" clone "$c/src/final" "$c/work" t3)|$(find "$c/work" -name t3 | wc -l | tr -d ' ')" \
-    "fail [Errno 62] Too many levels of symbolic links: '$c/src/final'|0"
+    "fail $c/src/final: Too many levels of symbolic links|0"
 assert_eq "clone: never replaces a name already there" \
-    "$("$OPS" clone "$c/src/in/canonical" "$c/work" t1)" "fail [Errno 17] File exists"
+    "$("$OPS" clone "$c/src/in/canonical" "$c/work" t1)" "fail File exists"
 
 # ---- the metadata ----
 
@@ -121,7 +121,7 @@ printf 'x' >"$m/denied"
 chmod +a "everyone deny writeattr" "$m/denies"
 assert_eq "metadata: a creation time refused by a copied ACL says so" \
     "$("$OPS" metadata "$m/denies" "$m/denied")" \
-    "times denied fail [Errno 13] cannot set the creation time: Permission denied"
+    "times denied fail cannot set the creation time: Permission denied"
 
 # ---- the exchange ----
 
@@ -136,7 +136,7 @@ assert_eq "exchange: the two names swap their files" \
     "ok|$two B|$one A"
 assert_eq "exchange: a missing name changes nothing" \
     "$("$OPS" exchange "$x/a" none "$x/b" two)|$(cat "$x/b/two")" \
-    "fail [Errno 2] No such file or directory|A"
+    "fail No such file or directory|A"
 
 # ---- the byte compare ----
 
@@ -173,7 +173,7 @@ assert_eq "id: a symlink is not followed" "$("$OPS" id "$i" l | cut -d' ' -f2)" 
     "$(stat -f '%i' "$i/l")"
 assert_eq "id: a missing name is absent, not a failure" "$("$OPS" id "$i" none)" "ok absent"
 assert_eq "id: a name that cannot be looked up fails, naming it" "$("$OPS" id "$i" f/x)" \
-    "fail [Errno 20] Not a directory: 'f/x'"
+    "fail f/x: Not a directory"
 
 # ---- protection, on the file the clone takes its metadata from ----
 

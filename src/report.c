@@ -434,7 +434,7 @@ bool read_report(struct report *r, const char *shared) {
     if (!read_all(STDIN_FILENO, &text, &len)) {
         struct failure f = failure_of(errno);
         fputs("error: could not read fclones JSON report: ", stderr);
-        print_failure(stderr, &f);
+        print_failure(stderr, &f, NULL);
         putc('\n', stderr);
         return false;
     }
@@ -453,11 +453,9 @@ bool read_report(struct report *r, const char *shared) {
     if (shared != NULL) {
         int fd = open(shared, O_RDONLY | O_CLOEXEC);
         if (fd < 0 || !read_all(fd, &text, &len)) {
-            /* A read error names the file, as an open error does: a directory opens, and
-             * fails when read. */
-            struct failure f = failure_named(errno, shared, strlen(shared));
+            struct failure f = failure_of(errno);
             say_shared_failed(shared);
-            print_failure(stderr, &f);
+            print_failure(stderr, &f, NULL);
             putc('\n', stderr);
             return false;
         }

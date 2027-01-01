@@ -62,7 +62,7 @@ void skip_failure(struct skips *s, const struct path *file, const char *context,
                   const struct failure *f) {
     if (skip(s, failure_kind(f->error), file)) {
         fputs(context, stderr);
-        print_failure(stderr, f);
+        print_failure(stderr, f, file);
         fputc('\n', stderr);
     }
 }

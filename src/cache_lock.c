@@ -56,7 +56,6 @@
 #include <unistd.h>
 
 #include "commands.h"
-#include "errno_name.h"
 #include "memory.h"
 #include "quote.h"
 
@@ -136,17 +135,12 @@ static bool is_cache_file(const char *name) {
     return strcmp(name, "conf") == 0 || strcmp(name, "db") == 0 || is_snapshot(name);
 }
 
-/*
- * The errno's name, not its message, after the name of the file it concerns
- * when there is one: the wrapper replays the note, when it has no file for
- * it, as fclones' own stderr, where a message such as "Operation not
- * permitted" would be counted as a folder it could not read.
- */
+/* The error's text, after the name of the file it concerns when there is one. */
 static void reason(struct why *why, const char *name, int error) {
     if (name != NULL) {
-        snprintf(why->text, sizeof why->text, "%s: %s", name, errno_name(error));
+        snprintf(why->text, sizeof why->text, "%s: %s", name, strerror(error));
     } else {
-        snprintf(why->text, sizeof why->text, "%s", errno_name(error));
+        snprintf(why->text, sizeof why->text, "%s", strerror(error));
     }
 }
 

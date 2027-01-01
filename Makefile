@@ -40,12 +40,12 @@ SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 # address sanitizer.
 TSAN = -O1 -g -fno-omit-frame-pointer -fsanitize=thread
 
-SOURCES = src/main.c src/cache_lock.c src/errno_name.c src/failure.c src/human.c src/json.c \
+SOURCES = src/main.c src/cache_lock.c src/failure.c src/human.c src/json.c \
 	src/machine.c src/memory.c src/quote.c src/report.c src/require_apfs.c src/utf8.c \
 	src/apply.c src/dedupe.c src/inspect.c src/progress.c src/protect.c src/skips.c \
 	src/work_dir.c src/writer_scan.c src/file_ops.c src/swap.c src/swaps.c \
 	src/prefilter.c src/bulk.c src/exclude.c src/scopes.c src/walk.c src/pool.c
-HEADERS = src/commands.h src/errno_name.h src/failure.h src/human.h src/json.h src/machine.h \
+HEADERS = src/commands.h src/failure.h src/human.h src/json.h src/machine.h \
 	src/memory.h src/path.h src/quote.h src/report.h src/utf8.h \
 	src/dedupe.h src/inspect.h src/progress.h src/protect.h src/skips.h src/work_dir.h \
 	src/writer_scan.h src/file_ops.h src/swap.h src/swaps.h \

@@ -224,13 +224,13 @@ skipped: 7 files
 EOF
 expect "$ERR" "skips: each verbose line names the file and the check" <<EOF
 checking 12 files in 1 groups...
-skip $d/missing: [Errno 2] No such file or directory: '$d/missing'
+skip $d/missing: No such file or directory
 skip $d/linked: hard-linked (2 links); cloning would break the link and reclaim nothing
 skip $d/uchg: immutable or undeletable; skipped without cloning
 skip $d/deny: an ACL entry denies deleting it; skipped without cloning
-skip $d/locked-dir/f: [Errno 13] Permission denied: '$d/locked-dir/f'
-skip $d/file/x: [Errno 20] Not a directory: '$d/file/x'
-skip $d/loop/x: [Errno 62] Too many levels of symbolic links: '$d/loop/x'
+skip $d/locked-dir/f: Permission denied
+skip $d/file/x: Not a directory
+skip $d/loop/x: Too many levels of symbolic links
 EOF
 planned "skips: one of each, summary only" "checking 12 files in 1 groups..."
 expect "$OUT" "skips: without --verbose, no per-file line and the hint to re-run" <<EOF
@@ -264,7 +264,7 @@ skipped: 3 files
 EOF
 expect "$ERR" "canonical: a missing one ends its group; an immutable one protects each duplicate" <<EOF
 checking 7 files in 3 groups...
-skip $d/gone: cannot stat (skipping group): [Errno 2] No such file or directory: '$d/gone'
+skip $d/gone: cannot stat (skipping group): No such file or directory
 skip $d/plain: its canonical $d/locked-canonical is immutable or undeletable; skipped without cloning
 skip $d/file: its canonical $d/locked-canonical is immutable or undeletable; skipped without cloning
 EOF
@@ -337,7 +337,7 @@ ln -s g2-0 "$d/g2-7"
 rm "$d/g3-40"
 report "$@" >"$IN"
 planned "order: 323 files in three groups" "checking 323 files in 3 groups...
-skip $d/g3-40: [Errno 2] No such file or directory: '$d/g3-40'" --verbose
+skip $d/g3-40: No such file or directory" --verbose
 for g in 1 2 3; do
     case $g in 1) n=100 ;; 2) n=150 ;; *) n=73 ;; esac
     i=1
@@ -443,7 +443,7 @@ injected files --verbose
 chmod -N "$d/d"
 assert_eq "ACL: one that cannot be read skips the duplicate, with the read's error" \
     "$RC|$(sed -n 2p "$ERR")|$(grep -c '^would clone' "$OUT")|$(grep 'unreadable (' "$OUT")" \
-    "0|skip $d/d: cannot read its ACL: [Errno 13] Permission denied|0|  1  unreadable (privacy protection or permissions)"
+    "0|skip $d/d: cannot read its ACL: Permission denied|0|  1  unreadable (privacy protection or permissions)"
 rm "$STATE/hook-on" "$STATE/hook"
 
 # ---- progress ----

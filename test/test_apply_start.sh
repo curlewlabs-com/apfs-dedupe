@@ -119,38 +119,38 @@ outcome "work dir: made when missing, and the empty report applied" 0 "" "$EMPTY
 assert_eq "work dir: a missing one is made private, and left empty after the probe" \
     "$(stat -f '%Lp' "$d/new"):$(find "$d/new" -mindepth 1 | wc -l | tr -d ' ')" "700:0"
 outcome "work dir: a missing parent is named" 1 \
-    "error: cannot use work directory $d/no/such: [Errno 2] No such file or directory: '$d/no/such'" "" \
+    "error: cannot use work directory $d/no/such: No such file or directory" "" \
     --apply --work-dir "$d/no/such"
 outcome "work dir: an empty path is refused" 1 \
-    "error: cannot use work directory : [Errno 2] No such file or directory: ''" "" \
+    "error: cannot use work directory : No such file or directory" "" \
     --apply --work-dir ""
 printf 'x' >"$d/file"
 outcome "work dir: a file is not a directory" 1 \
-    "error: cannot use work directory $d/file: [Errno 20] Not a directory: '$d/file'" "" \
+    "error: cannot use work directory $d/file: Not a directory" "" \
     --apply --work-dir "$d/file"
 mkdir -m 700 "$d/real"
 ln -s real "$d/link"
 outcome "work dir: a symlink is refused" 1 \
-    "error: cannot use work directory $d/link: [Errno 62] Too many levels of symbolic links: '$d/link'" "" \
+    "error: cannot use work directory $d/link: Too many levels of symbolic links" "" \
     --apply --work-dir "$d/link"
 outcome "work dir: one under a symlinked directory is refused" 1 \
-    "error: cannot use work directory $d/link/../real: [Errno 62] Too many levels of symbolic links: '$d/link/../real'" \
+    "error: cannot use work directory $d/link/../real: Too many levels of symbolic links" \
     "" --apply --work-dir "$d/link/../real"
 # A work directory that does not exist yet, under a symlinked directory: the
 # run refuses before it makes anything, at the link's target or anywhere.
 outcome "work dir: a new one under a symlinked directory is refused" 1 \
-    "error: cannot use work directory $d/link/new: [Errno 62] Too many levels of symbolic links: '$d/link/new'" \
+    "error: cannot use work directory $d/link/new: Too many levels of symbolic links" \
     "" --apply --work-dir "$d/link/new"
 assert_eq "work dir: a new one under a symlinked directory is not made at the link's target" \
     "$(ls -A "$d/real")" ""
 mkdir -m 750 "$d/shared"
 outcome "work dir: one others can reach is refused" 1 \
-    "error: cannot use work directory $d/shared: [Errno 1] work directory is not private to this user: '$d/shared'" "" \
+    "error: cannot use work directory $d/shared: work directory is not private to this user" "" \
     --apply --work-dir "$d/shared"
 mkdir -m 700 "$d/acl"
 chmod +a "everyone allow list" "$d/acl"
 outcome "work dir: one with an ACL entry is refused" 1 \
-    "error: cannot use work directory $d/acl: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/acl'" "" \
+    "error: cannot use work directory $d/acl: work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again" "" \
     --apply --work-dir "$d/acl"
 # shellcheck disable=SC2010  # ls -le is what shows an ACL
 assert_eq "work dir: one with an ACL entry is left as it is" \
@@ -159,13 +159,13 @@ assert_eq "work dir: one with an ACL entry is left as it is" \
 mkdir -m 700 "$d/inherits"
 chmod +a "everyone allow list,add_file,directory_inherit" "$d/inherits"
 outcome "work dir: one made under an inheritable ACL is refused" 1 \
-    "error: cannot use work directory $d/inherits/new: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/inherits/new'" "" \
+    "error: cannot use work directory $d/inherits/new: work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again" "" \
     --apply --work-dir "$d/inherits/new"
 # One whose ACL this user may not read cannot be shown to be private.
 mkdir -m 700 "$d/unreadable"
 chmod +a "user:$(id -un) deny readsecurity" "$d/unreadable"
 outcome "work dir: one whose ACL cannot be read is refused with the read's error" 1 \
-    "error: cannot use work directory $d/unreadable: [Errno 13] Permission denied" "" \
+    "error: cannot use work directory $d/unreadable: Permission denied" "" \
     --apply --work-dir "$d/unreadable"
 chmod -N "$d/unreadable"
 # Owned by another user, which only root could make for real.
@@ -173,7 +173,7 @@ mkdir -m 700 "$d/theirs"
 echo 0 >"$STATE/euid"
 injected procs --apply --work-dir "$d/theirs"
 assert_eq "work dir: one owned by another user is refused" "$RC:$(cat "$ERR")" \
-    "1:error: cannot use work directory $d/theirs: [Errno 1] work directory is not private to this user: '$d/theirs'"
+    "1:error: cannot use work directory $d/theirs: work directory is not private to this user"
 rm "$STATE/euid"
 
 # The owner, mode and ACL are read as one record, and a record that does not
@@ -199,9 +199,9 @@ record() {
 }
 mkdir -m 700 "$d/record"
 # shellcheck disable=SC2089,SC2090  # the expected lines hold quotes, as the engine writes them
-NOT_WHOLE="error: cannot use work directory $d/record: [Errno 1] cannot read the work directory's owner, mode and ACL as a whole: '$d/record'"
-NOT_PRIVATE="error: cannot use work directory $d/record: [Errno 1] work directory is not private to this user: '$d/record'"
-HAS_ACL="error: cannot use work directory $d/record: [Errno 1] work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again: '$d/record'"
+NOT_WHOLE="error: cannot use work directory $d/record: cannot read the work directory's owner, mode and ACL as a whole"
+NOT_PRIVATE="error: cannot use work directory $d/record: work directory is not private to this user"
+HAS_ACL="error: cannot use work directory $d/record: work directory has ACL entries, which can open it to other users; inspect this directory's ACL (ls -led) and have it corrected, then run again"
 S=$((NEEDED | SECURITY))
 for case in \
     "31 $NEEDED $uid 448|$NOT_WHOLE|shorter than its fixed part" \
@@ -249,7 +249,7 @@ wait "$holder"
 echo 77 >"$STATE/flock-errno"
 injected files --apply --work-dir "$d/busy"
 assert_eq "lock: a failure that is not another run's lock is an error" "$RC:$(cat "$ERR")" \
-    "1:error: cannot use work directory $d/busy: [Errno 77] No locks available"
+    "1:error: cannot use work directory $d/busy: No locks available"
 rm "$STATE/flock-errno"
 
 # ---- the probe ----
@@ -258,7 +258,7 @@ mkdir -m 700 "$d/probe"
 # A probe file that cannot be made is named.
 chmod 500 "$d/probe"
 outcome "probe: the file it could not make is named" 1 \
-    "error: cannot use work directory $d/probe: [Errno 13] Permission denied: '.apfsdedupe-NAME'" "" \
+    "error: cannot use work directory $d/probe: .apfsdedupe-NAME: Permission denied" "" \
     --apply --work-dir "$d/probe"
 chmod 700 "$d/probe"
 # A scan that cannot see the probe's writer refuses the apply, and the probe
@@ -287,7 +287,7 @@ assert_eq "leftovers: kept" "$(cat "$d/probe/left")" old
 echo 5 >"$STATE/readdir-errno"
 injected files --apply --work-dir "$d/probe"
 assert_eq "leftovers: a listing that fails is an error" "$RC:$(cat "$ERR")" \
-    "1:error: cannot use work directory $d/probe: [Errno 5] Input/output error"
+    "1:error: cannot use work directory $d/probe: Input/output error"
 rm "$STATE/readdir-errno"
 
 # ---- the writer scan, and when it can be relied on ----

@@ -301,7 +301,7 @@ static bool swap_steps(struct swap_run *run, const struct path *canonical, int d
         return false;
     case TIMES_DENIED:
         if (skip(run->skips, SKIP_PROTECTED, dup)) {
-            print_failure(stderr, &f);
+            print_failure(stderr, &f, dup);
             fputs("; left as it is\n", stderr);
         }
         return false;
@@ -333,13 +333,13 @@ bool make_swap(struct swap_run *run, const struct path *canonical, int dirfd,
     bool made = false;
     if (!swap_steps(run, canonical, dirfd, dup, dst, out, &made)) {
         if (made && unlinkat(run->work_fd, out->tmp_name, 0) != 0 && errno != ENOENT) {
-            struct failure f = failure_named(errno, out->tmp_name, strlen(out->tmp_name));
+            struct failure f = failure_of(errno);
             fputs("warning: ", stderr);
             print_path(stderr, dup->bytes, dup->len);
             fputs(": could not remove the unused clone ", stderr);
             print_work_file(stderr, run, out->tmp_name);
             fputs(": ", stderr);
-            print_failure(stderr, &f);
+            print_failure(stderr, &f, NULL);
             fputc('\n', stderr);
         }
         close(dirfd);
@@ -379,13 +379,13 @@ struct why {
     const struct failure *f;
 };
 
-static void print_why(FILE *out, const struct why *why) {
+static void print_why(FILE *out, const struct why *why, const struct path *dup) {
     fputs(why->what, out);
     if (why->name != NULL) {
         print_doubt(out, why->held, why->reliable, why->name);
     }
     if (why->f != NULL) {
-        print_failure(out, why->f);
+        print_failure(out, why->f, dup);
     }
 }
 
@@ -394,12 +394,12 @@ static void keep(struct swap_run *run, const struct pending_swap *p, const struc
     fputs("warning: ", stderr);
     print_path(stderr, p->dup->bytes, p->dup->len);
     fputs(": ", stderr);
-    print_why(stderr, why);
+    print_why(stderr, why, p->dup);
     fputs(". Check ", stderr);
     print_work_file(stderr, run, p->tmp_name);
     fputs("; it may hold data that is not at that path.\n", stderr);
     if (skip(run->skips, SKIP_KEPT, p->dup)) {
-        print_why(stderr, why);
+        print_why(stderr, why, p->dup);
         fputc('\n', stderr);
     }
 }

@@ -7,13 +7,15 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#include "path.h"
+
 /*
  * What failed, kept until whoever decides what the failure means names it,
  * in the form failure.c writes:
  *
- *   [Errno 13] Permission denied: 'f'
- *   [Errno 13] cannot set the creation time: Permission denied
- *   [Errno 1] work directory is not private to this user: '/w'
+ *   f: Permission denied
+ *   cannot set the creation time: Permission denied
+ *   work directory is not private to this user
  */
 struct failure {
     int error;           /* the errno value */
@@ -29,7 +31,11 @@ struct failure failure_of(int error);
 /* A call given the NAME_LEN bytes at NAME failed with ERROR. */
 struct failure failure_named(int error, const char *name, size_t name_len);
 
-/* Writes F's text, without a newline. */
-void print_failure(FILE *out, const struct failure *f);
+/*
+ * Writes F's text, without a newline. A line that already names FILE, when
+ * FILE is not NULL, is not made to name it again: F's name is left out when it
+ * is FILE's path or its name in its directory.
+ */
+void print_failure(FILE *out, const struct failure *f, const struct path *file);
 
 #endif

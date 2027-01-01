@@ -46,7 +46,7 @@ int require_apfs(int argc, char **argv) {
         int error = errno;
         fputs("error: cannot determine filesystem for scope ", stderr);
         print_quoted(stderr, scope, strlen(scope));
-        fprintf(stderr, ": [Errno %d] %s\n", error, strerror(error));
+        fprintf(stderr, ": %s\n", strerror(error));
         return 1;
     }
     if (strncmp(fs.f_fstypename, "apfs", sizeof fs.f_fstypename) != 0) {

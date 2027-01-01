@@ -406,17 +406,17 @@ rc=0
 err=$(printf '{}' | "$HELPER" --shared "$d/no
 such" 2>&1 >/dev/null) || rc=$?
 assert_eq "shared: a missing file is named on one line" "$rc:$err" \
-    "1:error: could not read prefilter report $d/no\\nsuch: [Errno 2] No such file or directory: '$d/no\\nsuch'"
+    "1:error: could not read prefilter report $d/no\\nsuch: No such file or directory"
 rc=0
 err=$(printf '{}' | "$HELPER" --shared "$d" 2>&1 >/dev/null) || rc=$?
 assert_eq "shared: a directory is refused, named as an open failure names it" "$rc:$err" \
-    "1:error: could not read prefilter report $d: [Errno 21] Is a directory: '$d'"
+    "1:error: could not read prefilter report $d: Is a directory"
 
 # A report that cannot be read is one line too.
 rc=0
 err=$("$HELPER" <&- 2>&1 >/dev/null) || rc=$?
 assert_eq "report: a report that cannot be read is named on one line" "$rc:$err" \
-    "1:error: could not read fclones JSON report: [Errno 9] Bad file descriptor"
+    "1:error: could not read fclones JSON report: Bad file descriptor"
 
 [ "$FAILED" -eq 0 ] || exit 1
 RUN_COMPLETE=1

@@ -50,7 +50,7 @@ static int open_dir(const char *path) {
 static int result(bool ok, const struct failure *f) {
     if (!ok) {
         fputs("fail ", stdout);
-        print_failure(stdout, f);
+        print_failure(stdout, f, NULL);
         putchar('\n');
         return 0;
     }

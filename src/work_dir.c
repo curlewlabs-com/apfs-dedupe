@@ -98,16 +98,15 @@ static bool read_privacy(int fd, enum privacy *seen, struct failure *f) {
 /*
  * The directory is made and opened through its parent's descriptor, opened
  * refusing a symlink anywhere, so that a symlinked ancestor is refused before
- * anything is made at its target. A failure names PATH whole, whichever
- * component it came from. A PATH ending in a slash has an empty last
- * component, which fails.
+ * anything is made at its target. A failure names no file: the caller names
+ * PATH, whichever component it came from. A PATH ending in a slash has an
+ * empty last component, which fails.
  */
 bool open_work_dir(const char *path, int *fd, struct failure *f) {
     size_t len = strlen(path);
     int parent_fd;
     if (!open_parent_dir(&(struct path){path, len}, &parent_fd, f)) {
-        f->name = path;
-        f->name_len = len;
+        f->name = NULL;
         return false;
     }
     const char *slash = strrchr(path, '/');
@@ -121,7 +120,7 @@ bool open_work_dir(const char *path, int *fd, struct failure *f) {
     int error = errno;
     close(parent_fd);
     if (*fd < 0) {
-        *f = failure_named(error, path, len);
+        *f = failure_of(error);
         return false;
     }
     enum privacy seen;
@@ -137,8 +136,7 @@ bool open_work_dir(const char *path, int *fd, struct failure *f) {
     };
     if (seen != PRIVATE) {
         close(*fd);
-        *f =
-            (struct failure){.error = EPERM, .text = refusals[seen], .name = path, .name_len = len};
+        *f = (struct failure){.error = EPERM, .text = refusals[seen]};
         return false;
     }
     return true;

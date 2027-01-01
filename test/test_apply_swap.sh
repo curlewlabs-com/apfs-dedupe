@@ -198,19 +198,19 @@ fault() {
     if [ "$want_work" = 1 ]; then kept_named "fault: $label"; fi
 }
 
-EIO_B="skip R/tree/b: [Errno 5] Input/output error"
+EIO_B="skip R/tree/b: Input/output error"
 # The probe opens and removes two work files of its own, which come first in
 # those calls' counts on work files. The duplicate b's calls by descriptor
 # count its inspection's open and fstat first.
-fault "opening the duplicate to look at it again" 0 "0:$EIO_B: 'b'" \
+fault "opening the duplicate to look at it again" 0 "0:$EIO_B" \
     "openat b 1 5"
 fault "its flags" 0 "0:$EIO_B" "fstat */tree/b 2 5"
 fault "its ACL" 0 "0:$EIO_B" "acl_get_fd_np */tree/b 1 5"
-fault "opening the canonical" 0 "0:$EIO_B: 'R/tree/a'" "open */tree/a 2 5"
+fault "opening the canonical" 0 "0:skip R/tree/b: R/tree/a: Input/output error" "open */tree/a 2 5"
 fault "the canonical's flags" 0 "0:$EIO_B" "fstat */tree/a 2 5"
 fault "the clone" 0 "0:$EIO_B" "fclonefileat * 1 5"
-fault "opening the duplicate" 0 "0:$EIO_B: 'b'" "openat b 2 5"
-fault "opening the clone" 0 "0:$EIO_B: '.apfsdedupe-NAME'" "openat .apfsdedupe-* 3 5"
+fault "opening the duplicate" 0 "0:$EIO_B" "openat b 2 5"
+fault "opening the clone" 0 "0:skip R/tree/b: .apfsdedupe-NAME: Input/output error" "openat .apfsdedupe-* 3 5"
 fault "the duplicate's identity" 0 "0:$EIO_B" "fstat */tree/b 3 5"
 fault "the duplicate's id" 0 "0:$EIO_B" "fstat */tree/b 4 5"
 fault "the byte compare" 0 "0:$EIO_B" "read */tree/b 1 5"
@@ -220,7 +220,7 @@ fault "reading the creation time" 0 "0:$EIO_B" "fgetattrlist */tree/b 1 5"
 # The library counts only sets of the creation time alone (see its header),
 # so the engine's set on the clone is the first.
 fault "setting the creation time, refused" 0 \
-    "0:skip R/tree/b: [Errno 13] cannot set the creation time: Permission denied; left as it is" \
+    "0:skip R/tree/b: cannot set the creation time: Permission denied; left as it is" \
     "fsetattrlist */.apfsdedupe-* 1 13"
 # A refusal is the ACL case, counted as protected since Full Disk Access is no
 # remedy for it; any other failure keeps its ordinary count rather than pass
@@ -229,7 +229,7 @@ assert_eq "fault: setting the creation time, refused: counted as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
   1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 fault "setting the creation time" 0 \
-    "0:skip R/tree/b: [Errno 5] cannot set the creation time: Input/output error" \
+    "0:skip R/tree/b: cannot set the creation time: Input/output error" \
     "fsetattrlist */.apfsdedupe-* 1 5"
 assert_eq "fault: setting the creation time: counted as not examined, not as protected" \
     "$(sed -n '/^skipped:/,$p' "$OUT")" "skipped: 1 files
@@ -306,7 +306,7 @@ echo fsetxattr >"$STATE/hook-on"
 injected files
 assert_eq "fault: setting the clone's quarantine record: the duplicate left as it is" \
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
-    "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:$qrec:"
+    "0:skip R/tree/b: cannot set the quarantine attribute: Input/output error:$ino:$qrec:"
 # The same for a duplicate without owner-write: its clone is given
 # owner-write for the set, so the set that fails leaves a clone of mode 600,
 # neither file's, which is removed with the duplicate left as it is.
@@ -320,7 +320,7 @@ echo fsetxattr >"$STATE/hook-on"
 injected files
 assert_eq "fault: setting the quarantine record on a clone lent owner-write: the duplicate left as it is" \
     "$RC:$(cat "$ERR"):$(stat -f %i:%Lp "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files)" \
-    "0:skip R/tree/b: [Errno 5] cannot set the quarantine attribute: Input/output error:$ino:400:$qrec:"
+    "0:skip R/tree/b: cannot set the quarantine attribute: Input/output error:$ino:400:$qrec:"
 
 # An empty record that grows between the engine's size query and its read:
 # the read, never of capacity 0, which would be a second size query, fails
@@ -340,7 +340,7 @@ echo fgetxattr >"$STATE/hook-on"
 injected files
 assert_eq "fault: a quarantine record that grows before it is read: the duplicate left as it is" \
     "$RC:$(cat "$ERR"):$(stat -f %i "$T/b"):$(xattr -p com.apple.quarantine "$T/b"):$(work_files):$(cat "$R/queries")" \
-    "0:skip R/tree/b: [Errno 34] Result too large:$ino:$qrec::1"
+    "0:skip R/tree/b: Result too large:$ino:$qrec::1"
 
 # The swap goes by the flags of the clone it made, not the inspection's: here
 # the library tells the inspection a compressed canonical is plain, so only
@@ -387,7 +387,7 @@ fi
 
 fault "the exchange" 0 "0:$EIO_B" "renameatx_np * 1 5"
 fault "the exchange, and removing the unused clone" 1 "0:$EIO_B
-warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: [Errno 1] Operation not permitted: '.apfsdedupe-NAME'" \
+warning: R/tree/b: could not remove the unused clone R/work/.apfsdedupe-NAME: Operation not permitted" \
     "renameatx_np * 1 5" "unlinkat .apfsdedupe-* 3 1"
 
 # A clone that was never made is not removed: a removal tried would fail
@@ -405,15 +405,15 @@ assert_eq "fault: the clone: with no clone made, no removal is tried" \
 kept() {
     printf '0:warning: R/tree/b: could not settle it: %s. Check R/work/.apfsdedupe-NAME; it may hold data that is not at that path.\nskip R/tree/b: could not settle it: %s' "$1" "$1"
 }
-fault "settling: the original's id" 1 "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" \
+fault "settling: the original's id" 1 "$(kept ".apfsdedupe-NAME: Input/output error")" \
     "fstatat .apfsdedupe-* 1 5"
-fault "settling: the path's id" 1 "$(kept "[Errno 5] Input/output error: 'b'")" "fstatat b 1 5"
-fault "settling: opening the original" 1 "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" \
+fault "settling: the path's id" 1 "$(kept "Input/output error")" "fstatat b 1 5"
+fault "settling: opening the original" 1 "$(kept ".apfsdedupe-NAME: Input/output error")" \
     "openat .apfsdedupe-* 4 5"
-fault "settling: opening the path" 1 "$(kept "[Errno 5] Input/output error: 'b'")" "openat b 3 5"
-fault "settling: the byte compare" 1 "$(kept "[Errno 5] Input/output error")" "read */tree/b 3 5"
+fault "settling: opening the path" 1 "$(kept "Input/output error")" "openat b 3 5"
+fault "settling: the byte compare" 1 "$(kept "Input/output error")" "read */tree/b 3 5"
 fault "settling: removing the original" 1 \
-    "$(kept "[Errno 5] Input/output error: '.apfsdedupe-NAME'")" "unlinkat .apfsdedupe-* 3 5"
+    "$(kept ".apfsdedupe-NAME: Input/output error")" "unlinkat .apfsdedupe-* 3 5"
 
 # Bytes that differ from the canonical's, which only the compare right before
 # the exchange reads, skip the duplicate before anything is swapped.
@@ -849,7 +849,7 @@ EOF
     printf '%s\n' renameatx_np "${3%% *}" | sort -u >"$STATE/hook-on"
     injected files
     assert_eq "put back: $1: kept, and reported" \
-        "$RC:$(work_files | wc -w | tr -d ' '):$(grep -c '^warning: R/tree/b: could not settle it: \[Errno 5\]' "$ERR")" \
+        "$RC:$(work_files | wc -w | tr -d ' '):$(grep -c '^warning: R/tree/b: could not settle it: ' "$ERR")" \
         "0:$2:1"
 }
 rollback "sampling the path again" 1 "fstatat b 2 5"

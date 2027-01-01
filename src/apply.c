@@ -225,7 +225,7 @@ static int cannot_use_work_dir(const char *work, const struct failure *f) {
     fputs("error: cannot use work directory ", stderr);
     print_path(stderr, work, strlen(work));
     fputs(": ", stderr);
-    print_failure(stderr, f);
+    print_failure(stderr, f, NULL);
     fputc('\n', stderr);
     return 1;
 }
