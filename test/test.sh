@@ -1750,9 +1750,9 @@ inherited() { # inherited: with-cache-lock's command lists its descriptors
     fds env >"$d/given"
     fds env HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" \
         --note "$d/note" -- \
-        | awk 'NR == FNR { given[$1] = 1; next }
+        | awk 'NR == FNR { given[$0] = 1; next }
             $1 < 3 { printf "%s ", $1; next }
-            !($1 in given) { printf "%s ", substr($0, length($1) + 2) }' "$d/given" -
+            !($0 in given) { printf "%s ", substr($0, length($1) + 2) }' "$d/given" -
 }
 fill_cache
 assert_eq "cache lock: after a clear the command inherits 0-2, the cache directory and the removed db" \
