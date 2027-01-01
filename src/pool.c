@@ -26,9 +26,10 @@
 /*
  * Fixed, so a run does the same on every Mac and in a virtual machine. The
  * work waits on the kernel for file metadata rather than on a processor, so
- * four threads keep four reads in flight however few cores a Mac has; four
- * is what the earlier engine ran with on the Macs it was measured on, and
- * few enough that the threads' buffers stay small.
+ * four threads keep four reads in flight however few cores a Mac has. On the
+ * largest tree measured, a dry run took 44 minutes on four threads against
+ * 162 on one; other counts were not measured. Four are few enough that the
+ * threads' buffers stay small.
  */
 enum { POOL_THREADS = 4 };
 
