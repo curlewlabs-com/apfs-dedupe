@@ -27,6 +27,11 @@
 CC = /usr/bin/clang
 CLANG_FORMAT = /usr/bin/xcrun clang-format
 
+# The oldest macOS the tool is built and tested on. Every compile and link
+# builds for it, so a call newer than it is a warning, and the engine, which
+# the wrapper runs only on 15 or later, will not load on anything older.
+export MACOSX_DEPLOYMENT_TARGET = 15.0
+
 # Every warning clang has, but for these, which are about something the code
 # is not or does not do:
 #   -Wno-padded                   padding, which almost every struct has; a

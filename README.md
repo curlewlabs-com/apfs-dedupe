@@ -62,7 +62,7 @@ scanned: 412 files in 2s
 would reclaim: 7.0 MiB allocated (7.0 MiB logical) across 3 files
 ```
 
-Like the plan? Add `--apply` to do it (requires macOS 15+):
+Like the plan? Add `--apply` to do it:
 
 ```sh
 ./apfs-dedupe.sh --apply --scope ~/Projects
@@ -295,10 +295,10 @@ The Homebrew package requires macOS 15 or newer on Apple silicon.
 
 Requires macOS on Apple silicon (APFS), `fclones`, and Apple's Command Line
 Tools to build the engine with `make` (`xcode-select --install`; Xcode includes
-them); every run uses the engine, dry-run included. The tool is built and tested
-on macOS 15 and later. `--apply` checks for **macOS 15+** itself and refuses
-to run on older systems. Every scope must
-be on an APFS volume, including in dry-run mode.
+them); every run uses the engine, dry-run included. The tool requires
+**macOS 15+**, the oldest release it is built and tested on, and refuses to run
+on an older one. Every scope must be on an APFS volume, including in dry-run
+mode.
 
 ## Usage
 

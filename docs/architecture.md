@@ -330,12 +330,12 @@ component is a `const char *` passed beside the descriptor it is relative to,
 and a path is a `struct path` (`src/path.h`), so the compiler objects to
 passing one where the other belongs.
 
-`--apply` requires macOS 15+, the oldest release the tool is built and tested
-on; releases 11 to 14 have every call the apply makes. The check is made both
-by the shell wrapper as a fast precheck and, authoritatively, by the engine's
-apply itself (`start_apply` in `src/apply.c`), since the engine is
-independently runnable as root. Dry-run makes no change, so only `--apply`
-checks the version.
+The tool requires macOS 15+, the oldest release it is built and tested on;
+releases 11 to 14 have every call the apply makes. The `Makefile` builds for
+15 (`MACOSX_DEPLOYMENT_TARGET`), so the engine does not load on an older
+release, and the wrapper refuses one first, in one line, for every run. The
+engine's apply checks the version too (`start_apply` in `src/apply.c`), which
+only an engine built for an older target can reach.
 
 ## Why we re-verify content before clobbering
 
