@@ -21,7 +21,6 @@
  * last, so the end of its output says every descriptor is closed.
  */
 #include <fcntl.h>
-#include <libproc.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -61,24 +60,8 @@ int main(int argc, char **argv) {
     printf("%d\n", (int)getpid());
     fflush(stdout);
     if (strcmp(argv[1], "bare") == 0) {
-        /*
-         * Those its caller left open too: a CI runner can hand the suite some.
-         * The ones it holds, not every number up to the limit, which can be
-         * unlimited; listed again until none is left, in case one list does
-         * not hold them all.
-         */
-        struct proc_fdinfo open_fds[64];
-        bool closed = true;
-        while (closed) {
-            int size = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, open_fds, sizeof open_fds);
-            closed = false;
-            for (int i = 0; i < size / (int)sizeof open_fds[0]; i++) {
-                if (open_fds[i].proc_fd != STDOUT_FILENO) {
-                    close(open_fds[i].proc_fd);
-                    closed = true;
-                }
-            }
-        }
+        close(STDIN_FILENO);
+        close(STDERR_FILENO);
         close(STDOUT_FILENO);
         for (;;) {
             pause();

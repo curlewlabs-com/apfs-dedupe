@@ -465,7 +465,7 @@ as_they_were "read-only: a canonical 555 and a duplicate 555" 555 555
 . "$(dirname "$0")/compressed.sh"
 z="$WORK/compressed"
 mkdir -p "$z"
-zsource=$(compressed_file "$z") || zsource=""
+compressed_file "$z" || true
 # The first field of each case on one pair is the flags the pair was built
 # with, canonical then duplicate, read before the engine runs: the cases act
 # on copies of the file the finder checked. With no compressed file, the

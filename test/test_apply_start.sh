@@ -360,7 +360,8 @@ wait "$hold_pid" "$map_pid" "$idle_pid"
 # its descriptor list is empty with no error, and its map is still walked.
 printf 'bare' >"$s/bare"
 mkfifo "$s/bare.out"
-"$BUILT/writer" bare "$s/bare" </dev/null >"$s/bare.out" 2>/dev/null &
+# Through stdfds, so no descriptor the suite was given stays in its list.
+"$BUILT/stdfds" "$BUILT/writer" bare "$s/bare" </dev/null >"$s/bare.out" 2>/dev/null &
 bare_pid=$!
 # The end of its output is its last descriptor closing.
 cat "$s/bare.out" >/dev/null

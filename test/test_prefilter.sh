@@ -327,7 +327,7 @@ compressed_pair() {
         *) [ "$_count" -ge 2 ] ;;
     esac
 }
-if compressed_file "$z" compressed_pair >/dev/null; then
+if compressed_file "$z" compressed_pair; then
     body 65536 >"$z/ctl"
     cp -c "$z/ctl" "$z/ctl2"
     prefilter --scope "$z" --min 1
