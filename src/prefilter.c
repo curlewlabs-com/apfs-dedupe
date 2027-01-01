@@ -184,13 +184,15 @@ static bool write_shared(const char *path, const struct walk_result *r) {
         return false;
     }
     bool ok = json_write_shared(f, r->withheld, r->sets, r->set_count);
-    if (fclose(f) != 0 || !ok) {
-        if (errno == 0) {
-            errno = EIO;
-        }
+    /* The failed write's, before fclose can set another; 0 if stdio set none. */
+    int error = errno;
+    if (fclose(f) != 0) {
         return false;
     }
-    return true;
+    if (!ok) {
+        errno = error != 0 ? error : EIO;
+    }
+    return ok;
 }
 
 int prefilter(int argc, char **argv) {

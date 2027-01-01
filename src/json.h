@@ -37,7 +37,7 @@ bool json_open(struct json *j, char opener);
 /*
  * Before item INDEX (from 0) of the object or array that CLOSER ends: sets
  * *more and reads the comma before the item, or sets *more false and reads
- * the closer.
+ * the closer. On a failure *MORE is false.
  */
 bool json_more(struct json *j, char closer, size_t index, bool *more);
 

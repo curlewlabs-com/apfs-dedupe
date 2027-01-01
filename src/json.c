@@ -78,13 +78,13 @@ bool json_open(struct json *j, char opener) {
 }
 
 bool json_more(struct json *j, char closer, size_t index, bool *more) {
+    *more = false;
     int next = peek(j);
     if (next == -1) {
         return fail_at(j, j->pos, "unexpected end of input");
     }
     if (next == (unsigned char)closer) {
         j->pos++;
-        *more = false;
         return true;
     }
     if (index > 0) {
@@ -113,6 +113,7 @@ int hex_value(char c) {
 
 /* Reads the four hex digits of a \u escape whose backslash is at AT. */
 static bool read_hex4(struct json *j, size_t at, uint32_t *out) {
+    *out = 0;
     if (j->len - j->pos < 4) {
         return fail_at(j, j->len, "unexpected end of input");
     }

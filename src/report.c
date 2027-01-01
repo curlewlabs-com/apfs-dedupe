@@ -80,10 +80,10 @@ static bool first_time(struct json *j, const struct path *key, bool *seen) {
  * fclones writes a name through STFU-8's byte encoder: \\, \t, \n and \r, and
  * \xHH for any other byte it escapes, which can be one outside ASCII; the hex
  * is read in either case. Reading the name without undoing this would inspect
- * a different path from the one fclones hashed.
+ * a different path from the one fclones hashed. S is P's bytes, in the
+ * report's buffer, which the decoding writes to.
  */
-static const char *decode_fclones_path(struct path *p) {
-    char *s = (char *)p->bytes;
+static const char *decode_fclones_path(char *s, struct path *p) {
     size_t w = 0;
     size_t r = 0;
     while (r < p->len) {
@@ -125,7 +125,7 @@ static bool read_files(struct json *j, struct list *l, bool fclones) {
         size_t at = offset_of(j, &p);
         const char *why = NULL;
         if (fclones) {
-            why = decode_fclones_path(&p);
+            why = decode_fclones_path(j->buf + at + 1, &p);
         } else if (memchr(p.bytes, '\0', p.len) != NULL) {
             why = "NUL in a file name";
         }

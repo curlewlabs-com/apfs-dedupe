@@ -123,7 +123,7 @@ static size_t prefix_len(const struct dir *d) {
 static size_t entry_path(struct walk *w, const struct dir *d, const char *name, size_t name_len) {
     size_t prefix = prefix_len(d);
     size_t len = prefix + name_len;
-    if (w->path_capacity < len + 1) {
+    if (w->path_capacity <= len) {
         w->path_capacity = (len + 1) * 2;
         w->path = grow_array(w->path, w->path_capacity, 1);
     }
@@ -342,7 +342,7 @@ static void make_sets(struct walk *w, struct walk_result *out) {
 }
 
 static void offer(struct walk_result *out, size_t *capacity, const char *path, size_t len) {
-    if (*capacity - out->offered_len < len + 1) {
+    if (*capacity - out->offered_len <= len) {
         *capacity = (out->offered_len + len + 1) * 2;
         out->offered = grow_array(out->offered, *capacity, 1);
     }

@@ -145,7 +145,7 @@ __attribute__((constructor)) static void inject_start(void) {
     }
 }
 
-static inline void hook_failed(const char *when, const char *function, const char *n) {
+_Noreturn static inline void hook_failed(const char *when, const char *function, const char *n) {
     char line[256];
     int len =
         snprintf(line, sizeof line, "inject: the hook failed %s %s call %s\n", when, function, n);
@@ -179,7 +179,11 @@ static inline void run_hook(const char *when, const char *function, unsigned lon
     if (snprintf(script, sizeof script, "%s/hook", dir) >= (int)sizeof script) {
         abort();
     }
+    /* posix_spawn takes its arguments as char *, and does not write them. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
     char *argv[] = {"sh", script, (char *)when, (char *)function, count, (char *)name, NULL};
+#pragma clang diagnostic pop
     pid_t pid;
     int status;
     if (posix_spawn(&pid, "/bin/sh", &actions, NULL, argv, environ) != 0 ||

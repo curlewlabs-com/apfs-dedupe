@@ -153,11 +153,12 @@ static bool copy_quarantine(int src_fd, int dst_fd, struct failure *f) {
     return ok;
 }
 
-/* The creation time as getattrlist returns it: the record's length, then the time. */
-struct crtime_record {
-    uint32_t length;
-    struct timespec crtime;
-} __attribute__((packed, aligned(4)));
+/*
+ * The creation time as getattrlist returns it: the record's length, then the
+ * time at byte 4, where a struct timespec is not aligned, so both are copied
+ * out rather than read in place.
+ */
+enum { CRTIME_RECORD = sizeof(uint32_t) + sizeof(struct timespec) };
 
 bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f) {
     *times_denied = false;
@@ -195,16 +196,19 @@ bool copy_metadata(int src_fd, int dst_fd, bool *times_denied, struct failure *f
         return false;
     }
     struct attrlist attrs = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME};
-    struct crtime_record record;
-    if (fgetattrlist(src_fd, &attrs, &record, sizeof record, 0) != 0) {
+    unsigned char record[CRTIME_RECORD];
+    if (fgetattrlist(src_fd, &attrs, record, sizeof record, 0) != 0) {
         *f = failure_of(errno);
         return false;
     }
-    if (record.length != sizeof record) {
+    uint32_t length;
+    memcpy(&length, record, sizeof length);
+    if (length != sizeof record) {
         *f = (struct failure){.error = EIO, .text = "cannot read the creation time"};
         return false;
     }
-    struct timespec crtime = record.crtime;
+    struct timespec crtime;
+    memcpy(&crtime, record + sizeof length, sizeof crtime);
     if (fsetattrlist(dst_fd, &attrs, &crtime, sizeof crtime, 0) != 0) {
         *times_denied = errno == EACCES || errno == EPERM;
         *f = (struct failure){.error = errno, .context = "cannot set the creation time"};
