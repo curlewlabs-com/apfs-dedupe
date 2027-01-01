@@ -307,9 +307,9 @@ assert_true "walk: a directory holding an entry listed without its type goes to 
 # A compressed clone set is hashed: decmpfs keeps the bytes outside the data
 # stream the clone id names. A control set keeps the scope split. The pair
 # must report a clone count of 2 or more, as many compressed files do not, so
-# that only the compression check stands between it and being withheld: each
-# compressed file compressed.sh finds is tried in turn, since some
-# installers' files clone with a clone count and some do not.
+# that only the compression check stands between it and being withheld:
+# compressed.sh tries its files in turn, since some installers' files clone
+# with a clone count and some do not.
 # shellcheck source=test/compressed.sh
 . "$(dirname "$0")/compressed.sh"
 z="$WORK/compressed"
@@ -327,14 +327,7 @@ compressed_pair() {
         *) [ "$_count" -ge 2 ] ;;
     esac
 }
-compressed_files "$z" >"$WORK/compressed-files"
-pair=""
-while [ -z "$pair" ] && IFS= read -r found <&3; do
-    if compressed_pair "$found"; then
-        pair=yes
-    fi
-done 3<"$WORK/compressed-files"
-if [ -n "$pair" ]; then
+if compressed_file "$z" compressed_pair >/dev/null; then
     body 65536 >"$z/ctl"
     cp -c "$z/ctl" "$z/ctl2"
     prefilter --scope "$z" --min 1
