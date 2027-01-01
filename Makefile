@@ -70,8 +70,14 @@ WERROR =
 # position-independent executable are on by default.
 RELEASE = -O2 -fstack-protector-strong -ftrivial-auto-var-init=zero
 # The test build stops at the first report, so a sanitizer finding fails the
-# test that caused it rather than scrolling past in its output.
-SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
+# test that caused it rather than scrolling past in its output. Beside the
+# address and undefined-behaviour checks: an implicit conversion that changes
+# a value, a NULL passed where a declaration says it never is, and an index
+# past a local array. The integer group is left out: all it adds to those is
+# checks on unsigned arithmetic, which is defined to wrap and which the code
+# wraps on purpose (a hash, a negation, a count down past zero).
+SANITIZE = -O1 -g -fno-omit-frame-pointer \
+	-fsanitize=address,undefined,implicit-conversion,nullability,local-bounds \
 	-fno-sanitize-recover=all
 # A build of its own, since the thread sanitizer cannot be combined with the
 # address sanitizer.
