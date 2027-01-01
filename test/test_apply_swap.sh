@@ -349,8 +349,7 @@ assert_eq "fault: a quarantine record that grows before it is read: the duplicat
 # shellcheck source=test/compressed.sh
 . "$(dirname "$0")/compressed.sh"
 mkdir -p "$WORK/compressed"
-compressed_files "$WORK/compressed" >"$WORK/compressed/files"
-zsource=$(head -n 1 "$WORK/compressed/files")
+zsource=$(compressed_file "$WORK/compressed") || zsource=""
 # built NAME...: the flags the files were built with, read before the
 # engine runs.
 built() { for f in "$@"; do if compressed "$T/$f"; then printf /compressed; else printf /plain; fi; done; }
