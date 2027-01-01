@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   test:
-    # macOS 15 is the oldest release the tool supports, and the apply refuses
+    # macOS 15 is the oldest release the tool supports, and every run refuses
     # older ones. Its SDK lacks identifiers newer ones define (ENOTCAPABLE
     # arrived in macOS 26), so the engine is built and tested there as well as
     # on the newest runner.

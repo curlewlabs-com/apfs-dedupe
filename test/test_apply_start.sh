@@ -83,30 +83,8 @@ outcome() {
 }
 EMPTY_APPLY="reclaimed: 0.0 B allocated (0.0 B logical) across 0 files"
 
-# ---- the macOS version and the options ----
+# ---- the options ----
 
-# macOS 15 is the oldest release the tool is built and tested on, so a
-# version that is older, or cannot be read, refuses, 11 to 14 included,
-# which have every call the apply makes.
-VERSION_ERROR="error: --apply requires macOS 15+, the oldest release apfs-dedupe is tested on."
-for case in "10.15|1" "11.0|1" "12.6|1" "13.7|1" "14.7.1|1" "15|2" "15.0|2" "15.4.1|2" "26.1|2" \
-    "abc|1" "15a|1" "|1"; do
-    printf 'kern.osproductversion=%s\n' "${case%|*}" >"$STATE/sysctl"
-    injected sysctl --apply --work-dir "$WORK/v"
-    if [ "${case#*|}" = 1 ]; then
-        assert_eq "version: '${case%|*}' is refused" "$RC:$(cat "$ERR")" "1:$VERSION_ERROR"
-    else
-        assert_eq "version: '${case%|*}' is accepted" "$RC:$(cat "$ERR")" "0:"
-    fi
-done
-printf 'kern.osproductversion=14.7\n' >"$STATE/sysctl"
-injected sysctl
-assert_eq "version: a dry-run does not ask" "$RC:$(cat "$OUT")" \
-    "0:would reclaim: 0.0 B allocated (0.0 B logical) across 0 files"
-injected sysctl --apply
-assert_eq "version: it is checked before the work directory is asked for" "$RC:$(cat "$ERR")" \
-    "1:$VERSION_ERROR"
-rm "$STATE/sysctl"
 outcome "options: --apply without --work-dir is refused" 1 "error: --apply requires --work-dir." "" \
     --apply
 

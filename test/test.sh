@@ -463,10 +463,6 @@ else
     fail "source: a canonical that is a symlink was not passed over (rc=$rc, got: $out)"
 fi
 
-# ---- the apply-mode macOS version gate is enforced in the engine ----
-# test_apply_start.sh holds this case ("version: ..."), with the version read
-# through a library that answers the engine's sysctl.
-
 # ---- a hard-linked duplicate is left intact (never break hard links) --
 # A duplicate that is also hard-linked to a path outside its group must NOT be
 # cloned: cloning would break the hard link (splitting one inode into two

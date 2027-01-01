@@ -708,11 +708,11 @@ one_thread() {
 }
 
 # bounded ARG...: the engine with ARG... on its threads, ended after a
-# minute: sysctl.dylib is loaded for its bound alone.
+# minute: listing.dylib is loaded for its bound alone.
 bounded() {
     mkdir -p "$WORK/bound"
     echo 60 >"$WORK/bound/alarm"
-    DYLD_INSERT_LIBRARIES="$BUILT/sysctl.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" "$@"
+    DYLD_INSERT_LIBRARIES="$BUILT/listing.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" "$@"
 }
 
 # The pool's threads inspect files ahead of the apply, and the apply takes

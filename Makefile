@@ -117,7 +117,7 @@ test-build:
 	mkdir -p build/sanitize build/test
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/sanitize/apfs-dedupe-engine $(SOURCES)
 	$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/statfs_eio.dylib test/inject/statfs_eio.c
-	for lib in clock files listing procs sysctl threads; do \
+	for lib in clock files listing procs threads; do \
 		$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/$$lib.dylib test/inject/$$lib.c || exit 1; \
 	done
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/groups test/helpers/groups.c $(READER)

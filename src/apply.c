@@ -239,11 +239,6 @@ static int cannot_use_work_dir(const char *work, const struct failure *f) {
  */
 static bool start_apply(const struct options *o, int *work_fd, int *status) {
     *status = 1;
-    if (macos_major() < 15) {
-        fputs("error: --apply requires macOS 15+, the oldest release apfs-dedupe is tested on.\n",
-              stderr);
-        return false;
-    }
     if (o->work_dir == NULL) {
         fputs("error: --apply requires --work-dir.\n", stderr);
         return false;

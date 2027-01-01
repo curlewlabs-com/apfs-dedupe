@@ -580,14 +580,14 @@ while [ "$k" -lt 80 ]; do
     cp -c "$p/dir$k/set$k" "$p/dir$(((k + 1) % 80))/clone$k"
     k=$((k + 1))
 done
-# Both runs end by the bound (inject.h), sysctl.dylib loaded for it alone:
+# Both runs end by the bound (inject.h), listing.dylib loaded for it alone:
 # this is the one case whose listing ring wraps, so a walk that hung only
 # then would otherwise hang the suite here, before the bounded cases below.
 mkdir -p "$WORK/bound"
 echo 60 >"$WORK/bound/alarm"
 rm -f "$OFFERED" "$SHARED"
 rc=0
-DYLD_INSERT_LIBRARIES="$BUILT/sysctl.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" prefilter \
+DYLD_INSERT_LIBRARIES="$BUILT/listing.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" prefilter \
     --scope "$p" --min 1 --shared-out "$SHARED" >"$OFFERED" 2>/dev/null || rc=$?
 one_rc=0
 DYLD_INSERT_LIBRARIES="$BUILT/files.dylib" INJECT_STATE="$WORK/bound" "$ENGINE" prefilter \

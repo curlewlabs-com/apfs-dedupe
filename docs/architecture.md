@@ -145,8 +145,7 @@ and the hook, which runs the test's shell script just before and just after
 each call to a function the test names, with the call's number and its path,
 so a test can change the filesystem at an exact moment between two calls.
 Each library replaces the calls of one area, is named for it, and lists in its
-header comment the files it reads: `clock.c` moves the clock, `sysctl.c`
-answers as another Mac would, `files.c` gives the hook for the file-system
+header comment the files it reads: `clock.c` moves the clock, `files.c` gives the hook for the file-system
 calls a swap makes, a failure of any of them, and the file states no test can
 make for real, such as a dataless file or a malformed attribute record, and
 refuses the engine the threads its counts and hook do not allow for (see
@@ -335,9 +334,7 @@ passing one where the other belongs.
 The tool requires macOS 15+, the oldest release it is built and tested on;
 releases 11 to 14 have every call the apply makes. The `Makefile` builds for
 15 (`MACOSX_DEPLOYMENT_TARGET`), so the engine does not load on an older
-release, and the wrapper refuses one first, in one line, for every run. The
-engine's apply checks the version too (`start_apply` in `src/apply.c`), which
-only an engine built for an older target can reach.
+release, and the wrapper refuses one first, in one line, for every run.
 
 ## Why we re-verify content before clobbering
 

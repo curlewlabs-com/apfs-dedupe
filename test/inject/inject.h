@@ -52,12 +52,12 @@
 extern char **environ;
 
 /*
- * The sanitizers' runtime makes calls a library replaces, sysctlbyname among
- * them, while it starts, before it can take calls into the functions it
- * intercepts, which reading a state file makes; the process was killed. So a
- * library changes nothing until its own initializer has run, which dyld runs
- * before the engine's main and, as the sanitizer build shows, after those
- * calls.
+ * The sanitizers' runtime makes calls while it starts, before it can take
+ * calls into the functions it intercepts, which reading a state file makes; a
+ * library that replaced one of those calls and read its state then had the
+ * process killed. So a library changes nothing until its own initializer has
+ * run, which dyld runs before the engine's main and, as the sanitizer build
+ * shows, after those calls.
  */
 static bool inject_started;
 
