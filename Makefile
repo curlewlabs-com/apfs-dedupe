@@ -106,12 +106,15 @@ FILE_OPS = src/failure.c src/file_ops.c src/inspect.c src/memory.c src/protect.c
 
 # The linker removes its output and writes a new file at the same name, so a
 # run starting the engine meanwhile could find it absent or part-written: the
-# build is linked to a name of its own and renamed over the engine, which
-# replaces it whole.
+# build is linked in a directory of its own and renamed over the engine, which
+# replaces it whole. It keeps the engine's file name there, since the linker
+# signs the binary under its output's file name.
 all:
-	$(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine.$$$$ $(SOURCES) \
-		&& mv -f lib/apfs-dedupe-engine.$$$$ lib/apfs-dedupe-engine \
-		|| { rm -f lib/apfs-dedupe-engine.$$$$; exit 1; }
+	mkdir lib/apfs-dedupe-engine.$$$$ \
+		&& $(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine.$$$$/apfs-dedupe-engine \
+			$(SOURCES) \
+		&& mv -f lib/apfs-dedupe-engine.$$$$/apfs-dedupe-engine lib/apfs-dedupe-engine; \
+		status=$$?; rm -rf lib/apfs-dedupe-engine.$$$$; exit $$status
 
 # The sanitizer build is never copied into lib/: it is slower, and its runtime
 # takes options from the environment, so it is not a build to install.

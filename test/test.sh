@@ -2685,7 +2685,10 @@ case "$rc:$err" in
 esac
 rm -r "$d/src/.DS_Store" "$d/src/quote.c~" "$d/src/notes"
 # A header is a build input: the engine dated between the rest of the
-# source and the header is older than its source by the header alone.
+# source and the header is older than its source by the header alone. The
+# source is unchanged, so the build that follows gives the same bytes: the
+# engine names no build of its own, as a file name in its signature would.
+cp "$d/lib/apfs-dedupe-engine" "$d/first-build"
 find "$d/Makefile" "$d/src" -type f -exec touch -t 202001010000 {} +
 touch -t 202101010000 "$d/lib/apfs-dedupe-engine"
 touch -t 202201010000 "$d/src/quote.h"
@@ -2693,6 +2696,11 @@ rc=0
 err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 assert_eq "stale: a header changed after the build has the installer build the engine" \
     "$rc:$err:$(fresh_engine && echo fresh)" "0:$building:fresh"
+if cmp -s "$d/first-build" "$d/lib/apfs-dedupe-engine"; then
+    pass "stale: a build of unchanged source is the same bytes"
+else
+    fail "stale: a build of unchanged source is not the same bytes"
+fi
 # A build that fails says so after make's own error and stops the run.
 printf '#error broken on purpose\n' >>"$d/src/quote.c"
 rc=0
@@ -2703,6 +2711,8 @@ case "$rc:$err" in
         ;;
     *) fail "stale: a build that fails did not stop the run as it should (rc=$rc, got: $err)" ;;
 esac
+assert_eq "stale: a build that fails leaves nothing of its own in lib/" \
+    "$(find "$d/lib" -name 'apfs-dedupe-engine.*' | wc -l | tr -d ' ')" "0"
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
