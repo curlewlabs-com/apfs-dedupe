@@ -30,8 +30,9 @@ CC = /usr/bin/clang
 CLANG_FORMAT = /usr/bin/xcrun clang-format
 
 # The oldest macOS the tool is built and tested on. Every compile and link
-# builds for it, so a call newer than it is a warning, and the engine, which
-# the wrapper runs only on 15 or later, will not load on anything older.
+# builds for it, so a call to something newer than it is a compile-time
+# warning. The engine makes no check of its own: the wrapper refuses an older
+# release on every run, before it runs the engine.
 export MACOSX_DEPLOYMENT_TARGET = 15.0
 
 # Every warning clang has, but for these, which are about something the code

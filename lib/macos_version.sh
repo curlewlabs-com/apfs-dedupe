@@ -1,7 +1,7 @@
 # shellcheck shell=sh
-# The macOS version every run requires, direct or scheduled: the engine is
-# built for macOS 15 (MACOSX_DEPLOYMENT_TARGET in the Makefile) and does not
-# load on an older one.
+# The macOS version every run requires, direct or scheduled, checked before
+# the engine runs, since the engine makes no check of its own. 15 is the
+# release the Makefile builds for (MACOSX_DEPLOYMENT_TARGET).
 
 macos_supported() {
     # macOS 15 is the oldest release the tool is built and tested on, and a

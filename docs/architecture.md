@@ -334,8 +334,10 @@ passing one where the other belongs.
 
 The tool requires macOS 15+, the oldest release it is built and tested on;
 releases 11 to 14 have every call the apply makes. The `Makefile` builds for
-15 (`MACOSX_DEPLOYMENT_TARGET`), so the engine does not load on an older
-release, and the wrapper refuses one first, in one line, for every run.
+15 (`MACOSX_DEPLOYMENT_TARGET`), so a call to something newer than 15 is a
+compile-time warning. The engine makes no check of its own: the wrapper
+refuses an older release, in one line, on every run, before it runs the
+engine.
 
 ## Why we re-verify content before clobbering
 
