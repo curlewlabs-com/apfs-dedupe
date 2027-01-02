@@ -2701,21 +2701,23 @@ if cmp -s "$d/first-build" "$d/lib/apfs-dedupe-engine"; then
 else
     fail "stale: a build of unchanged source is not the same bytes"
 fi
-# A header written while the engine is compiling, as a pull can, leaves an
-# engine built partly from the old source; it must not be dated after that
-# header, or no run would build it again. The stand-in compiler writes it.
+# A header written while the engine is compiling, as a pull can, would leave
+# an engine built partly from the old source, so that build is refused, the
+# earlier engine stays, and the next run builds. The stand-in compiler writes
+# the header.
 cat >"$d/cc" <<EOF
 #!/bin/sh
 touch "$d/src/quote.h"
 exec /usr/bin/clang "\$@"
 EOF
 chmod +x "$d/cc"
-make_rc=0
-make -s -C "$d" CC="$d/cc" all >/dev/null 2>&1 || make_rc=$?
+make_err=$(make -s -C "$d" CC="$d/cc" all 2>&1 >/dev/null) && make_err="built: $make_err"
+cmp -s "$d/first-build" "$d/lib/apfs-dedupe-engine" && kept=kept || kept=replaced
 rc=0
 err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
-assert_eq "stale: a header written during a build has the next run build again" \
-    "$make_rc:$rc:$(printf '%s\n' "$err" | head -n 1):$(fresh_engine && echo fresh)" "0:0:$building:fresh"
+assert_eq "stale: a build whose header changed while it compiled is refused, and the next run builds" \
+    "$(printf '%s\n' "$make_err" | head -n 1):$kept:$(find "$d/lib" -name '.engine-build.*' | wc -l | tr -d ' '):$rc:$(printf '%s\n' "$err" | head -n 1):$(fresh_engine && echo fresh)" \
+    "error: a source file changed while the engine was building; run again.:kept:0:0:$building:fresh"
 # A build that fails says so after make's own error and stops the run.
 printf '#error broken on purpose\n' >>"$d/src/quote.c"
 rc=0
