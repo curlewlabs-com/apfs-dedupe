@@ -56,10 +56,14 @@ export MACOSX_DEPLOYMENT_TARGET = 15.0
 #                                 own search path, then warns that it does
 #   -Wno-unknown-warning-option   an older clang, such as the macOS 15 runner's,
 #                                 does not know some of these names
+# With them, in every compile, -fstrict-flex-arrays=3: clang otherwise takes
+# any array that ends a struct for one that may run past it, so
+# _FORTIFY_SOURCE and the bounds sanitizer leave it unchecked. The engine has
+# no flexible array member, so each such array is held to its declared size.
 WARNINGS = -std=c17 -Weverything -Wno-padded -Wno-declaration-after-statement \
 	-Wno-pre-c11-compat -Wno-implicit-void-ptr-cast -Wno-c++-keyword -Wno-jump-misses-init \
 	-Wno-nrvo -Wno-switch-default -Wno-global-constructors -Wno-allocator-wrappers \
-	-Wno-poison-system-directories -Wno-unknown-warning-option
+	-Wno-poison-system-directories -Wno-unknown-warning-option -fstrict-flex-arrays=3
 # Empty for a user's or a packager's build, so that a newer compiler with a new
 # warning cannot stop an install.
 WERROR =
