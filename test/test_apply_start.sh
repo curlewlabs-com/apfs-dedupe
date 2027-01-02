@@ -360,15 +360,20 @@ wait "$hold_pid" "$map_pid" "$idle_pid"
 # its descriptor list is empty with no error, and its map is still walked.
 printf 'bare' >"$s/bare"
 mkfifo "$s/bare.out"
-# Through stdfds, so no descriptor the suite was given stays in its list.
-"$BUILT/stdfds" "$BUILT/writer" bare "$s/bare" </dev/null >"$s/bare.out" 2>/dev/null &
+# Started directly: the writer closes every descriptor its process holds, not
+# only those it was started with, since the suite's caller can leave some open
+# (a CI runner hands the suite some) and on the macOS 15 runner one is open in
+# the process that neither the suite gave it nor the writer opened.
+"$BUILT/writer" bare "$s/bare" </dev/null >"$s/bare.out" 2>/dev/null &
 bare_pid=$!
 # The end of its output is its last descriptor closing.
 cat "$s/bare.out" >/dev/null
 scan "" --maps
+# Each descriptor lsof lists, with its type and name rather than a count, so a
+# failure names the one left open.
 assert_eq "scan: a mapping is found in a process with no descriptors" \
-    "$(lsof -a -p "$bare_pid" -d 0-65535 -F f 2>/dev/null | grep -c '^f'):$(grep -cx "file $(stat -f '%d %i' "$s/bare")" "$OUT")" \
-    "0:1"
+    "$(lsof -a -p "$bare_pid" -d 0-65535 -F ftn 2>/dev/null | grep -v '^p' | tr '\n' ' '):$(grep -cx "file $(stat -f '%d %i' "$s/bare")" "$OUT")" \
+    ":1"
 kill "$bare_pid"
 wait "$bare_pid" || true
 bare_pid=""

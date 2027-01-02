@@ -19,8 +19,17 @@
  * with the file it held. With no
  * descriptors, bare stays until it is sent SIGTERM; it closes standard output
  * last, so the end of its output says every descriptor is closed.
+ *
+ * Bare closes every descriptor its process holds, whatever opened it, not
+ * only the three it was started with: the suite's caller can leave some open
+ * (a CI runner hands the suite some), and on the macOS 15 runner one is open
+ * in the process that neither the suite gave it nor the writer opened. If it
+ * cannot list them it says so and exits, so a failed listing never reads as
+ * an empty one.
  */
+#include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -60,8 +69,28 @@ int main(int argc, char **argv) {
     printf("%d\n", (int)getpid());
     fflush(stdout);
     if (strcmp(argv[1], "bare") == 0) {
-        close(STDIN_FILENO);
-        close(STDERR_FILENO);
+        /*
+         * Listed again until only standard output is left, in case one list
+         * does not hold them all. Standard output is open throughout, so an
+         * empty list is a failed one, whatever errno says.
+         */
+        struct proc_fdinfo fds[64];
+        bool closed = true;
+        while (closed) {
+            errno = 0;
+            int size = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds);
+            if (size <= 0) {
+                fprintf(stderr, "writer: cannot list its descriptors: %s\n", strerror(errno));
+                return 1;
+            }
+            closed = false;
+            for (int i = 0; i < size / (int)sizeof fds[0]; i++) {
+                if (fds[i].proc_fd != STDOUT_FILENO) {
+                    close(fds[i].proc_fd);
+                    closed = true;
+                }
+            }
+        }
         close(STDOUT_FILENO);
         for (;;) {
             pause();
