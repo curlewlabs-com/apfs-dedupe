@@ -1,9 +1,9 @@
 name: CI
 
 # Gate every PR (and post-merge main) on the checks a contributor runs locally:
-# strict mypy on Linux, and the real-clonefile integration test on macOS, plus
-# the checks every Curlew Labs repository shares, strict pyright among them. See
-# README "Development".
+# on macOS the engine's build with warnings as errors, its formatting, and the
+# real-clonefile integration test; plus the checks every Curlew Labs repository
+# shares. See README "Development".
 on:
   push:
     branches: [main]
@@ -18,37 +18,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # renovate: datasource=python-version depName=python
-          python-version: "3.14.11"
-      - name: Install the pinned tools
-        run: python -m pip install -r requirements-dev.txt
-      - name: mypy (strict)
-        run: mypy
-
   test:
-    # The apply uses CLONE_NOFOLLOW_ANY, which Apple's headers do not define
-    # before macOS 15, so the symlink-source test cases need a runner at 15 or
-    # later.
-    runs-on: macos-26
+    # macOS 15 is the oldest release the tool supports, and every run refuses
+    # older ones. Its SDK lacks identifiers newer ones define (ENOTCAPABLE
+    # arrived in macOS 26), so the engine is built and tested there as well as
+    # on the newest runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    # A backstop for a test that hangs, such as an engine waiting on a lock it
+    # should have found held.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The oldest Python the engine supports; test/test.sh runs it as python3.
-      # No updater comment: 3.12.10 is the last 3.12 release setup-python
-      # publishes a macOS build of (later ones are source-only security
-      # releases), so there is no newer pin to propose.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12.10"
+      # Apple's clang and clang-format from the runner's default Xcode.
+      # WERROR makes a compiler warning fail this step; a user's plain make
+      # only shows it.
+      # The versions are printed because another Xcode can warn or format
+      # differently from the one a contributor used.
+      - name: build the engine
+        run: |
+          /usr/bin/clang --version
+          make WERROR=-Werror
+      # One formatter is the reference: the newest runner's.
+      - name: check the engine's formatting
+        if: matrix.os == 'macos-26'
+        run: |
+          /usr/bin/xcrun clang-format --version
+          make format-check
+      # The static analyzer of the newest runner's clang; any report fails it.
+      - name: analyze the engine
+        if: matrix.os == 'macos-26'
+        run: make analyze
       # The runner image ships rustup but not a fixed Rust, so the toolchain
       # that builds fclones is installed at an exact release.
       - name: install Rust
@@ -68,6 +73,14 @@ jobs:
           test "$(fclones --version)" = "fclones 0.35.0"
       - name: integration test (real APFS clonefile)
         run: sh test/test.sh
+      # The same suite on the -O2 engine users run: a miscompile that rests on
+      # undefined behaviour shows only there.
+      - name: integration test on the release build
+        run: sh test/test.sh release
+      # The pool's threads under the thread sanitizer, which cannot share a
+      # build with the address sanitizer.
+      - name: integration test on the thread-sanitizer build
+        run: sh test/test.sh tsan
 
   baseline:
     # The checks every Curlew Labs repository runs, in one place:
@@ -83,13 +96,12 @@ jobs:
   conclusion:
     # The one check branch protection requires, so adding or renaming a job
     # above needs no settings change - only this list.
-    needs: [lint, test, baseline]
+    needs: [test, baseline]
     runs-on: ubuntu-24.04
     if: always()
     steps:
       - name: Require every job to pass
         env:
-          LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
           BASELINE: ${{ needs.baseline.result }}
-        run: test "$LINT" = success && test "$TEST" = success && test "$BASELINE" = success
+        run: test "$TEST" = success && test "$BASELINE" = success

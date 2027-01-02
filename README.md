@@ -19,12 +19,37 @@ you opt into changes with `--apply`.**
 
 ## Quick start
 
+### Homebrew
+
 ```sh
-brew install fclones python               # Python 3.12 or newer, as python3 on PATH
+brew install curlewlabs-com/tap/apfs-dedupe
+apfs-dedupe --scope ~/Projects
+```
+
+Use `apfs-dedupe-install-daily` for [scheduled runs](#schedule-a-daily-run).
+Upgrade with `brew upgrade apfs-dedupe`. If an upgrade or cleanup removes the
+keg during a scan, that run can fail. The next run uses the active keg.
+
+`sudo apfs-dedupe` runs the tool as root from Homebrew's prefix, and
+`--system` is for installing a root job.
+
+### Source checkout
+
+```sh
+brew install fclones
 git clone https://github.com/curlewlabs-com/apfs-dedupe.git
 cd apfs-dedupe
 ./apfs-dedupe.sh --scope ~/Projects       # dry-run: shows what it would reclaim
 ```
+
+The first run builds the engine, `lib/apfs-dedupe-engine`, with `make`, and so
+does the first run after a `git pull` that changed its source (the `Makefile`
+and the `.c` and `.h` files under `src/`), so the scripts and the engine come
+from the same commit. Building needs Apple's Command Line Tools (Xcode includes
+them). Without them, the run asks macOS to install them, which opens Apple's
+installer (`xcode-select --install`), and stops; run it again once they are
+installed. Where no installer can open, as over SSH, run
+`xcode-select --install` in a session at the Mac.
 
 ```
 Scanning /Users/you/Projects (files >= 1M) with fclones...
@@ -39,7 +64,7 @@ scanned: 412 files in 2s
 would reclaim: 7.0 MiB allocated (7.0 MiB logical) across 3 files
 ```
 
-Like the plan? Add `--apply` to do it (requires macOS 15+):
+Like the plan? Add `--apply` to do it:
 
 ```sh
 ./apfs-dedupe.sh --apply --scope ~/Projects
@@ -47,6 +72,9 @@ Like the plan? Add `--apply` to do it (requires macOS 15+):
 
 To sweep every account on the machine, run it as root over the default `/Users`
 scope: `sudo ./apfs-dedupe.sh` (still a dry-run), then `sudo ./apfs-dedupe.sh --apply`.
+A run under `sudo` trusts the checkout and every command the `PATH` it runs
+with finds, `fclones` among them unless `APFS_DEDUPE_FCLONES` names one, where
+the installed system job runs its own root-owned copies.
 
 ## Why not just `fclones dedupe`?
 
@@ -59,15 +87,17 @@ scope: `sudo ./apfs-dedupe.sh` (still a dry-run), then `sudo ./apfs-dedupe.sh --
 - **Dropped ACLs.** `clonefile` copies the _source's_ metadata; dedupers restore
   POSIX bits / owner / times / xattrs but lose the file's ACLs.
 
-`apfs-dedupe` does the apply itself, correctly - every step relative to a file
-descriptor for the duplicate's parent directory, so no path is re-resolved
-mid-apply (see [Safety](#safety) for why):
+`apfs-dedupe` does the apply itself, correctly - every step anchored on a file
+descriptor opened once (the duplicate's parent directory, the work directory,
+the canonical), so no path is re-resolved mid-apply (see [Safety](#safety)
+for why):
 
 ```
 dirfd = open(dirname(dup), O_NOFOLLOW_ANY)        # no symlink in any component
-clonefileat(canonical -> work:tmp)                # shared extents; CLONE_NOFOLLOW_ANY
+fclonefileat(open(canonical) -> work:tmp)         # shared extents; O_NOFOLLOW_ANY
 compare(tmp, dup)                                  # current bytes still match
 fcopyfile(dup_fd -> tmp_fd, COPYFILE_METADATA)    # dup's mode/owner/times/xattrs/ACLs
+acl_set_fd_np(tmp_fd, dup's ACL)                  # whole, with the entries it inherited
 fsetattrlist(tmp_fd, ATTR_CMN_CRTIME)             # dup's creation time, which that leaves out
 renameatx_np(work:tmp <-> dirfd:dup, RENAME_SWAP) # atomic: dup's path is never absent
 scan for writers                                  # after the swap, once per batch
@@ -75,7 +105,8 @@ compare(displaced original, clone)                # if the original passes check
 unlink(work:tmp)                                  # if the original passes settlement checks
 ```
 
-That `fcopyfile(COPYFILE_METADATA)` is what carries ACLs across; the
+That `fcopyfile(COPYFILE_METADATA)`, with the ACL set whole after it, is what
+carries ACLs across; the
 atomic swap keeps the live path present. If a crash interrupts a pending swap
 while both files are still present, the displaced file remains in the work
 directory. `work` is private and inside the scan scope, so temporary files stay
@@ -112,20 +143,29 @@ files can't be modified in any case (they would simply error and be skipped).
   the original is restored or kept for recovery.
 - **Windowless, crash-safe** apply (above).
 - **Symlink-safe, fd-anchored apply.** Running as root over user-writable
-  directories, the clone, content re-verify, metadata copy, and atomic swap are
-  all done relative to a file descriptor for the duplicate's parent - acquired
-  with `O_NOFOLLOW_ANY` (no symlink in any path component) and then used via
-  `clonefileat`/`openat`/`renameatx_np` - so a local user can't swap a path
-  component to redirect a root clone into an arbitrary location.
-- **Fails safe.** Immutable (`uchg`), deny-ACL, or permission-denied files are
-  skipped, never forced: the summary counts them by reason, and `--verbose`
-  names each. A duplicate whose ACL denies changing attributes to the user
-  running the apply is skipped as well and counted as protected, since its
-  clone could not be given the duplicate's own times.
+  directories, the content re-verify, metadata copy, and atomic swap reach the
+  duplicate relative to a file descriptor for its parent - acquired with
+  `O_NOFOLLOW_ANY` (no symlink in any path component) and then used via
+  `openat`/`renameatx_np` - and the clone by its name in the work directory's
+  descriptor, so a local user can't swap a path component to
+  redirect a root clone into an arbitrary location. The canonical is opened the
+  same way, checked, and cloned from that descriptor with `fclonefileat`.
+- **Fails safe.** Immutable, append-only or undeletable files, files whose ACL
+  denies deleting them, or denies the user running the apply (never root)
+  changing their attributes, and files the run cannot read or whose directory
+  it cannot write are skipped, never forced: the
+  summary counts them by reason, and `--verbose` names each. So is a duplicate
+  whose owner, group, mode or ACL its clone did not take, as happens without
+  root for a file another account owns, and one whose canonical is
+  compressed, since a clone of that would be made again on every run, and
+  given a plain duplicate's flags would read as empty.
 - **`--one-fs`** so it never crosses volumes into a silent full copy.
 - Apply can lose a metadata edit (including changes to extended attributes,
   ACLs, and resource forks) made between the metadata copy and the swap, or
-  split a hard link created between the last link-count check and the swap.
+  split a hard link created between the last link-count check and the swap. A
+  metadata edit made by path while a swap is pending lands on the clone, and is
+  lost if the swap is then undone and the clone removed, since the clone's
+  recorded inode, modification time and size do not show it.
 - **Reports allocated space separately from logical bytes.** Sparse and
   APFS-compressed files can be much larger logically than the blocks they occupy,
   so summaries lead with the estimated allocated bytes reclaimed and keep the
@@ -175,7 +215,8 @@ What the apply does:
   original or leave it in the work directory for recovery. Restoring it keeps
   the clone in the work directory, with a warning, when that scan found a
   process holding the clone open for writing or could not be relied on (see
-  below). Otherwise it can discard changes to the clone if its recorded file
+  below), or when the data forks differed, since either file may hold the
+  write. Otherwise it can discard changes to the clone if its recorded file
   state still matches, or unlink it while a writer that scan did not find
   still uses it: one that opened it after the scan, one in a process a run
   without root could not read, or one writing through a
@@ -202,15 +243,17 @@ What can still go wrong:
 - **Reads during a swap.** Until a swap is settled, a reader of the path can see the
   version from before a concurrent write. That is normally a fraction of a
   second, but the run checks only between steps. Cloning and comparing a large
-  file or waiting for a worker's chunk of inspections can add its own length.
+  file, or inspecting one, can add its own length.
   Settling a batch compares each swap's bytes in turn, so large files settled
   first add theirs.
 
 Three outcomes need your attention, and the run reports each, with or without
 `--verbose`. The plan and engine diagnostics display literal backslashes as
-`\\` and control characters as escapes such as `\n`. Use the actual filename
-when opening a path from a diagnostic. Save stderr for these recovery paths
-when recording any apply, even if the command exits successfully.
+`\\`, and control characters, bytes that are not UTF-8 and the few characters
+that reorder or break a line as escapes such as `\n` and `\xNN`. Use the
+actual filename when opening a path from a diagnostic. Save stderr for these
+recovery paths when recording any apply, even if the command exits
+successfully.
 
 - **`warning: ... Check <path>`**: a swap could not be settled or cleaned up.
   Check the named file in the work directory (`<scope>/.apfsdedupe-work`) for
@@ -250,16 +293,15 @@ clears past 4 GiB even inside an excluded tree; `--no-cache` does.
 
 ## Requirements
 
-Requires macOS on Apple silicon (APFS), `fclones`, and **Python 3.12 or newer**
-(for example `brew install python`). CLI and per-user scheduling take
-`python3` from `PATH` when it is new enough, and
-otherwise look for one in Homebrew's prefixes (`/opt/homebrew/bin`, then
-`/usr/local/bin`). The `/usr/bin/python3` macOS ships is older; if nothing newer
-is found, both refuse with a message naming where they looked. `--apply` additionally requires **macOS
-15+**: it uses `CLONE_NOFOLLOW_ANY` for symlink-safe path resolution, which
-Apple's headers first define in macOS 15, and refuses to run on older systems.
-Dry-run uses none of that and works on any macOS version.
-Every scope must be on an APFS volume, including in dry-run mode.
+The Homebrew package requires macOS 15 or newer on Apple silicon.
+
+Requires macOS on Apple silicon (APFS), `fclones`, and Apple's Command Line
+Tools to build the engine in a source checkout (see
+[Source checkout](#source-checkout)); every run uses the engine, dry-run
+included. The tool requires
+**macOS 15+**, the oldest release it is built and tested on, and refuses to run
+on an older one. Every scope must be on an APFS volume, including in dry-run
+mode.
 
 ## Usage
 
@@ -275,10 +317,11 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   entries, which it can inherit from an inheritable entry on that scope). A
   first scope recognised as `fclones`' hash cache, or inside it, is refused,
   since a cache is throwaway by nature, no place for the originals an `--apply`
-  keeps there while it swaps. Do
-  not point a root `--apply` run at a volume set to "Ignore ownership on this
-  volume": macOS can then treat another local user as the owner of the work
-  directory. On case-insensitive APFS, pass the target directory with its
+  keeps there while it swaps. On a volume set to "Ignore ownership on this
+  volume" (the default for an external volume), macOS treats every local user
+  as the owner of every file, so no `--apply` can keep other local users out of
+  its work directory; that matters on a Mac with accounts you would not trust
+  with those files. On case-insensitive APFS, pass the target directory with its
   on-disk capitalization so the prefilter can match case-sensitive exclusions.
 - `--min SIZE` - ignore files smaller than this (default `1M`). A bare number is
   **bytes** (`--min 100000` ~ 98 KiB); add a suffix for units - `500K`, `1M`,
@@ -332,7 +375,7 @@ apfs-dedupe.sh [--apply] [--scope PATH] [--min SIZE] [--exclude GLOB] [--verbose
   with or without `.generating`), then `db`, then `conf`, never following a
   link and never anything else in the directory. The same cache
   serves anyone who runs `fclones --cache` by hand, so their next run is cold
-  too. Uninstall with a usable toolchain removes the same files and leaves the
+  too. Uninstall, with the engine built, removes the same files and leaves the
   emptied directory. A run or an uninstall that finds the cache in use, or
   finds something there it would not remove where `fclones` expects its own
   files, leaves the cache as it is. One case is not ruled out: an
@@ -420,10 +463,12 @@ Run a per-user uninstall as the account that installed the agent. If launchd
 cannot inspect the agent from an SSH session, retry after logging in at the GUI.
 
 Installation and `--print` require macOS 15 or newer, APFS scopes, and
-`fclones` available to the scheduled job.
+`fclones`; from a source checkout they build the engine first when it needs
+it, as a run does.
 
-`install-daily.sh` sets up a scheduled run so duplicates created since the last
-run are reclaimed automatically.
+With Homebrew, use `apfs-dedupe-install-daily` in the commands below. For a
+system install, use the absolute path:
+`sudo "$(brew --prefix apfs-dedupe)/bin/apfs-dedupe-install-daily" --system`.
 
 Both modes are **AC-gated**: a scheduled run that lands on battery - e.g. a laptop
 during a power outage - skips and defers to the next run on AC, so this best-effort
@@ -454,17 +499,16 @@ bound (it self-rotates because a `newsyslog` rule would need root, which this
 install doesn't use).
 
 A LaunchAgent runs only while you're logged in, so if the Mac is asleep at 02:00
-the run happens at the next wake.
+the run happens at the next wake. A Homebrew job follows the active keg. A job
+installed from source uses its checkout, and builds its engine on the first
+run after a pull that changed the engine's source.
 
 **All users (`--system`)** - a root **LaunchDaemon** that runs every day at 02:00
 over all of `/Users`, covering every account:
 
 ```sh
-# Example from a protected checkout with a versioned Python.org installation.
-export APFS_DEDUPE_PYTHON_ROOT=/Library/Frameworks/Python.framework/Versions/3.14
-export APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON_ROOT/bin/python3.14" APFS_DEDUPE_FCLONES=/Library/apfs-dedupe/bin/fclones
 ./install-daily.sh --system --print
-sudo APFS_DEDUPE_PYTHON_ROOT="$APFS_DEDUPE_PYTHON_ROOT" APFS_DEDUPE_PYTHON="$APFS_DEDUPE_PYTHON" APFS_DEDUPE_FCLONES="$APFS_DEDUPE_FCLONES" ./install-daily.sh --system
+sudo ./install-daily.sh --system
 sudo ./install-daily.sh --system --uninstall
 ```
 
@@ -480,23 +524,26 @@ whole-machine recurring runs; pass `--min 1` if you want the daemon to scan ever
 non-empty file daily. If a [writer scan cannot be relied on](#concurrent-writers),
 launchd records 71 as the daemon's exit status for that run.
 
-Use absolute paths to CPython 3.12+ and native fclones. The Python installation
-directory cannot contain a colon.
+The installer copies the wrapper, built engine, shell helpers, and `fclones`
+to `/Library/Application Support/apfs-dedupe`. Keep the checkout elsewhere.
+Install replaces this directory, and uninstall removes it. The installer uses
+the first scanner in `/opt/homebrew/bin` or `/usr/local/bin` by default. To use a
+different native binary, pass its path as `APFS_DEDUPE_FCLONES`, for example
+`sudo APFS_DEDUPE_FCLONES=/path/to/fclones ./install-daily.sh --system`.
+The installer follows a Homebrew symlink and copies the executable it points to.
 
-The installer checks that the wrapper, its `lib/` tree, the Python installation,
-fclones, and their parent paths are root-owned on the startup disk, without
-group or other writes or ACLs. The system job sets Python's home to the checked
-installation and passes `-S` to skip automatic site processing. Trust the
-installer you invoke with `sudo` and the supplied binaries, including their build
-and path configuration and any dependencies they load outside the checked trees.
+Trust the checkout and the scanner you supply when you invoke the installer
+with `sudo`, including any libraries the scanner loads. The nightly job uses
+the checked root-owned copy on the startup disk. After pulling the checkout,
+upgrading the Homebrew package, or updating `fclones`, run the same system
+install command again. A preflight refusal leaves the existing job in place.
+If installation fails after stopping the old job, the installer removes the
+plist and the incomplete copy; retry the install command.
 
-Before updating Python in place, successfully uninstall the job with
-`sudo ./install-daily.sh --system --uninstall`. Python.org installers can grant
-group writes. Restore the protections and preview before reinstalling.
-
-A preflight refusal leaves the existing job in place. System removal works
-without the old tools. It clears the root cache only when supplied with a trusted
-deployment and Python.
+System uninstall removes the job and its installed copy. It uses the engine
+beside the installer to clear root's hash cache, building it first from a
+checkout as a run does. If that engine is missing and cannot be built, or the
+cache is busy, the cache stays in place.
 
 **Leaving a tree alone** - `--exclude GLOB` (either mode, repeatable) is written
 into the job and passed to the CLI's own `--exclude`, on top of the defaults
@@ -518,30 +565,32 @@ Exclude such a tool's working trees, for example a CI runner's checkouts.
 - **Count a file once when the scopes reach it under two names.** A file
   reachable by two paths within the scopes, such as a directory given once under
   `/Users` and once through its firmlink under `/System/Volumes/Data`, can be
-  listed and counted twice in the plan. Under `--apply` the second listing can
-  swap the file again: if that happens before the first swap settles, the first
-  is counted as "changed between the scan and the clone" though nothing wrote to
-  the file, and if the two settle separately both can count toward the reclaimed
-  totals. In testing the file ended with one clone of the canonical, with the same
-  contents, mode, mtime, owner, flags, extended attributes and ACL as before.
+  listed and counted twice in the plan. Under `--apply` it is replaced once: after
+  one name is swapped, the other no longer holds the file inspected, and is
+  counted as "changed between the scan and the clone" though nothing wrote to
+  the file.
 
 ## Development
 
 ```sh
+make WERROR=-Werror                          # the engine, with every compiler warning an error, as CI builds it
+make format-check                            # the C sources against .clang-format (make format fixes)
+make analyze                                 # clang's static analyzer; any report fails it
 sh test/test.sh                              # integration tests (macOS 15+, real clonefile, fclones)
-pip install -r requirements-dev.txt && mypy  # strict type check of lib/
+sh test/test.sh release                      # the same, on the engine users run
+sh test/test.sh tsan                         # the pool's tests, on a thread-sanitizer engine
 ```
 
-`requirements-dev.txt` pins mypy; use the same one, since another release can
-report differently. CI also runs the checks every Curlew Labs repository shares
-([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)): among them
-shellcheck, shfmt, ruff, prettier and strict pyright, under this repository's `pyproject.toml`
-and `.editorconfig`.
+The engine's C source is in `src/`; see
+[docs/architecture.md](docs/architecture.md#the-engine-and-how-it-is-built).
+`test/test.sh` builds and runs a second build of the engine with the address
+and undefined-behaviour sanitizers; `sh test/test.sh release` runs the one
+`make` puts in `lib/` instead, and `sh test/test.sh tsan` the pool's tests on
+one built with the thread sanitizer. CI runs all three.
 
-`lib/apply.py` brands path strings as `FullPath` vs `Basename` (distinct
-`NewType`s), so a directory-relative component can't be passed - or logged - where
-a resolvable path belongs; mypy and pyright (both strict) enforce it. All of
-these run in CI on every PR.
+CI also runs the checks every Curlew Labs repository shares
+([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)): among them
+shellcheck, shfmt and prettier, with shfmt reading `.editorconfig`.
 
 ## License
 

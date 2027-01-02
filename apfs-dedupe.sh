@@ -3,7 +3,7 @@
 #
 # Duplicate detection is delegated to fclones (fast, parallel, battle-tested).
 # The apply is ours and runs windowless, crash-safe, and metadata-complete
-# (including ACLs); see lib/apply.py and docs/architecture.md.
+# (including ACLs); see src/apply.c and docs/architecture.md.
 #
 #   sudo ./apfs-dedupe.sh                  # dry-run over /Users
 #   sudo ./apfs-dedupe.sh --apply          # actually reclaim
@@ -13,6 +13,12 @@
 # The default scope is all of /Users. Deduping across users is safe: each file
 # keeps its own owner/mode/ACL and only storage is shared -- see README.md.
 set -eu
+
+# Keep using the same files if an upgrade repoints the entry symlink mid-run.
+HERE=$(
+    unset CDPATH
+    cd -- "$(dirname -- "$0")" && pwd -P
+)
 
 SCOPE_COUNT=0
 MIN="1M"
@@ -303,15 +309,9 @@ if [ -n "${APFS_DEDUPE_LOGFILE:-}" ]; then
     rotate_log "$APFS_DEDUPE_LOGFILE"
 fi
 
-HERE=$(
-    unset CDPATH
-    cd -- "$(dirname -- "$0")" && pwd
-)
-if [ -n "$APPLY" ]; then
-    # shellcheck source=lib/apply_requirements.sh
-    . "$HERE/lib/apply_requirements.sh"
-    require_apply_macos || exit 1
-fi
+# shellcheck source=lib/macos_version.sh
+. "$HERE/lib/macos_version.sh"
+require_macos || exit 1
 
 # Default to /Users when no --scope was given.
 if [ "$SCOPE_COUNT" -eq 0 ]; then
@@ -332,7 +332,7 @@ fi
 #
 # This pass also replaces each raw scope with its canonical path (always
 # starting with /) while keeping both --scope PATH and --exclude GLOB pairs
-# tagged in $@, so prefilter.py can consume them directly and the fclones call
+# tagged in $@, so the prefilter can consume them directly and the fclones call
 # below can either drop the scopes (with --stdin) or strip the --scope tags.
 #
 # Scopes are matched against the protected roots and /Users by device and inode,
@@ -391,8 +391,8 @@ while [ "$argc" -gt 0 ]; do
                 FIRST_SCOPE="$SCOPE"
                 FIRST_SCOPE_DEV="$SCOPE_DEV"
                 # Clones and displaced files wait here, outside the trees being deduped; see
-                # open_work_dir in lib/apfs_syscalls.py. It sits under the first scope to
-                # stay on the same volume as every scope, which a swap needs.
+                # src/work_dir.c. It sits under the first scope to stay on the same volume
+                # as every scope, which a swap needs.
                 WORK_DIR="$SCOPE/.apfsdedupe-work"
                 SCOPES_DISPLAY="$SCOPE"
             else
@@ -423,20 +423,13 @@ command -v "$FCLONES" >/dev/null 2>&1 || {
     exit 1
 }
 
-APPLY_ENGINE="$HERE/lib/apply.py"
-PREFILTER_ENGINE="$HERE/lib/prefilter.py"
-CACHE_LOCK_ENGINE="$HERE/lib/cache_lock.py"
-
-# The engine needs Python 3.12 or newer. A scheduled job names the interpreter
-# install-daily.sh found in APFS_DEDUPE_PYTHON; see lib/python.sh for where
-# find_python looks otherwise.
-SYSTEM_PYTHON_ROOT=${APFS_DEDUPE_SYSTEM_PYTHON_ROOT:-}
-# shellcheck source=lib/python.sh
-. "$HERE/lib/python.sh"
-find_python || exit 1
+# The compiled engine in lib/, which a checkout builds when it needs to.
+# shellcheck source=lib/engine.sh
+. "$HERE/lib/engine.sh"
+require_engine "$HERE" || exit 1
 
 # The device check above ties every scope to the first scope's volume.
-run_python -I "$HERE/lib/scope_fs.py" "$FIRST_SCOPE" || exit 1
+"$ENGINE" require-apfs "$FIRST_SCOPE" || exit 1
 
 # Reading other users' files under /Users requires root; without it fclones
 # silently skips what it cannot read, undercounting savings.
@@ -450,17 +443,18 @@ FCERR=$(mktemp)
 PFERR=$(mktemp)
 SHARED=$(mktemp)
 ROOTS=$(mktemp)
-# Why the hash cache could not be locked, when it could not (lib/cache_lock.py).
+# Why the hash cache could not be locked, when it could not (the engine's
+# with-cache-lock, src/cache_lock.c).
 LOCKWHY=$(mktemp)
-# What lib/cache_lock.py has to say about the cache's size, when it has anything.
-# Best effort: without it the note comes on fclones' stderr instead (an empty
-# --note to lib/cache_lock.py), out of its usual place but still said.
-LOCKNOTE=$(mktemp 2>/dev/null) || LOCKNOTE=""
+# What with-cache-lock has to say about the cache's size, when it has anything:
+# in a file of its own, since on fclones' stderr a clearing failure's
+# "Operation not permitted" would be counted as a folder it could not read.
+LOCKNOTE=$(mktemp)
 # After a set -u abort, macOS /bin/sh enters an EXIT trap with a stale $?, so
 # a run that stopped short would exit 0; RUN_COMPLETE tells the trap it did not.
 RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
-trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY" ${LOCKNOTE:+"$LOCKNOTE"}; exit "$_trap_rc"' EXIT INT TERM
+trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; rm -f "$REPORT" "$FCERR" "$PFERR" "$SHARED" "$ROOTS" "$LOCKWHY" "$LOCKNOTE"; exit "$_trap_rc"' EXIT INT TERM
 
 # Cloud-backed files (iCloud Drive, third-party File Providers, Photos library
 # originals) can be "dataless" -- evicted to the cloud, holding no local bytes.
@@ -468,8 +462,8 @@ trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=
 # the cloud, so a scan over /Users could silently re-download gigabytes of
 # deliberately-evicted content -- in a dry-run too, since the scan is fclones'.
 # Keep those roots out of the scan by default; --include-cloud opts back in (only
-# safe when they are fully downloaded locally). lib/apply.py additionally skips
-# any dataless file that still reaches it. See docs/architecture.md.
+# safe when they are fully downloaded locally). The apply additionally skips any
+# dataless file that still reaches it (src/dedupe.c). See docs/architecture.md.
 if [ -z "$INCLUDE_CLOUD" ]; then
     set -- "$@" \
         --exclude '**/Library/Mobile Documents/**' \
@@ -558,13 +552,14 @@ echo "Scanning $SCOPES_DISPLAY (files >= $MIN) with fclones..." >&2
 # /var/root), so a file unchanged since the last run is not read again. A stale
 # entry can only put a file in the wrong group, and the apply compares the bytes
 # before it changes anything. fclones never prunes the cache; past 4 GiB
-# lib/cache_lock.py clears it under the lock below, before fclones starts.
+# with-cache-lock clears it under the lock below, before fclones starts.
 #
-# The cached fclones is started through lib/cache_lock.py, which locks the cache
-# and becomes fclones, so of two runs at once the second no longer fails on
-# fclones' own database lock. Its two codes are ones fclones never exits with;
-# anything else is fclones' status, passed on as it is. LOCK_RC carries the
-# outcome out of the stderr capture around this call, for what follows the scan.
+# The cached fclones is started through the engine's with-cache-lock, which
+# locks the cache and becomes fclones, so of two runs at once the second no
+# longer fails on fclones' own database lock. Its two codes are ones fclones
+# never exits with; anything else is fclones' status, passed on as it is.
+# LOCK_RC carries the outcome out of the stderr capture around this call, for
+# what follows the scan.
 #
 # 75, another run holds the cache: this run does nothing and says so (after the
 # scan, where its stderr is the terminal's). Two runs over one scope would share
@@ -575,7 +570,7 @@ LOCK_RC=0
 fclones_group() {
     if [ -n "$CACHE" ]; then
         lock_rc=0
-        run_python -I "$CACHE_LOCK_ENGINE" --why "$LOCKWHY" \
+        "$ENGINE" with-cache-lock --why "$LOCKWHY" \
             --note "$LOCKNOTE" -- \
             "$FCLONES" group --cache --no-ignore --hidden --one-fs --min "$MIN" --format json "$@" \
             || lock_rc=$?
@@ -591,7 +586,7 @@ fclones_group() {
     "$FCLONES" group --no-ignore --hidden --one-fs --min "$MIN" --format json "$@"
 }
 
-# The prefilter (lib/prefilter.py) lists the scopes first and holds back all but
+# The prefilter (src/prefilter.c) lists the scopes first and holds back all but
 # one file of each set that already shares one data stream -- the clones an
 # earlier run made -- so a re-run does not hash them again. It gives fclones the
 # rest on stdin: the directories holding nothing withheld, which fclones walks as
@@ -604,8 +599,7 @@ prc=0
 USE_SHARED=""
 scan_start=$(date +%s)
 if [ -n "$PREFILTER" ]; then
-    run_python "$PREFILTER_ENGINE" --min "$MIN" --shared-out "$SHARED" "$@" \
-        >"$ROOTS" 2>"$PFERR" || prc=$?
+    "$ENGINE" prefilter --min "$MIN" --shared-out "$SHARED" "$@" >"$ROOTS" 2>"$PFERR" || prc=$?
     if [ "$prc" -eq 0 ] && [ -s "$ROOTS" ]; then
         USE_SHARED=1
     elif [ "$prc" -ne 0 ] && [ "$prc" -ne 3 ]; then
@@ -656,7 +650,7 @@ if [ "$LOCK_RC" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0
 fi
-if [ -n "$LOCKNOTE" ] && [ -s "$LOCKNOTE" ]; then
+if [ -s "$LOCKNOTE" ]; then
     cat "$LOCKNOTE" >&2 || true
 fi
 case "$LOCK_RC" in
@@ -726,7 +720,7 @@ set -- "$@" --scan-seconds "$scan_secs"
 [ -n "$files_scanned" ] && set -- "$@" --files-scanned "$files_scanned"
 [ -n "$USE_SHARED" ] && set -- "$@" --shared "$SHARED"
 engine_rc=0
-run_python "$APPLY_ENGINE" "$@" <"$REPORT" || engine_rc=$?
+"$ENGINE" apply "$@" <"$REPORT" || engine_rc=$?
 if [ "$engine_rc" -eq 75 ]; then
     RUN_COMPLETE=1
     exit 0

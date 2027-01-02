@@ -24,6 +24,15 @@ body:
       render: shell
     validations:
       required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: How did you install apfs-dedupe?
+      options:
+        - Homebrew
+        - Source checkout
+    validations:
+      required: true
   - type: input
     id: macos
     attributes:
@@ -37,8 +46,10 @@ body:
     attributes:
       label: fclones version
       description: >
-        Run `--version` on the job's `APFS_DEDUPE_FCLONES` executable for a
-        `--system` failure. Otherwise, run `fclones --version` from `PATH`.
+        For a failure of the installed `--system` job, run
+        `"/Library/Application Support/apfs-dedupe/bin/fclones" --version`.
+        Otherwise, run `fclones --version` from `PATH`, or on the binary you
+        passed as `APFS_DEDUPE_FCLONES`.
       placeholder: "0.35.0"
     validations:
       required: false

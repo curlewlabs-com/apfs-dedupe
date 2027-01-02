@@ -18,22 +18,35 @@ These are the checks CI runs on every push and PR that are this repository's
 own (see the README "Development" section):
 
 ```sh
+make WERROR=-Werror                          # the engine, with every compiler warning an error
+make format-check                            # the C sources against .clang-format
+make analyze                                 # clang's static analyzer; any report fails it
 sh test/test.sh                              # integration tests - macOS 15+, real clonefile + fclones
-pip install -r requirements-dev.txt && mypy  # strict type check of lib/
+sh test/test.sh release                      # the same, on the -O2 engine users run
+sh test/test.sh tsan                         # the pool's tests, on a thread-sanitizer engine
 ```
+
+`make format` rewrites the C sources in the style `.clang-format` sets, with
+the `clang-format` Apple's developer tools ship. `test/test.sh` builds its own
+engine with the address and undefined-behaviour sanitizers and runs that one,
+with `release` the engine in `lib/`, or with `tsan` the pool's tests on an
+engine built with the thread sanitizer;
+[the architecture guide](docs/architecture.md#the-engine-and-how-it-is-built)
+says how. A test that needs a system call to fail adds a library under
+`test/inject/` rather than anything in the engine; see
+[How the tests make a system call fail](docs/architecture.md#how-the-tests-make-a-system-call-fail).
 
 CI also runs the checks every Curlew Labs repository shares
 ([ci-baseline](https://github.com/curlewlabs-com/ci-baseline)), among them
-shellcheck, shfmt, ruff, prettier and strict pyright, under this repository's `pyproject.toml`
-and `.editorconfig`.
+shellcheck, shfmt and prettier, with shfmt reading `.editorconfig`.
 
-`test/test.sh` also runs `test/test_concurrent_writers.py`, which races the apply
-against real writers, `test/test_inspect.py`, which covers the threaded
-inspection, and `test/test_prefilter.py`, which covers the clone-id prefilter.
-The integration test needs **macOS 15+** (it exercises real `clonefile` /
-`CLONE_NOFOLLOW_ANY`), `fclones` on `PATH` (`brew install fclones`), and Python
-3.12 or newer as `python3` (`brew install python`). The type checks run
-anywhere.
+`test/test.sh` also runs each `test/test_*.sh` script beside it, by name, so a
+new one is added there; each script's header says what it covers. The
+integration test needs **macOS 15+**
+(the oldest release the apply runs on; it exercises real `clonefile`),
+`fclones` on `PATH`
+(`brew install fclones`), and Apple's Command Line Tools
+(`xcode-select --install`).
 
 ## Conventions
 
@@ -43,17 +56,17 @@ anywhere.
   test.
 - **Pin dependencies exactly.** A GitHub Action is pinned to its release's
   commit SHA with the version beside it, since a tag can be moved, and tools
-  are pinned to exact versions (`requirements-dev.txt`), so a
-  resolver cannot silently move them. Match that when adding any. That
-  includes the Rust release CI builds `fclones` with, and `fclones` itself
+  are pinned to exact versions, so a resolver cannot silently move them.
+  Match that when adding any. That includes the Rust release CI builds
+  `fclones` with, and `fclones` itself
   (`cargo install fclones --version <version> --locked`). Renovate proposes
   updates to these pins; the `# renovate:` comment above an inline pin tells
   it what the literal is, so a new inline pin needs one.
-- **Comments explain _why_, not _what_.** `lib/apply.py` brands path strings as
-  `FullPath` vs `Basename` (`NewType`s that mypy and pyright enforce in strict
-  mode) so a
-  directory-relative component cannot be passed where a resolvable path belongs;
-  keep new path handling within that scheme.
+- **Comments explain _why_, not _what_.**
+- **File operations stay fd-anchored.** A swap reaches the duplicate and its
+  clone by name in their directories' descriptors, and the canonical by the
+  descriptor of its one open, never by a path resolved again
+  (`src/file_ops.h`); keep new file handling within that.
 - **Safe by default stays the default.** Dry-run is the default; cloning or
   replacing any file stays gated behind `--apply` and the existing safety
   checks. `fclones`' hash cache is the tool's working state: any run writes it
@@ -63,7 +76,7 @@ anywhere.
 
 ## Submitting
 
-Keep each pull request focused on one change, make sure the three checks pass,
+Keep each pull request focused on one change, make sure the checks above pass,
 and describe the _why_ in the PR body. CI must be green before merge.
 
 ## Releasing

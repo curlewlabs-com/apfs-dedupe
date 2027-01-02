@@ -1,23 +1,26 @@
 #!/bin/sh
-# Integration test for the apfs-dedupe apply engine.
+# Integration test for apfs-dedupe: the engine's apply, the wrapper
+# apfs-dedupe.sh and the installer install-daily.sh, and then each
+# test/test_*.sh script, whose header says what it covers.
 #
 # These are not change-detectors: each case guards a correctness or safety
 # invariant that is the whole reason this tool exists rather than `fclones
 # dedupe` -- metadata/ACL fidelity, the dry-run contract, fail-safe on locked
-# files, and the false-equal guard. They drive lib/apply.py with hand-built
-# fclones-shaped JSON so the apply is exercised directly. The wrapper cases
+# files, and the false-equal guard. They drive the engine's apply with
+# hand-built fclones-shaped JSON so the apply is exercised directly. The wrapper cases
 # use real fclones to pin the external JSON/argv contract.
 #
 # Runs as the invoking user (no sudo); scratch lives on the APFS data volume
 # so clonefile actually shares extents.
 set -eu
+# Cases here and in each test/test_*.sh compare the modes of files they make,
+# which the caller's umask would otherwise decide.
+umask 022
 
 HERE=$(
     unset CDPATH
     cd -- "$(dirname -- "$0")" && pwd
 )
-ENGINE="$HERE/../lib/apply.py"
-SCRIPT="$HERE/../apfs-dedupe.sh"
 WORK=$(mktemp -d /private/tmp/apfsdedupe-test.XXXXXX)
 # A home of the suite's own: fclones keeps its hash cache, which the wrapper
 # locks, under HOME, and a test run must neither use nor contend for the invoking user's.
@@ -39,7 +42,55 @@ RUN_COMPLETE=0
 # shellcheck disable=SC2154  # the trap body assigns _trap_rc before it reads it
 trap '_trap_rc=$?; [ "$RUN_COMPLETE" = 1 ] || [ "$_trap_rc" -ne 0 ] || _trap_rc=1; cleanup; exit "$_trap_rc"' EXIT INT TERM
 
+# The suite builds what it runs, so it never tests an engine older than its
+# source, and runs it from a copy of the tree. The engine there is the
+# sanitizer build, or with "release" the -O2 build make leaves in lib/, which
+# is what users run and where a miscompile that rests on undefined behaviour
+# would show, or with "tsan" the thread-sanitizer build, which runs only the
+# two scripts that hold the cases written for the pool (below). Every build
+# has each warning as an error, the -O2 one too, as CI's does.
+case "${1:-}" in
+    "") BUILT="$HERE/../build/sanitize/apfs-dedupe-engine" ;;
+    release) BUILT="$HERE/../lib/apfs-dedupe-engine" ;;
+    tsan) BUILT="$HERE/../build/tsan/apfs-dedupe-engine" ;;
+    *)
+        echo "usage: sh test/test.sh [release | tsan]" >&2
+        exit 2
+        ;;
+esac
+make -s -C "$HERE/.." WERROR=-Werror all test-build
+if [ "${1:-}" = tsan ]; then
+    make -s -C "$HERE/.." test-tsan
+fi
+TREE="$WORK/tree"
+mkdir -p "$TREE/lib"
+cp "$HERE/../apfs-dedupe.sh" "$HERE/../install-daily.sh" "$TREE/"
+cp "$HERE/../lib/"*.sh "$TREE/lib/"
+cp "$BUILT" "$TREE/lib/"
+ENGINE="$TREE/lib/apfs-dedupe-engine"
+SCRIPT="$TREE/apfs-dedupe.sh"
+INJECT="$HERE/../build/test"
+
 FAILED=0
+
+# The thread sanitizer reports a race between the pool's threads and the main
+# thread, which the other two builds cannot see. A report ends the engine, so
+# the case that ran it fails. Every case that does not load the files library
+# runs the engine on its threads, in each build; this mode runs the two
+# scripts that hold the cases written for the pool, for the inspection and
+# the listing, since the rest were written for something else and would add
+# this slower build's run time.
+if [ "${1:-}" = tsan ]; then
+    TSAN_OPTIONS=halt_on_error=1:abort_on_error=1
+    export TSAN_OPTIONS
+    if ! sh "$HERE/test_prefilter.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+    if ! sh "$HERE/test_apply_trees.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+    echo
+    if [ "$FAILED" -eq 0 ]; then echo "all tests passed"; else echo "some tests FAILED"; fi
+    [ "$FAILED" -eq 0 ] || exit "$FAILED"
+    RUN_COMPLETE=1
+    exit 0
+fi
 pass() { printf 'PASS: %s\n' "$1"; }
 fail() {
     printf 'FAIL: %s\n' "$1"
@@ -59,31 +110,6 @@ perms() { stat -f '%Lp' "$1"; }
 mtime() { stat -f '%m' "$1"; }
 born() { stat -f '%B' "$1"; }
 
-# Exercise the standalone entry points from a clean checkout. With an
-# isolated import path, a file next to the engine cannot shadow the stdlib.
-d="$WORK/standalone"
-mkdir -p "$d/lib"
-cp "$HERE/../lib/"*.py "$d/lib"
-env -u PYTHONDONTWRITEBYTECODE python3 "$d/lib/apply.py" --help >"$d/normal" 2>"$d/normal.err"
-printf '%s\n' 'raise ImportError("local module loaded from the isolated engine directory")' >"$d/lib/ctypes.py"
-if python3 -I "$d/lib/apply.py" --help >"$d/isolated" 2>"$d/isolated.err" \
-    && cmp -s "$d/normal" "$d/isolated" && cmp -s "$d/normal.err" "$d/isolated.err"; then
-    pass "engine: isolated Python preserves help without loading a local stdlib name"
-else
-    fail "engine: isolated Python changed help output or status"
-fi
-if [ ! -e "$d/lib/__pycache__" ]; then
-    pass "engine: direct help leaves no bytecode cache"
-else
-    fail "engine: direct help wrote bytecode into the checkout"
-fi
-if (cd "$d" && python3 -m lib.apply --help) >"$d/module" 2>"$d/module.err" \
-    && grep -q -- '--apply' "$d/module" && [ ! -s "$d/module.err" ]; then
-    pass "engine: the module entry point prints help"
-else
-    fail "engine: the module entry point did not print help"
-fi
-
 # ---- --apply clones and preserves all metadata, including the ACL ----
 d="$WORK/meta"
 mkdir "$d"
@@ -102,9 +128,9 @@ touch -t 202001010101 "$d/dup"
 ino_before=$(ino "$d/dup")
 mt_before=$(mtime "$d/dup")
 born_before=$(born "$d/dup")
-report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" >/dev/null 2>&1
+report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 
-if [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
+if [ -f "$d/dup" ] && [ "$(ino "$d/dup")" != "$ino_before" ]; then pass "apply: duplicate cloned (inode changed)"; else fail "apply: duplicate not cloned"; fi
 if cmp -s "$d/canon" "$d/dup"; then pass "apply: content identical after clone"; else fail "apply: content differs after clone"; fi
 assert_eq "apply: mode preserved" "$(perms "$d/dup")" "600"
 assert_eq "apply: mtime preserved" "$(mtime "$d/dup")" "$mt_before"
@@ -128,12 +154,22 @@ touch -t 201901010101 "$d/dup"
 touch -t 202001010101 "$d/dup"
 chmod +a "everyone deny writeattr" "$d/dup"
 times_before="$(born "$d/dup") $(mtime "$d/dup")"
-out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1)
+ino_before=$(ino "$d/dup")
+out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" 2>"$d/err")
 assert_eq "apply: an ACL denying attribute changes does not cost the file its times" \
     "$(born "$d/dup") $(mtime "$d/dup")" "$times_before"
+# Without root the entry binds, so the file is left as it is, entry and all,
+# and counted as protected.
+# shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
+assert_eq "apply: an ACL denying attribute changes leaves the file, counted as protected" \
+    "$(ino "$d/dup")|$(ls -le "$d/dup" | sed -n 2p)|$(printf '%s\n' "$out" | sed -n 1,4p)" \
+    "$ino_before| 0: group:everyone deny writeattr|duplicates found by fclones: 1.0 MiB logical in 1 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 1 files
+  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 # Full Disk Access cannot lift an ACL entry, so advising it would send the
 # operator after a grant that changes nothing.
-case "$out" in
+case "$out$(cat "$d/err")" in
     *"Full Disk Access"*) fail "apply: an ACL denying attribute changes is not put down to disk access ($out)" ;;
     *) pass "apply: an ACL denying attribute changes is not put down to disk access" ;;
 esac
@@ -145,8 +181,15 @@ mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
 ino_before=$(ino "$d/dup")
-report "$d/canon" "$d/dup" | python3 "$ENGINE" >/dev/null 2>&1
+"$INJECT/snapshot" "$d" >"$WORK/dry.before"
+report "$d/canon" "$d/dup" | "$ENGINE" apply >/dev/null 2>&1
 assert_eq "dry-run: nothing changed (inode stable)" "$(ino "$d/dup")" "$ino_before"
+# Everything else an apply could change, metadata and storage included.
+if "$INJECT/snapshot" "$d" | cmp -s - "$WORK/dry.before"; then
+    pass "dry-run: the tree is as it was"
+else
+    fail "dry-run: the tree changed"
+fi
 
 # ---- fail-safe on an immutable file, and the skip names the full path ----
 d="$WORK/locked"
@@ -160,7 +203,7 @@ ino_before=$(ino "$d/dup")
 # per-file skip line (the full-path diagnostic asserted below) reach stderr;
 # without it skips are only counted in the summary.
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
+err=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 chflags nouchg "$d/dup"
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$rc" -eq 0 ]; then
     pass "fail-safe: immutable file skipped, clean exit"
@@ -176,15 +219,15 @@ case "$err" in
 esac
 # A protected file is skipped before any clone is made. The clone made for a
 # swap takes the duplicate's metadata, flags and ACL included, and a clone of the
-# canonical takes its flags, so the protection that refused the swap used to
-# refuse the clone's removal too, leaving one in the work directory every run.
+# canonical takes its flags, so a clone made first would be refused its removal
+# by the same protection, leaving one in the work directory every run.
 case "$err" in
     *"$d/dup: immutable or undeletable; skipped without cloning"*) pass "fail-safe: an immutable duplicate is skipped with its reason" ;;
     *) fail "fail-safe: an immutable duplicate was not skipped with its reason (got: $err)" ;;
 esac
 assert_eq "fail-safe: an immutable duplicate leaves no clone behind" "$(find "$d/work" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
 # The default summary counts it as protected, with that reason.
-protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical (left as they are)"
+protected_label="  1  protected: immutable, append-only or undeletable, or an ACL entry denies deleting them or changing their attributes, they or their canonical, or their owner, group, mode or ACL could not be given to a clone (left as they are)"
 summary_has_protected() { # summary_has_protected FILE  ->  one protected skip, with its reason
     grep -qxF "skipped: 1 files" "$1" && grep -qxF -- "$protected_label" "$1"
 }
@@ -202,7 +245,7 @@ cp "$d/canon" "$d/dup"
 chmod +a "everyone allow read" "$d/dup"
 chmod +a# 1 "everyone deny delete" "$d/dup"
 ino_before=$(ino "$d/dup")
-report "$d/canon" "$d/dup" | python3 "$ENGINE" >"$d/dry" 2>/dev/null
+report "$d/canon" "$d/dup" | "$ENGINE" apply >"$d/dry" 2>/dev/null
 if grep -q "would clone" "$d/dry"; then
     fail "fail-safe: the dry-run plans a clone of a deny-delete duplicate (got: $(cat "$d/dry"))"
 elif summary_has_protected "$d/dry"; then
@@ -211,7 +254,7 @@ else
     fail "fail-safe: the dry-run does not count a deny-delete duplicate as protected (got: $(cat "$d/dry"))"
 fi
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
+err=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 # shellcheck disable=SC2012  # ls -le is how the shell reads a file's ACL
 acl_after=$(ls -le "$d/dup" | tail -n +2)
 chmod -N "$d/dup"
@@ -237,7 +280,7 @@ cp "$d/canon" "$d/dup"
 chflags uchg "$d/canon"
 ino_before=$(ino "$d/dup")
 rc=0
-err=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
+err=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 1>"$d/summary") || rc=$?
 chflags nouchg "$d/canon"
 assert_eq "fail-safe: a group with an immutable canonical is left as it is" "$rc:$(ino "$d/dup")" "0:$ino_before"
 case "$err" in
@@ -257,14 +300,14 @@ mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp -c "$d/canon" "$d/dup"
 chflags uchg "$d/dup"
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 chflags nouchg "$d/dup"
 case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a locked member of a shared pair still counts as already saved" ;;
     *) fail "fail-safe: a locked member of a shared pair lost its already-saved count (got: $dry)" ;;
 esac
 chflags uchg "$d/canon"
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 chflags nouchg "$d/canon"
 case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "fail-safe: a shared pair with a locked canonical still counts as already saved" ;;
@@ -278,7 +321,7 @@ head -c 1048576 /dev/urandom >"$d/canon"
 head -c 1048576 /dev/urandom >"$d/dup" # same size, different content
 ino_before=$(ino "$d/dup")
 sum_before=$(shasum "$d/dup" | cut -d' ' -f1)
-report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" >/dev/null 2>&1
+report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" >/dev/null 2>&1
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$(shasum "$d/dup" | cut -d' ' -f1)" = "$sum_before" ]; then
     pass "verify: mismatched content left untouched"
 else
@@ -294,7 +337,7 @@ head -c 4096 /dev/urandom >"$d/canon"
 head -c 4096 /dev/urandom >"$d/dup"
 sum_before=$(shasum "$d/dup" | cut -d' ' -f1)
 rc=0
-report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" --no-verify >/dev/null 2>&1 || rc=$?
+report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" --no-verify >/dev/null 2>&1 || rc=$?
 if [ "$rc" -ne 0 ] && [ "$(shasum "$d/dup" | cut -d' ' -f1)" = "$sum_before" ]; then
     pass "verify: engine rejects removed bypass before touching mismatched bytes"
 else
@@ -333,36 +376,10 @@ done
 # clone/rename by path in a user-writable directory lets a local user who owns
 # that directory swap it for a symlink mid-apply and redirect a root clone into
 # an arbitrary same-volume location. The engine pins the duplicate's parent by
-# fd and uses clonefileat/openat/renameatx_np; the swap below must NOT redirect the
+# fd and uses fclonefileat/openat/renameatx_np; the swap below must NOT redirect the
 # write into the attacker's directory.
-d="$WORK/redirect"
-mkdir "$d" "$d/real" "$d/attacker"
-head -c 4096 /dev/urandom >"$d/canon"
-cp "$d/canon" "$d/real/dup"
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
-import apfs_syscalls, apply, os, sys
-base = sys.argv[1]
-real = os.path.join(base, "real")
-dirfd = os.open(real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-# Attacker owns the parent: after we hold the fd, swap the real dir for a
-# symlink to a directory they control.
-os.rename(real, os.path.join(base, "real_moved"))
-os.symlink(os.path.join(base, "attacker"), real)
-work_dir = os.path.join(base, ".work")
-skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
-swaps.swap_in(os.path.join(base, "canon"), dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
-swaps.flush()
-sys.exit(0 if swaps.cloned == 1 else 4)
-PY
-canon_sum=$(shasum "$d/canon" | cut -d' ' -f1)
-dup_sum=$(shasum "$d/real_moved/dup" 2>/dev/null | cut -d' ' -f1)
-if [ "$rc" -eq 0 ] && [ "$dup_sum" = "$canon_sum" ] && [ -z "$(ls -A "$d/attacker")" ]; then
-    pass "fd-anchor: swapped parent dir cannot redirect the clone"
-else
-    fail "fd-anchor: redirect not prevented (rc=$rc, attacker-dir='$(ls -A "$d/attacker" 2>/dev/null)')"
-fi
+# test_apply_swap.sh holds this case ("anchor: ..."): it needs the moment
+# just after the engine opened the parent, which only a hook can reach.
 
 # ---- a symlink in an INTERMEDIATE path component is refused ----
 # O_NOFOLLOW guards only the final component, so an attacker who owns an
@@ -373,137 +390,77 @@ fi
 # succeed -- this distinguishes O_NOFOLLOW_ANY from plain O_NOFOLLOW.
 d="$WORK/intermediate"
 mkdir -p "$d/real/sub" "$d/attacker/sub"
-head -c 1024 /dev/urandom >"$d/real/sub/dup"
+head -c 1024 /dev/urandom >"$d/canon"
+cp "$d/canon" "$d/attacker/sub/dup"
+cp "$d/canon" "$d/real/sub/dup"
 mv "$d/real" "$d/real_moved"
 ln -s "$d/attacker" "$d/real" # 'real' is now a symlink; real/sub resolves to attacker/sub (exists)
+ino_before=$(ino "$d/attacker/sub/dup")
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d/real/sub/dup" <<'PY' || rc=$?
-import apfs_syscalls, os, sys
-try:
-    os.close(apfs_syscalls.open_parent_dir(sys.argv[1]))
-    sys.exit(0)   # opened => followed the intermediate symlink (vulnerable)
-except OSError:
-    sys.exit(3)   # refused => safe
-PY
-if [ "$rc" -eq 3 ]; then
+err=$(report "$d/canon" "$d/real/sub/dup" | "$ENGINE" apply --apply --work-dir "$d/work" --verbose 2>&1 >/dev/null) || rc=$?
+if [ "$rc:$err" = "0:checking 2 files in 1 groups...
+skip $d/real/sub/dup: cannot open parent dir: $d/real/sub: Too many levels of symbolic links" ] \
+    && [ "$(ino "$d/attacker/sub/dup")" = "$ino_before" ] && [ "$(ls -A "$d/attacker/sub")" = dup ]; then
     pass "path: intermediate symlink component is refused (O_NOFOLLOW_ANY)"
 else
-    fail "path: intermediate symlink component not refused (rc=$rc)"
+    fail "path: intermediate symlink component not refused (rc=$rc, got: $err)"
 fi
 
 # ---- an fd-relative open refuses a symlink in the final component ----
-# A name can change after inspection, even under an already anchored parent.
-d="$WORK/open-link"
-mkdir "$d"
-touch "$d/file"
-ln -s file "$d/link"
-if PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY'
-import errno
-import os
-import sys
-
-from apfs_syscalls import open_fd
-
-dirfd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
-try:
-    with open_fd("link", os.O_RDONLY, dirfd):
-        sys.exit("opened the symlink target")
-except OSError as error:
-    if error.errno != errno.ELOOP:
-        raise
-finally:
-    os.close(dirfd)
-PY
-then
-    pass "fd-anchor: a relative open refuses a final symlink"
-else
-    fail "fd-anchor: relative open did not refuse the symlink"
-fi
+# test_file_ops.sh holds this case ("open: refuses a symlink at the name").
 
 # ---- a symlink in the clone SOURCE path is refused ----
-# The clone itself must refuse a symlinked source path -- otherwise a local user
-# who owns an ancestor of the canonical could race in an intermediate symlink
-# and have root clone an arbitrary same-volume file (e.g. a root-only secret)
-# into a file they own.
-# CLONE_NOFOLLOW_ANY must make the clone fail (skip), leaving the duplicate
-# untouched. The redirect target exists, so a final-only guard would clone it.
+# The clone must refuse a symlinked source path -- otherwise a local user who
+# owns an ancestor of the canonical could race in an intermediate symlink and
+# have root clone an arbitrary same-volume file (e.g. a root-only secret) into
+# a file they own.
+# The canonical's open, with O_NOFOLLOW_ANY, must fail (skip), and the clone,
+# made only from that open, never happen, leaving the duplicate untouched.
+# The redirect target exists, so a final-only guard would clone it.
 d="$WORK/srcsym"
 mkdir -p "$d/realsrc" "$d/secret" "$d/dest"
 head -c 2048 /dev/urandom >"$d/secret/canon" # stands in for a root-only file
-head -c 2048 /dev/urandom >"$d/dest/dup"
-dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+# The duplicate holds the secret's bytes, as fclones would only group them
+# so, and the byte compare passes; only the open's refusal stops the swap.
+cat "$d/secret/canon" >"$d/dest/dup"
 ln -s "$d/secret" "$d/realsrc/link" # canonical path traverses this symlink
+dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+ino_before=$(ino "$d/dest/dup")
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
-import apfs_syscalls, apply, os, sys
-base = sys.argv[1]
-dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
-canonical = os.path.join(base, "realsrc", "link", "canon")   # via realsrc/link -> secret
-work_dir = os.path.join(base, ".work")
-skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
-swaps.swap_in(canonical, dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
-swaps.flush()
-sys.exit(0 if swaps.cloned == 1 else 3)   # not cloned (skipped) is the safe outcome
-PY
+out=$(report "$d/realsrc/link/canon" "$d/dest/dup" | "$ENGINE" apply --apply --work-dir "$d/work" 2>/dev/null) || rc=$?
 dup_after=$(shasum "$d/dest/dup" | cut -d' ' -f1)
-if [ "$rc" -eq 3 ] && [ "$dup_before" = "$dup_after" ]; then
-    pass "source: symlinked clone-source path is refused (CLONE_NOFOLLOW_ANY)"
+if [ "$rc" -eq 0 ] && [ "$dup_before" = "$dup_after" ] && [ "$(ino "$d/dest/dup")" = "$ino_before" ] \
+    && [ "$(printf '%s\n' "$out" | sed -n 1,4p)" = "duplicates found by fclones: 2.0 KiB logical in 1 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files
+skipped: 1 files
+  1  reached through a symlinked path component" ]; then
+    pass "source: symlinked clone-source path is refused (O_NOFOLLOW_ANY on the canonical's open)"
 else
-    fail "source: symlinked source not refused (rc=$rc, dup changed: $([ "$dup_before" = "$dup_after" ] && echo no || echo yes))"
+    fail "source: symlinked source not refused (rc=$rc, dup changed: $([ "$dup_before" = "$dup_after" ] && echo no || echo yes), got: $out)"
 fi
 
-# ---- a symlink as the clone-source FINAL component is refused ----
+# ---- a canonical that is itself a symlink is never cloned from ----
 # Distinct from the intermediate-component case: here canonical *itself* is the
-# symlink. CLONE_NOFOLLOW_ANY refuses a symlink in ANY source component, the
-# last one included, so the clone fails (skip) rather than cloning the link
-# target's bytes into the duplicate.
+# symlink. The apply passes over anything its lstat does not show as a regular
+# file, so the group has one file left and nothing is planned. Should the name
+# become a symlink after that look, the canonical's open refuses it before
+# the clone: test_file_ops.sh's "clone: refuses a source that is a symlink".
 d="$WORK/srcfinal"
 mkdir -p "$d/secret" "$d/dest"
 head -c 2048 /dev/urandom >"$d/secret/realcanon" # the file the symlink points at
-head -c 2048 /dev/urandom >"$d/dest/dup"
-dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+cat "$d/secret/realcanon" >"$d/dest/dup"
 ln -s "$d/secret/realcanon" "$d/canon_link" # canonical's final component is a symlink
+dup_before=$(shasum "$d/dest/dup" | cut -d' ' -f1)
+ino_before=$(ino "$d/dest/dup")
 rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" <<'PY' || rc=$?
-import apfs_syscalls, apply, os, sys
-base = sys.argv[1]
-dirfd = apfs_syscalls.open_parent_dir(os.path.join(base, "dest", "dup"))
-work_dir = os.path.join(base, ".work")
-skips = apply._Skips(lambda m: None, False)
-swaps = apply._Swaps(apfs_syscalls.open_work_dir(work_dir), work_dir, False, skips, lambda m: None, lambda m: None)
-swaps.swap_in(os.path.join(base, "canon_link"), dirfd, "dup", os.stat("dup", dir_fd=dirfd), "")
-swaps.flush()
-sys.exit(0 if swaps.cloned == 1 else 3)
-PY
+out=$(report "$d/canon_link" "$d/dest/dup" | "$ENGINE" apply --apply --work-dir "$d/work" 2>/dev/null) || rc=$?
 dup_after=$(shasum "$d/dest/dup" | cut -d' ' -f1)
-if [ "$rc" -eq 3 ] && [ "$dup_before" = "$dup_after" ]; then
-    pass "source: symlinked final component is refused (CLONE_NOFOLLOW_ANY)"
+if [ "$rc" -eq 0 ] && [ "$dup_before" = "$dup_after" ] && [ "$(ino "$d/dest/dup")" = "$ino_before" ] \
+    && [ "$out" = "duplicates found by fclones: $(stat -f %z "$d/canon_link").0 B logical in 1 files
+reclaimed: 0.0 B allocated (0.0 B logical) across 0 files" ]; then
+    pass "source: a canonical that is a symlink is passed over, and the duplicate left"
 else
-    fail "source: symlinked final component not refused (rc=$rc)"
-fi
-
-# ---- the apply-mode macOS version gate is enforced in the engine ----
-# apply.py is itself a runnable root-capable engine, so it must refuse --apply
-# below macOS 15 on its own, not only via the shell wrapper. macOS 15 is the
-# floor because <sys/clonefile.h> first defines CLONE_NOFOLLOW_ANY there; on
-# 11-14 O_NOFOLLOW_ANY exists but CLONE_NOFOLLOW_ANY does not, so the source-path
-# guard is silently ignored -- those versions MUST be refused even though they
-# look "recent". Pure version-string logic, exercised across that 11-14 trap and
-# the fail-closed unparseable cases.
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
-import apply, sys
-cases = {"10.15": False, "11.0": False, "12.6": False, "13.7": False,
-         "14.7.1": False, "15": True, "15.0": True, "15.4.1": True,
-         "26.5": True, "": False, "garbage": False}
-bad = [v for v, want in cases.items() if apply._supports_symlink_safe_clone(v) != want]
-sys.exit(0 if not bad else 4)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "version gate: 15+ allowed, 11-14 (no CLONE_NOFOLLOW_ANY) and unparseable refused"
-else
-    fail "version gate: boundary logic wrong"
+    fail "source: a canonical that is a symlink was not passed over (rc=$rc, got: $out)"
 fi
 
 # ---- a hard-linked duplicate is left intact (never break hard links) --
@@ -519,7 +476,7 @@ cp "$d/canon" "$d/dup"
 ln "$d/dup" "$d/sibling" # dup now has st_nlink=2, linked to an out-of-group path
 ino_before=$(ino "$d/dup")
 errfile="$d/err.log"
-out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>"$errfile")
+out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>"$errfile")
 err=$(cat "$errfile")
 if [ "$(ino "$d/dup")" = "$ino_before" ] && [ "$(ino "$d/dup")" = "$(ino "$d/sibling")" ]; then
     pass "hard link: linked duplicate left intact (not cloned, link preserved)"
@@ -542,7 +499,7 @@ case "$err" in
     *) pass "hard link: per-file skip suppressed by default (summarized, not streamed)" ;;
 esac
 # Dry-run must make the same projection, not over-promise reclaimable space.
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$dry" in
     *"across 0 files"*) pass "hard link: dry-run projection also excludes it" ;;
     *) fail "hard link: dry-run over-counted a hard-linked dup (got: $dry)" ;;
@@ -560,9 +517,11 @@ head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/locked/dup"
 ino_before=$(ino "$d/locked/dup")
 chmod 000 "$d/locked" # no search/read -> the engine cannot reach the dup
-out=$(report "$d/canon" "$d/locked/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+out=$(report "$d/canon" "$d/locked/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>"$d/err")
 chmod 755 "$d/locked" # restore before asserting (and so cleanup can recurse)
 assert_eq "permission: unreadable duplicate left untouched" "$(ino "$d/locked/dup")" "$ino_before"
+# Without --verbose the skip is counted, not written per file.
+assert_eq "permission: no per-file line without --verbose" "$(cat "$d/err")" "checking 2 files in 1 groups..."
 case "$out" in
     *"unreadable (privacy protection or permissions)"*) pass "permission: skip bucketed as a permission denial" ;;
     *) fail "permission: skip not bucketed as permission (got: $out)" ;;
@@ -707,7 +666,7 @@ EOF
 chmod +x "$d/bin/fclones" "$d/bin/pmset"
 touch "$d/scope/decoy.log" # *.log would expand to this if globbed in the cwd
 rc=0
-"$HERE/../install-daily.sh" --print --scope "$d/scope" \
+"$TREE/install-daily.sh" --print --scope "$d/scope" \
     --exclude 'App Support/**' --exclude '*.log' --exclude='R&D/**' >"$d/job.plist" || rc=$?
 assert_eq "install excludes: --print accepts both --exclude spellings" "$rc" "0"
 if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
@@ -715,6 +674,11 @@ if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
 else
     fail "install excludes: the rendered job is not a valid plist"
 fi
+# An unexpected key changes the job's environment regardless of its value.
+assert_eq "user preview: PATH and the log are the only environment settings" \
+    "$(plutil -extract EnvironmentVariables raw -expect dictionary -o - "$d/job.plist" | LC_ALL=C sort)" \
+    "APFS_DEDUPE_LOGFILE
+PATH"
 # A subshell, so rebuilding the job's argv in "$@" leaves the script's own alone.
 (
     i=0
@@ -733,148 +697,20 @@ for glob in 'App Support/**' '*.log' 'R&D/**'; do
     fi
 done
 
-# ---- the scheduled job runs the engine with the installer's python3, named by
-# absolute path, and a python3 older than 3.12 is refused before any scan ----
-# launchd starts the job with a PATH of its own, on which python3 can be an older
-# interpreter than the one the installer found, such as macOS's own, which cannot
-# run the engine. Both scripts must refuse one with a message saying what is
-# needed, rather than letting it fail inside the engine after a whole scan. The
-# stub stands in for an older python3: the version probe is all either script
-# asks of the interpreter before refusing.
-d="$WORK/interpreter"
-mkdir -p "$d/old" "$d/bin" "$d/scope"
-printf '#!/bin/sh\nexit 1\n' >"$d/old/python3"
-cat >"$d/bin/fclones" <<EOF
-#!/bin/sh
-touch "$d/fclones-ran"
-printf '{"header":{"stats":{}},"groups":[]}\n'
-EOF
-chmod +x "$d/old/python3" "$d/bin/fclones"
-"$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job.plist"
-recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job.plist" 2>/dev/null || true)
-case "$recorded" in
-    /*) assert_eq "interpreter: the job records the installer's python3" "$recorded" "$(python3 -c 'import sys; print(sys.executable)')" ;;
-    *) fail "interpreter: the job does not name its python3 by absolute path (got '$recorded')" ;;
-esac
-# With no newer one anywhere it looks: the prefix search is pointed at a
-# directory that does not exist, so the real Homebrew prefixes cannot answer.
-rc=0
-err=$(PATH="$d/old:$PATH" APFS_DEDUPE_BREW_BINS="$d/nobrew" "$HERE/../install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    0:*) fail "interpreter: the installer accepted a python3 older than 3.12" ;;
-    *"none of these is"*"$d/old/python3"*"$d/nobrew/python3"*) pass "interpreter: the installer refuses, naming where it looked" ;;
-    *) fail "interpreter: the installer refused without saying where it looked (got: $err)" ;;
-esac
-rc=0
-err=$(APFS_DEDUPE_PYTHON="$d/old/python3" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    0:*) fail "interpreter: the wrapper ran with a python3 older than 3.12" ;;
-    *"older than Python 3.12"*) pass "interpreter: the wrapper refuses a python3 older than 3.12" ;;
-    *) fail "interpreter: the wrapper refused without saying why (got: $err)" ;;
-esac
-if [ -e "$d/fclones-ran" ]; then
-    fail "interpreter: the wrapper scanned before refusing the interpreter"
-else
-    pass "interpreter: the wrapper refuses before it scans"
-fi
-rc=0
-err=$(env -u APFS_DEDUPE_PYTHON PATH="$d/old:$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/nobrew" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    0:*) fail "interpreter: the wrapper ran with no python3 new enough anywhere" ;;
-    *"none of these is"*"$d/old/python3"*"$d/nobrew/python3"*) pass "interpreter: the wrapper refuses, naming where it looked" ;;
-    *) fail "interpreter: the wrapper refused without saying where it looked (got: $err)" ;;
-esac
-
-# ---- under sudo, and in a job an earlier release installed, a newer python3 in
-# a Homebrew prefix is found when the one on PATH is too old ----
-# sudo and launchd both give a command a PATH without the Homebrew prefixes, so
-# python3 there is the /usr/bin/python3 macOS ships, older than the engine
-# needs, even on a Mac with Homebrew's Python installed; a job installed before
-# the interpreter was recorded has nothing else to go on. The stub ahead of
-# /usr/bin keeps "too old" certain whatever /usr/bin/python3 is, and
-# APFS_DEDUPE_BREW_BINS points the prefix search at a link to this run's python3.
-sudo_path="$d/old:/usr/bin:/bin:/usr/sbin:/sbin"
-mkdir -p "$d/brew"
-ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$d/brew/python3"
-ln -s "$d/bin/fclones" "$d/brew/fclones"
-expected=$("$d/brew/python3" -c 'import sys; print(sys.executable)')
-rc=0
-env PATH="$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job-sudo.plist" 2>/dev/null || rc=$?
-recorded=$(plutil -extract EnvironmentVariables.APFS_DEDUPE_PYTHON raw -o - "$d/job-sudo.plist" 2>/dev/null || true)
-assert_eq "interpreter: under a sudo PATH the installer records the python3 in a Homebrew prefix" "$rc:$recorded" "0:$expected"
-rm -f "$d/fclones-ran"
-rc=0
-env -u APFS_DEDUPE_PYTHON PATH="$d/bin:$sudo_path" APFS_DEDUPE_BREW_BINS="$d/brew" "$SCRIPT" --scope "$d/scope" >/dev/null 2>&1 || rc=$?
-if [ "$rc" -eq 0 ] && [ -e "$d/fclones-ran" ]; then
-    pass "interpreter: a job with no recorded interpreter runs with the python3 in a Homebrew prefix"
-else
-    fail "interpreter: a job with no recorded interpreter did not run (rc=$rc)"
-fi
-
-# Run the scheduled wrapper with a recorded prefix so a job cannot fall back
-# to a different Python installation or use an inherited PYTHONHOME.
-d="$WORK/system-python"
-mkdir -p "$d/scope" "$d/empty-prefix"
-system_python=$(python3 -I -c 'import sys; print(sys.executable)')
-system_stdlib=$("$system_python" -I -c 'import sys; print(sys._stdlib_dir)')
-system_lib=$("$system_python" -I -c 'import sys; print(sys.platlibdir)')
-system_python_root="$d/python"
-fixture_stdlib="$system_python_root/$system_lib/${system_stdlib##*/}"
-site_packages="$fixture_stdlib/site-packages"
-mkdir -p "$site_packages"
-for module in "$system_stdlib"/*; do
-    case "${module##*/}" in
-        __pycache__ | site-packages | sitecustomize.py) continue ;;
-    esac
-    ln -s "$module" "$fixture_stdlib/"
-done
-# The inert hook leaves bytecode if startup loads it. Prove the fixture works
-# with site enabled before running the wrapper against the same installation.
-printf '%s\n' '# Scratch global site hook.' >"$site_packages/sitecustomize.py"
-/usr/bin/env -i PYTHONHOME="$system_python_root" "$system_python" -Ps -c 'pass'
-mv "$site_packages/__pycache__" "$d/site-hook-control"
-scanner=$(command -v fclones)
-printf 'a duplicate for the scheduled apply\n' >"$d/scope/a"
-cp "$d/scope/a" "$d/scope/b"
-original_pair="$(ino "$d/scope/a"):$(ino "$d/scope/b")"
-rc=0
-err=$(APFS_DEDUPE_PYTHON="$system_python" APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$d/empty-prefix" \
-    APFS_DEDUPE_FCLONES="$scanner" "$SCRIPT" --apply --min 1 --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-case "$rc:$err" in
-    1:*"which does not run"*) pass "system Python: a missing standard library refuses to run" ;;
-    *) fail "system Python: a missing standard library did not stop startup (rc=$rc, $err)" ;;
-esac
-assert_eq "system Python: a failed startup leaves both files alone" \
-    "$(ino "$d/scope/a"):$(ino "$d/scope/b")" "$original_pair"
-if PYTHONHOME="$d/empty-prefix" APFS_DEDUPE_PYTHON="$system_python" \
-    APFS_DEDUPE_SYSTEM_PYTHON_ROOT="$system_python_root" APFS_DEDUPE_FCLONES="$scanner" \
-    "$SCRIPT" --apply --min 1 --scope "$d/scope" >"$d/out" 2>"$d/err" \
-    && [ "$(ino "$d/scope/a"):$(ino "$d/scope/b")" != "$original_pair" ] \
-    && cmp -s "$d/scope/a" "$d/scope/b"; then
-    pass "system Python: the recorded prefix supports cached apply despite an inherited PYTHONHOME"
-else
-    fail "system Python: the recorded prefix did not complete a cached apply (got: $(cat "$d/err"))"
-fi
-if [ -e "$site_packages/__pycache__" ]; then
-    fail "system Python: the scheduled wrapper loaded a global site hook"
-else
-    pass "system Python: the scheduled wrapper skips global site hooks"
-fi
-
 # A preview is the same preflight a scheduled apply must pass before launchd
 # receives it, and lets the tests exercise rejection without installing a job.
 # Check the OS floor directly because the installer must use Apple's
 # version command even when tool directories are on its PATH.
-# shellcheck source=lib/apply_requirements.sh
-. "$HERE/../lib/apply_requirements.sh"
+# shellcheck source=lib/macos_version.sh
+. "$TREE/lib/macos_version.sh"
 for unsupported in 14.7 unknown; do
-    if macos_supports_apply "$unsupported"; then
+    if macos_supported "$unsupported"; then
         fail "install preflight: the macOS floor accepts $unsupported"
     else
         pass "install preflight: the macOS floor rejects $unsupported"
     fi
 done
-if macos_supports_apply 15.0; then
+if macos_supported 15.0; then
     pass "install preflight: the macOS floor accepts 15.0"
 else
     fail "install preflight: the macOS floor rejects 15.0"
@@ -882,7 +718,6 @@ fi
 
 d="$WORK/install-requirements"
 mkdir -p "$d/scope" "$d/bin"
-test_python=$(python3 -c 'import sys; print(sys.executable)')
 expect_unschedulable() {
     reason=$1
     shift
@@ -898,51 +733,86 @@ expect_unschedulable() {
     fi
 }
 
-# The preview check should ignore the caller's Python module search path,
-# just as the scheduled command does.
-mkdir "$d/pythonpath"
-printf '%s\n' 'raise AssertionError("ctypes import was shadowed")' >"$d/pythonpath/ctypes.py"
-if PYTHONPATH="$d/pythonpath" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/isolated.plist"; then
-    pass "install preflight: the filesystem check ignores PYTHONPATH"
+expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    APFS_DEDUPE_BREW_BINS="$d/no-brew" \
+    "$TREE/install-daily.sh" --print --scope "$d/scope"
+
+# A preview should name the protected copy launchd will use. The source is
+# deliberately somewhere else so a plist tied to this checkout or Homebrew
+# fails the test, and the rotation rule is checked separately from the XML.
+mkdir -p "$d/first" "$d/second"
+ln -s /usr/bin/true "$d/first/fclones"
+ln -s /usr/bin/false "$d/second/fclones"
+runtime="/Library/Application Support/apfs-dedupe"
+if env -u APFS_DEDUPE_FCLONES APFS_DEDUPE_BREW_BINS="$d/first $d/second" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope" >"$d/preview" 2>"$d/scanner"; then
+    sed -n '1,/<\/plist>/p' "$d/preview" >"$d/daemon.plist"
+    if plutil -lint "$d/daemon.plist" >/dev/null 2>&1; then
+        pass "system preview: the rendered job is a valid plist"
+    else
+        fail "system preview: the rendered job is not a valid plist"
+    fi
+    assert_eq "system preview: launchd runs via the system shell" \
+        "$(plutil -extract ProgramArguments.0 raw -o - "$d/daemon.plist")" "/bin/sh"
+    assert_eq "system preview: the wrapper runs from the installed directory" \
+        "$(plutil -extract ProgramArguments.1 raw -o - "$d/daemon.plist")" "$runtime/apfs-dedupe.sh"
+    assert_eq "system preview: the scanner runs from the installed directory" \
+        "$(plutil -extract EnvironmentVariables.APFS_DEDUPE_FCLONES raw -o - "$d/daemon.plist")" "$runtime/bin/fclones"
+    assert_eq "system preview: the job uses the system PATH" \
+        "$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/daemon.plist")" "/usr/bin:/bin:/usr/sbin:/sbin"
+    # Read the keys to catch stale settings regardless of their values.
+    assert_eq "system preview: PATH and fclones are the only environment settings" \
+        "$(plutil -extract EnvironmentVariables raw -expect dictionary -o - "$d/daemon.plist" | LC_ALL=C sort)" \
+        "APFS_DEDUPE_FCLONES
+PATH"
+    assert_eq "system preview: uses the first Homebrew candidate and follows its symlink" \
+        "$(cat "$d/scanner")" "fclones source: /usr/bin/true"
+    if grep -qxF '/Library/Logs/apfs-dedupe.log  root:wheel  600  7  1024  *  NZ' "$d/preview"; then
+        pass "system preview: the rotation rule bounds the log and keeps archives private"
+    else
+        fail "system preview: the rotation rule is missing or changed"
+    fi
 else
-    fail "install preflight: PYTHONPATH affected the filesystem check"
+    fail "system preview: preflight failed ($(cat "$d/scanner"))"
 fi
 
-expect_unschedulable 'fclones' env PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-    APFS_DEDUPE_BREW_BINS="$d/no-brew" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --print --scope "$d/scope"
+# A directory without a scanner must not mask a later Homebrew candidate.
+rc=0
+chosen=$(env -u APFS_DEDUPE_FCLONES APFS_DEDUPE_BREW_BINS="$d/no-brew $d/second" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "system scanner: skips a Homebrew prefix without a scanner" \
+    "$rc:$chosen" "0:fclones source: /usr/bin/false"
 
-# A daemon preview should tell the operator what to configure before checking
-# the deployment or tool paths, even if only one setting is missing.
-system_settings_error='error: --system requires APFS_DEDUPE_PYTHON_ROOT, APFS_DEDUPE_PYTHON, and APFS_DEDUPE_FCLONES.'
-expect_unschedulable "$system_settings_error" \
-    env -u APFS_DEDUPE_PYTHON_ROOT -u APFS_DEDUPE_PYTHON -u APFS_DEDUPE_FCLONES \
-    "$HERE/../install-daily.sh" --system --print
-for missing in APFS_DEDUPE_PYTHON_ROOT APFS_DEDUPE_PYTHON APFS_DEDUPE_FCLONES; do
-    expect_unschedulable "$system_settings_error" env \
-        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
-        "$missing=" "$HERE/../install-daily.sh" --system --print
-done
+# An explicit choice must beat the package search, and a broken pin must
+# refuse the install instead of silently substituting a different executable.
+rc=0
+chosen=$(APFS_DEDUPE_FCLONES="$d/second/fclones" APFS_DEDUPE_BREW_BINS="$d/first" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "system scanner: an explicit symlink overrides the Homebrew candidate" \
+    "$rc:$chosen" "0:fclones source: /usr/bin/false"
+expect_unschedulable "fclones not found or not executable at $d/missing" \
+    env APFS_DEDUPE_FCLONES="$d/missing" APFS_DEDUPE_BREW_BINS="$d/first" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope"
 
-# A daemon must refuse before generating a job below an unsafe parent.
-expect_unsafe_daemon() {
-    expect_unschedulable "$1" env \
-        APFS_DEDUPE_PYTHON_ROOT="$d" APFS_DEDUPE_PYTHON="$test_python" APFS_DEDUPE_FCLONES=/usr/bin/true \
-        "$2" --system --print
-}
-cp "$HERE/../install-daily.sh" "$d/install-daily.sh"
-expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "$d/install-daily.sh"
-expect_unsafe_daemon 'unsafe --system path: /private/tmp (' "/tmp${d#/private/tmp}/install-daily.sh"
-[ "$(/usr/bin/stat -f %u "$HERE")" -eq 0 ] || expect_unsafe_daemon 'unsafe --system path:' "$HERE/../install-daily.sh"
+# The system route must never choose a caller PATH binary implicitly.
+expect_unschedulable "fclones not found or not executable at $d/no-brew" \
+    env -u APFS_DEDUPE_FCLONES PATH="$d/first:$PATH" APFS_DEDUPE_BREW_BINS="$d/no-brew" \
+    "$TREE/install-daily.sh" --system --print --scope "$d/scope"
 
 # Pasting the hint from a different directory must still find the installer.
 # Use the scratch home and suppress launchctl so the real agent is untouched.
 installer_dir="$d/Operator's \$App Support"
 mkdir "$installer_dir"
-cp "$HERE/../install-daily.sh" "$installer_dir/"
-ln -s "$HERE/../lib" "$HERE/../apfs-dedupe.sh" "$installer_dir/"
-ln -s /usr/bin/true "$d/bin/launchctl"
+cp "$TREE/install-daily.sh" "$installer_dir/"
+ln -s "$TREE/lib" "$TREE/apfs-dedupe.sh" "$installer_dir/"
+cat >"$d/bin/launchctl" <<'SH'
+#!/bin/sh
+set -eu
+case "$1" in
+    print) exit 113 ;;
+esac
+SH
+chmod +x "$d/bin/launchctl"
 plist="$HOME/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
 if install_output=$(cd "$d" && PATH="$d/bin:$PATH" "${installer_dir##*/}/install-daily.sh" --scope "$d/scope") \
     && [ -f "$plist" ] \
@@ -962,8 +832,8 @@ cat >"$d/bin/sw_vers" <<EOF
 printf '%s\n' 14.7
 EOF
 chmod +x "$d/bin/sw_vers"
-if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" APFS_DEDUPE_PYTHON="$test_python" \
-    "$HERE/../install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
+if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" \
+    "$TREE/install-daily.sh" --print --scope "$d/scope" >"$d/job.plist" && [ ! -e "$d/sw-vers-ran" ]; then
     recorded_path=$(plutil -extract EnvironmentVariables.PATH raw -o - "$d/job.plist")
     case ":$recorded_path:" in
         *":$d/bin:"*) pass "install preflight: ignores sw_vers from the scheduled PATH" ;;
@@ -971,6 +841,99 @@ if PATH="$d/bin:$PATH" APFS_DEDUPE_BREW_BINS="$d/bin" APFS_DEDUPE_PYTHON="$test_
     esac
 else
     fail "install preflight: a PATH-provided sw_vers affected the macOS check"
+fi
+
+# The old scope must survive a refused replacement, including at the next login.
+d="$WORK/install-replacement"
+plist_dir="$d/home/Library/LaunchAgents"
+plist="$plist_dir/com.curlewlabs.apfs-dedupe.daily.plist"
+mkdir -p "$d/bin" "$d/scope" "$d/old-scope" "$plist_dir"
+HOME="$d/home" "$TREE/install-daily.sh" --print --scope "$d/old-scope" >"$d/old.plist"
+cat >"$d/bin/launchctl" <<EOF
+#!/bin/sh
+set -eu
+printf '%s\n' "\$1" >>"$d/launchctl.log"
+case "\$1:\$AGENT_STATE" in
+    bootout:loaded | bootstrap:loaded)
+        echo 'Agent is still loaded' >&2
+        exit 5
+        ;;
+    print:invalid) exit 113 ;;
+    print:delayed)
+        [ ! -e "$d/printed" ] || exit 113
+        : >"$d/printed"
+        ;;
+esac
+EOF
+cat >"$d/bin/plutil" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$AGENT_STATE" != invalid ] || exit 1
+exec /usr/bin/plutil "$@"
+EOF
+chmod +x "$d/bin/launchctl" "$d/bin/plutil"
+install_replacement() {
+    : >"$d/launchctl.log"
+    AGENT_STATE=$1 HOME="$d/home" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --scope "$d/scope"
+}
+assert_plist_preserved() {
+    if cmp -s "$d/old.plist" "$plist"; then
+        pass "install replacement: $1 preserves the installed plist"
+    else
+        fail "install replacement: $1 changed the installed plist"
+    fi
+    assert_eq "install replacement: $1 leaves no staged file" \
+        "$(ls -A "$plist_dir")" "${plist##*/}"
+}
+
+cp "$d/old.plist" "$plist"
+rc=0
+out=$(install_replacement invalid 2>&1) || rc=$?
+case "$rc:$out" in
+    1:*"generated plist is invalid"*)
+        if [ ! -s "$d/launchctl.log" ]; then
+            pass "install replacement: a failed plist check leaves the job loaded"
+        else
+            fail "install replacement: failed plist check reached launchctl ($(cat "$d/launchctl.log"))"
+        fi
+        ;;
+    *) fail "install replacement: expected a plist error (rc=$rc, got: $out)" ;;
+esac
+assert_plist_preserved "failed lint"
+
+cp "$d/old.plist" "$plist"
+rc=0
+out=$(install_replacement loaded 2>&1) || rc=$?
+case "$rc:$out" in
+    1:*"could not unload "*": Agent is still loaded"*)
+        assert_eq "install replacement: a failed unload does not reach bootstrap" \
+            "$(cat "$d/launchctl.log")" "bootout
+print"
+        ;;
+    *) fail "install replacement: expected an unload error (rc=$rc, got: $out)" ;;
+esac
+assert_plist_preserved "failed unload"
+
+# The caller's PATH can put GNU mv ahead of the system mv that supports -h.
+cat >"$d/bin/mv" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' "mv: invalid option -- 'h'" >&2
+exit 1
+EOF
+chmod +x "$d/bin/mv"
+
+rc=0
+out=$(install_replacement delayed 2>&1) || rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$plist" ] && ! cmp -s "$d/old.plist" "$plist" \
+    && [ "$(cat "$d/launchctl.log")" = "bootout
+print
+print
+bootstrap" ]; then
+    pass "install replacement: waits for the agent to disappear before bootstrap"
+    assert_eq "install replacement: the published agent plist has mode 644" "$(perms "$plist")" "644"
+else
+    fail "install replacement: did not wait for unload (rc=$rc, got: $out, calls: $(cat "$d/launchctl.log"))"
 fi
 
 # ---- the dry-run plan and the --apply audit trail go to STDOUT (so '> file'
@@ -983,7 +946,7 @@ d="$WORK/stdout"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
-plan=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+plan=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$plan" in
     *"would clone "*"$d/dup"*) pass "dry-run: the plan is on stdout (captured by > file)" ;;
     *) fail "dry-run: plan missing from stdout (got: $plan)" ;;
@@ -993,7 +956,7 @@ esac
 # in the per-file line, never the summary, so its presence here is a leak.
 head -c 1048576 /dev/urandom >"$d/canon2"
 cp "$d/canon2" "$d/dup2"
-applied=$(report "$d/canon2" "$d/dup2" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+applied=$(report "$d/canon2" "$d/dup2" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 case "$applied" in
     *"cloned "*"$d/dup2"*) fail "apply: per-file clone line leaked without --verbose (got: $applied)" ;;
     *"reclaimed: "*"across 1 files"*) pass "apply: per-file lines suppressed by default, reclaim summarized" ;;
@@ -1002,7 +965,7 @@ esac
 # --apply --verbose restores the per-file `cloned` audit line on stdout.
 head -c 1048576 /dev/urandom >"$d/canon3"
 cp "$d/canon3" "$d/dup3"
-verbose_applied=$(report "$d/canon3" "$d/dup3" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" --verbose 2>/dev/null)
+verbose_applied=$(report "$d/canon3" "$d/dup3" | "$ENGINE" apply --apply --work-dir "$WORK/.work" --verbose 2>/dev/null)
 case "$verbose_applied" in
     *"cloned "*"$d/dup3"*) pass "apply: --verbose restores the per-file clone audit line on stdout" ;;
     *) fail "apply: --verbose did not record the clone on stdout (got: $verbose_applied)" ;;
@@ -1042,61 +1005,117 @@ else
     fail "wrapper: real fclones apply did not clone a duplicate (got: $applied)"
 fi
 
+# Repoint opt during the AC check so an upgrade races startup itself.
+d="$WORK/retargeted-wrapper"
+mkdir -p "$d/bin" "$d/empty" "$d/scope"
+printf 'duplicate contents\n' >"$d/scope/canon"
+cp "$d/scope/canon" "$d/scope/dup"
+ln -s "$TREE" "$d/opt"
+ln -s "$d/empty" "$d/next"
+cat >"$d/bin/pmset" <<EOF
+#!/bin/sh
+set -eu
+mv -fh "$d/next" "$d/opt"
+printf '%s\n' "Now drawing from 'AC Power'"
+EOF
+chmod +x "$d/bin/pmset"
+rc=0
+dry=$(APFS_DEDUPE_FCLONES=fclones PATH="$d/bin:$PATH" \
+    "$d/opt/apfs-dedupe.sh" --require-ac --scope "$d/scope" --min 1 --no-cache 2>&1) || rc=$?
+case "$rc:$dry" in
+    0:*"would clone "*)
+        if [ "$d/opt" -ef "$d/empty" ]; then
+            pass "wrapper: a scan finishes on its original engine after opt moves"
+        else
+            fail "wrapper: the AC check did not move opt"
+        fi
+        ;;
+    *) fail "wrapper: a scan lost its engine after opt moved (rc=$rc, got: $dry)" ;;
+esac
+
 # The scanner, plan, and applied replacement must agree on each path's identity.
+# escaped ROOT PREFILTERED NAME DISPLAY...: the wrapper's verbose dry-run and
+# apply over ROOT, with real fclones, each give a line for every NAME that
+# starts with the verb, ROOT/canon and DISPLAY, the name as the plan shows
+# it; the apply leaves each NAME a new file with the canonical's bytes. With
+# PREFILTERED 1, each run also says the prefilter withheld one file. A name
+# can hold a newline, so each pair is kept in files beside ROOT.
+nl='
+'
+escaped() {
+    root=$1
+    prefiltered=$2
+    shift 2
+    n=0
+    while [ "$#" -gt 1 ]; do
+        n=$((n + 1))
+        printf '%s' "$1" >"$root.name$n"
+        printf '%s' "$2" >"$root.display$n"
+        ino "$root/$1" >"$root.ino$n"
+        shift 2
+    done
+    ok=1
+    for verb in "would clone" cloned; do
+        set -- --scope "$root" --min 1 --no-cache --verbose
+        [ "$verb" = cloned ] && set -- "$@" --apply
+        out=$("$SCRIPT" "$@" 2>/dev/null) || ok=0
+        if [ "$prefiltered" = 1 ]; then
+            case "$nl$out" in
+                *"${nl}not re-hashed: 1 files"*) ;;
+                *) ok=0 ;;
+            esac
+        fi
+        i=0
+        while [ "$i" -lt "$n" ]; do
+            i=$((i + 1))
+            case "$nl$out" in
+                *"$nl$verb $root/canon -> $root/$(cat "$root.display$i")  ("*) ;;
+                *) ok=0 ;;
+            esac
+        done
+    done
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        i=$((i + 1))
+        name=$(cat "$root.name$i")
+        if [ "$(ino "$root/$name")" = "$(cat "$root.ino$i")" ] || ! cmp -s "$root/canon" "$root/$name"; then
+            ok=0
+        fi
+    done
+    [ "$ok" = 1 ] || printf '%s\n' "$out"
+    [ "$ok" = 1 ]
+}
 d="$WORK/fclones-escaped"
 mkdir "$d"
-if python3 - "$SCRIPT" "$d" <<'PY'
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[2])
-data = os.urandom(4096)
-(root / "canon").write_bytes(data)
-names = {
-    r"name\nend": r"name\\nend",
-    "name\nend": r"name\nend",
-    "name\tend": r"name\tend",
-    "name\rend": r"name\rend",
-    "name\x1b\xe9end": r"name\x1b" + "\xe9end",
-}
-for name in names:
-    (root / name).write_bytes(data)
-
-def verify(root, names, *, prefiltered=False):
-    inodes = {name: (root / name).stat().st_ino for name in names}
-    cmd = [sys.argv[1], "--scope", str(root), "--min", "1", "--no-cache", "--verbose"]
-    for verb, options in (("would clone", []), ("cloned", ["--apply"])):
-        result = subprocess.run(cmd + options, capture_output=True, text=True, check=True)
-        lines = result.stdout.splitlines()
-        if prefiltered:
-            assert any(line.startswith("not re-hashed: 1 files") for line in lines), result.stdout
-        for display in names.values():
-            start = f"{verb} {root}/canon -> {root}/{display}  ("
-            assert any(line.startswith(start) for line in lines), result.stdout
-    for name, inode in inodes.items():
-        assert (root / name).stat().st_ino != inode, repr(name)
-        assert (root / name).read_bytes() == data, repr(name)
-
-verify(root, names)
-
+head -c 4096 /dev/urandom >"$d/canon"
+# Each name is made by printf from its escapes; each display is the plan's
+# spelling of it, a backslash for each one fclones' escaping writes.
+lit_n=$(printf 'name\\nend')
+newline=$(printf 'name\nend')
+tab=$(printf 'name\tend')
+cr=$(printf 'name\rend')
+esc=$(printf 'name\033\303\251end')
+for name in "$lit_n" "$newline" "$tab" "$cr" "$esc"; do
+    cat "$d/canon" >"$d/$name"
+done
 # The withheld clone reaches the engine as a native path, while its offered
 # sibling comes from scanner JSON. Both must join the independent canonical.
-root = root.with_name("fclones-escaped-prefilter")
-root.mkdir()
-(root / "canon").write_bytes(data)
-(root / r"first\nfile").write_bytes(data)
-subprocess.run(["cp", "-c", root / r"first\nfile", root / r"second\tfile"], check=True)
-verify(root, {r"first\nfile": r"first\\nfile", r"second\tfile": r"second\\tfile"}, prefiltered=True)
-PY
-then
+p="$WORK/fclones-escaped-prefilter"
+mkdir "$p"
+cat "$d/canon" >"$p/canon"
+first=$(printf 'first\\nfile')
+second=$(printf 'second\\tfile')
+cat "$d/canon" >"$p/$first"
+cp -c "$p/$first" "$p/$second"
+if escaped "$d" 0 "$lit_n" 'name\\nend' "$newline" 'name\nend' "$tab" 'name\tend' "$cr" 'name\rend' \
+    "$esc" "$(printf 'name\\x1b\303\251end')" \
+    && escaped "$p" 1 "$first" 'first\\nfile' "$second" 'second\\tfile'; then
     pass "wrapper: real fclones escaped paths are reported and cloned distinctly"
 else
     fail "wrapper: real fclones escaped paths were lost or conflated"
 fi
 
-# The size check counts fclones' own cache files by name (lib/cache_lock.py), so
+# The size check counts fclones' own cache files by name (src/cache_lock.c), so
 # pin those names against the real fclones: a later version that keeps its cache
 # under other names would otherwise go unmeasured without a word.
 names_home="$WORK/fclones-names-home"
@@ -1149,7 +1168,7 @@ if [ "$names_rc" -eq 0 ] && [ -f "$names_dir/conf" ] && [ -f "$names_dir/db" ] \
 else
     fail "wrapper: real fclones' cache files changed (rc=$names_rc, snapshots=$snapshots, unexpected:$unexpected; have:$have)"
 fi
-# Clearing removes the snapshots, then db, then conf (lib/cache_lock.py), which
+# Clearing removes the snapshots, then db, then conf (src/cache_lock.c), which
 # rests on this fclones still opening its cache with the snapshots gone, and then
 # with db gone too. Pinned on copies against the real fclones, so a later version
 # that cannot is noticed.
@@ -1205,44 +1224,30 @@ case "$out" in
     *) fail "scancount: comma'd files count not normalized (got: $out)" ;;
 esac
 
-# ---- _human formats sizes at the unit boundaries, incl. the GiB->TiB
+# ---- sizes are formatted at the unit boundaries, incl. the GiB->TiB
 # fall-through (>= 1024 GiB must stay labelled TiB -- the last unit -- not fall
-# off the table). Guards the loop's terminal case; pure formatting, so the
-# function is checked by direct import rather than through a clone. ----
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
-import apply, sys
-cases = {
-    0: "0.0 B", 1023: "1023.0 B", 1024: "1.0 KiB", 1048576: "1.0 MiB",
-    1073741824: "1.0 GiB", 1099511627776: "1.0 TiB",
-    1024 * 1099511627776: "1024.0 TiB",   # 1 PiB: stays in TiB, not off-table
-}
-bad = [v for n, v in cases.items() if apply._human(n) != v]
-sys.exit(0 if not bad else 4)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "format: _human unit boundaries and the GiB->TiB fall-through"
-else
-    fail "format: _human boundary formatting is wrong"
-fi
+# off the table). Guards the loop's terminal case; read from the summary's
+# found line, which formats fclones' size and nothing else. ----
+bad=""
+for case in "0|0.0 B" "1023|1023.0 B" "1024|1.0 KiB" "1048576|1.0 MiB" "1073741824|1.0 GiB" \
+    "1099511627776|1.0 TiB" "1125899906842624|1024.0 TiB"; do
+    got=$(printf '{"header":{"stats":{"redundant_file_size":%s}},"groups":[]}' "${case%%|*}" \
+        | "$ENGINE" apply 2>/dev/null | head -n1)
+    [ "$got" = "duplicates found by fclones: ${case#*|} logical in ? files" ] || bad="$bad ${case%%|*}:$got"
+done
+assert_eq "format: size unit boundaries and the GiB->TiB fall-through" "$bad" ""
 
-# ---- _human_duration formats the scan time for the summary: bare seconds under
-# a minute, then Mm SSs, then Hh MMm. Pure formatting (deterministic, no clock),
-# checked by direct import like _human above -- the minute/hour rollovers are the
+# ---- the scan time is formatted for the summary: bare seconds under a
+# minute, then Mm SSs, then Hh MMm. The minute/hour rollovers are the
 # boundaries worth pinning. ----
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
-import apply, sys
-cases = {0: "0s", 5: "5s", 59: "59s", 60: "1m00s", 61: "1m01s",
-         599: "9m59s", 3599: "59m59s", 3600: "1h00m", 3661: "1h01m"}
-bad = [s for s, want in cases.items() if apply._human_duration(s) != want]
-sys.exit(0 if not bad else 8)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "format: _human_duration seconds/minutes/hours boundaries"
-else
-    fail "format: _human_duration boundary formatting is wrong"
-fi
+bad=""
+for case in "0|0s" "5|5s" "59|59s" "60|1m00s" "61|1m01s" "599|9m59s" "3599|59m59s" "3600|1h00m" \
+    "3661|1h01m"; do
+    seconds=${case%%|*}
+    got=$(printf '{"groups":[]}' | "$ENGINE" apply --scan-seconds "$seconds" 2>/dev/null | head -n1)
+    [ "$got" = "scan completed in ${case#*|}" ] || bad="$bad ${case%%|*}:$got"
+done
+assert_eq "format: scan time seconds/minutes/hours boundaries" "$bad" ""
 
 # ---- a duplicate already cloned on an earlier run is detected via its
 # physical extent and left untouched -- not re-cloned -- with its space reported
@@ -1256,8 +1261,10 @@ d="$WORK/alreadyshared"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"
 cp "$d/canon" "$d/dup"
-out1=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+ino0=$(ino "$d/dup")
+out1=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 ino1=$(ino "$d/dup")
+assert_eq "already-shared: the first run replaced the duplicate" "$([ "$ino1" != "$ino0" ] && echo replaced)" replaced
 case "$out1" in
     *"already saved"*) fail "already-shared: first run wrongly flagged a fresh copy as already-shared (got: $out1)" ;;
     *"reclaimed: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "already-shared: first run clones a fresh duplicate (no false positive)" ;;
@@ -1265,7 +1272,7 @@ case "$out1" in
 esac
 # Second apply: dup now shares canon's extents. Skip it (inode stable), reclaim
 # nothing, report the space as already saved.
-out2=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+out2=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 assert_eq "already-shared: re-run does not re-clone (inode stable)" "$(ino "$d/dup")" "$ino1"
 case "$out2" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "already-shared: re-run reports space already saved" ;;
@@ -1276,7 +1283,7 @@ case "$out2" in
     *) fail "already-shared: re-run double-counted the reclaim (got: $out2)" ;;
 esac
 # Dry-run on the already-cloned pair: same projection, so it doesn't over-promise.
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$dry" in
     *"already saved by earlier clones: 1.0 MiB allocated (1.0 MiB logical) across 1 files"*) pass "already-shared: dry-run reports space already saved" ;;
     *) fail "already-shared: dry-run missed the already-saved report (got: $dry)" ;;
@@ -1297,7 +1304,7 @@ d="$WORK/sparse"
 mkdir "$d"
 head -c 1048576 /dev/urandom >"$d/canon"                          # dense 1 MiB canonical
 dd if=/dev/zero of="$d/dup" bs=1 count=0 seek=1048576 2>/dev/null # all-hole dup: 1 MiB logical, 0 blocks
-dry=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" 2>/dev/null)
+dry=$(report "$d/canon" "$d/dup" | "$ENGINE" apply 2>/dev/null)
 case "$dry" in
     *"would reclaim: 0.0 B allocated (1.0 MiB logical) across 1 files"*) pass "accounting: sparse duplicate reports allocated bytes before logical bytes" ;;
     *) fail "accounting: sparse duplicate over-reported physical reclaim (got: $dry)" ;;
@@ -1313,75 +1320,60 @@ esac
 # broken range), never a trusted already-shared. ----
 d="$WORK/partialshare"
 mkdir "$d"
-head -c 1048576 /dev/urandom >"$d/single" # one contiguous extent
+head -c 1048576 /dev/urandom >"$d/single" # extents as the allocator gives them
 cp -c "$d/single" "$d/multi"              # full clone, then...
-python3 - "$d/multi" <<'PY'               # ...CoW-break an interior block with its OWN bytes
-import os, sys
-fd = os.open(sys.argv[1], os.O_RDWR)
-off = 512 * 1024
-os.pwrite(fd, os.pread(fd, 4096, off), off)         # identical bytes back -> CoW break, still byte-identical
-os.fsync(fd); os.close(fd)
-PY
+# ...CoW-break an interior block with its OWN bytes: identical bytes back ->
+# CoW break, still byte-identical.
+dd if="$d/multi" of="$d/multi" bs=4096 skip=128 seek=128 count=1 conv=notrunc 2>/dev/null
+sync
 if cmp -s "$d/single" "$d/multi"; then
     pass "partial-share: identical-bytes rewrite keeps the file byte-identical (so fclones still groups it)"
 else
     fail "partial-share: rewrite changed bytes -- test premise invalid"
 fi
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d/single" "$d/multi" <<'PY' || rc=$?
-import apply, os, sys
-single = apply._extent_map_of(sys.argv[1])   # one contiguous extent
-multi = apply._extent_map_of(sys.argv[2])    # partially CoW-broken -> a DIFFERENT map
-# A multi-extent file now maps cleanly (no longer "unknown"), but the diverged
-# extent gives `multi` a different map than `single`, so the engine sees a
-# mismatch and clones it rather than trusting it as already-shared. The identity
-# leads with the device id, so an offset -- meaningful only within its device --
-# cannot be mistaken for sharing across volumes.
-ok = (single is not None and multi is not None and multi != single
-      and single[0] == os.stat(sys.argv[1]).st_dev)
-sys.exit(0 if ok else 5)
-PY
-if [ "$rc" -eq 0 ]; then
+# A multi-extent file maps cleanly (not "unknown"), but the diverged extent
+# gives `multi` a different map than `single`, so the engine sees a mismatch
+# and plans to clone it rather than trusting it as already-shared. How many
+# extents `single` gets depends on what else is writing to the volume, so
+# any count above one stands for a clean multi-extent map.
+maps="$("$INJECT/fileops" extents "$d/multi")|$("$INJECT/fileops" shares "$d/single" "$d/multi")"
+case $maps in
+    "ok "[2-9]"|"* | "ok "[1-9][0-9]*"|"*) maps="ok several|${maps#*|}" ;;
+esac
+plan=$(report "$d/single" "$d/multi" | "$ENGINE" apply 2>/dev/null)
+if [ "$maps|$plan" = "ok several|ok separate|would clone $d/single -> $d/multi  (1.0 MiB allocated (1.0 MiB logical))
+duplicates found by fclones: 1.0 MiB logical in 1 files
+would reclaim: 1.0 MiB allocated (1.0 MiB logical) across 1 files" ]; then
     pass "partial-share: a partially CoW-broken clone has a divergent map (mismatch -> cloned, not trusted)"
 else
-    fail "partial-share: partial clone wrongly matched or device-blind (could over-report/skip)"
+    fail "partial-share: partial clone wrongly matched (got: $maps|$plan)"
 fi
 
 # ---- a genuinely multi-extent clone (fragmented/sparse) IS recognized as
 # already-shared, so a re-run leaves it alone instead of re-cloning it and
-# re-counting its size as reclaimed. Regression guard for the multi-extent blind
-# spot: before the full-extent-map check the engine trusted only a single
-# whole-file extent, so every large (multi-extent) file -- and any sparse file --
-# was re-cloned every run and re-counted. F_PUNCHHOLE forces a deterministic
-# multi-extent layout (data | hole | data); `cp -c` clones it, and clonefile
-# reproduces the whole map, hole included, so the clone's map equals the
-# canonical's and the engine must report it as already-saved, reclaiming nothing.
+# re-counting its size as reclaimed. A check that trusted only a single
+# whole-file extent would re-clone every large (multi-extent) file -- and any
+# sparse file -- on every run and re-count it. F_PUNCHHOLE forces a
+# deterministic multi-extent layout (data | hole | data); `cp -c` clones it,
+# and clonefile reproduces the whole map, hole included, so the clone's map
+# equals the canonical's and the engine must report it as already-saved,
+# reclaiming nothing.
 d="$WORK/multiextent"
 mkdir "$d"
-python3 - "$d/canon" <<'PY'
-import fcntl, os, struct, sys
-F_PUNCHHOLE = 99
-fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
-os.write(fd, b"\xab" * (16 * 1024 * 1024))
-# struct fpunchhole { uint32 fp_flags; uint32 reserved; off_t offset; off_t length };
-# offset and length are block-aligned, leaving data | 8 MiB hole | data.
-fcntl.fcntl(fd, F_PUNCHHOLE, struct.pack("=IIqq", 0, 0, 4 * 1024 * 1024, 8 * 1024 * 1024))
-os.fsync(fd); os.close(fd)
-PY
+head -c 16777216 /dev/zero | tr '\0' '\253' >"$d/canon"
+# Block-aligned, leaving data | 8 MiB hole | data.
+"$INJECT/fs_probe" punch "$d/canon" 4194304 8388608
+sync
 cp -c "$d/canon" "$d/dup" # clonefile: dup shares canon's full map, hole included
 # Premise: canon really is multi-extent and the clone's map matches it -- a
-# single-extent file would have passed the old check too and proven nothing.
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d/canon" "$d/dup" <<'PY' || rc=$?
-import apply, sys
-canon = apply._extent_map_of(sys.argv[1])
-dup = apply._extent_map_of(sys.argv[2])
-ok = canon is not None and len(canon[1]) > 1 and dup == canon
-sys.exit(0 if ok else 7)
-PY
-assert_eq "multi-extent: premise (canon is multi-extent; clone's map matches)" "$rc" "0"
+# single-extent file would pass a single-extent check too and prove nothing.
+maps="$("$INJECT/fileops" extents "$d/canon")|$("$INJECT/fileops" shares "$d/canon" "$d/dup")"
+case $maps in
+    "ok "[2-9]"|ok shares" | "ok "[1-9][0-9]*"|ok shares") pass "multi-extent: premise (canon is multi-extent; clone's map matches)" ;;
+    *) fail "multi-extent: premise (canon is multi-extent; clone's map matches) (got: $maps)" ;;
+esac
 ino_before=$(ino "$d/dup")
-out=$(report "$d/canon" "$d/dup" | python3 "$ENGINE" --apply --work-dir "$WORK/.work" 2>/dev/null)
+out=$(report "$d/canon" "$d/dup" | "$ENGINE" apply --apply --work-dir "$WORK/.work" 2>/dev/null)
 assert_eq "multi-extent: re-run leaves the multi-extent clone untouched (inode stable)" "$(ino "$d/dup")" "$ino_before"
 case "$out" in
     *"already saved by earlier clones: "*" across 1 files"*) pass "multi-extent: a fragmented/sparse clone is recognized as already-shared" ;;
@@ -1422,24 +1414,9 @@ else
 fi
 
 # ---- a dataless (cloud-evicted) file is detected from the SF_DATALESS
-# st_flags bit alone -- never by reading it, which would fault it down from the
-# cloud -- and is not confused with an unrelated flag like UF_COMPRESSED. This is
-# the apply-path backstop's detection logic (full skip behavior needs a real File
-# Provider to exercise, so the flag logic is what we unit-test). ----
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - <<'PY' || rc=$?
-import apply, sys
-SF = 0x40000000          # SF_DATALESS
-UF_COMPRESSED = 0x20     # a different st_flags bit, must NOT read as dataless
-cases = {0: False, SF: True, UF_COMPRESSED: False, SF | UF_COMPRESSED: True}
-bad = [hex(f) for f, want in cases.items() if apply._is_dataless(f) != want]
-sys.exit(0 if not bad else 6)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "dataless: SF_DATALESS detected from st_flags (and not confused with UF_COMPRESSED)"
-else
-    fail "dataless: flag detection is wrong"
-fi
+# st_flags bit alone: test_apply.sh holds this case ("dataless: ..."), with
+# the flag set by a library, since only a signed-in cloud account makes a real
+# one; test_apply_trees.sh clones a file with another flag (hidden) set. ----
 
 # ---- the --git preset lowers --min to 1 -- every non-empty file frees
 # a whole 4 KiB block when deduped, so there is no useful floor for git-/CI-heavy
@@ -1492,8 +1469,8 @@ esac
 
 # ---- a run that overlaps another does nothing and says so ----
 # fclones locks its hash database on open, so the second of two runs sharing it
-# failed outright, and two runs over one scope would share its work directory.
-# The cached fclones now starts holding a lock on the cache directory, and a run
+# would fail outright, and two runs over one scope would share its work
+# directory. The cached fclones starts holding a lock on the cache directory, and a run
 # that finds it held stops, changing nothing. The first run here is a real
 # wrapper run whose stub fclones parks mid-hash until released; the wrapper is
 # then killed, so the lock under test is the one fclones holds. Its temp files
@@ -1586,32 +1563,19 @@ esac
 # release_flock CTL. CTL names files outside the cache, so the holder adds
 # nothing to it.
 hold_flock() {
-    python3 -I -c '
-import fcntl, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDONLY)
-fcntl.flock(fd, fcntl.LOCK_EX)
-open(sys.argv[2] + ".ready", "w").close()
-# The bound is only a backstop for a broken fixture.
-for _ in range(3000):
-    if os.path.exists(sys.argv[2] + ".release"):
-        break
-    time.sleep(0.1)
-' "$1" "$2" &
+    mkfifo "$2.in" "$2.out"
+    "$INJECT/lock" "$1" <"$2.in" >"$2.out" &
     HOLDER=$!
-    # Bounded wait for the lock to be taken; it normally takes well under a second.
-    i=0
-    while [ ! -f "$2.ready" ] && [ "$i" -lt 300 ]; do
-        sleep 0.1
-        i=$((i + 1))
-    done
+    exec 7>"$2.in"
+    read -r _ <"$2.out"
 }
 entries() { # entries DIR  ->  the names in DIR, sorted, on one line
     find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '
 }
 release_flock() {
-    : >"$1.release"
+    exec 7>&-
     wait "$HOLDER" 2>/dev/null || true
-    rm -f "$1.ready" "$1.release"
+    rm -f "$1.in" "$1.out"
 }
 
 # ---- a hash cache past its size is cleared, by name and in order ----
@@ -1660,15 +1624,16 @@ else
 fi
 # A file that cannot be removed stops the clearing there, before every file
 # after it: with the first snapshot stuck, the other snapshots, db and conf are
-# all still there for fclones to open. The reason is the errno's name, so the
-# wrapper does not count it as a folder it could not read.
+# all still there for fclones to open. The note reaches the wrapper in its own
+# file, not in fclones' stderr, so its "Operation not permitted" is not counted
+# as a folder it could not read.
 fill_cache
 chflags uchg "$fc/snap.0000000000000001"
 rc=0
 err=$(HOME="$d/home" PATH="$d/bin:$PATH" "$SCRIPT" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
 chflags nouchg "$fc/snap.0000000000000001"
 case "$rc:$err" in
-    0:*"could not be cleared (snap.0000000000000001: EPERM)"*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
+    0:*"could not be cleared (snap.0000000000000001: Operation not permitted)"*"this run uses it as it is"*) pass "cache size: a file that cannot be removed is reported" ;;
     *) fail "cache size: a file that cannot be removed was not reported (rc=$rc, got: $err)" ;;
 esac
 case "$err" in
@@ -1753,17 +1718,174 @@ for odd in link-snapshot link-db link-conf other-snapshot db-in-capitals conf-in
     assert_eq "cache size: $odd leaves fclones' files in place" "$left" "67"
     assert_eq "cache size: $odd leaves the link's target alone" "$(cat "$d/outside")" "outside"
 done
-# With no note file, or one that cannot be written, what became of the cache
-# still reaches stderr, which the wrapper replays.
-for note in "" "$d/no-such-dir/note"; do
-    fill_cache
+# With a note file that cannot be written, what became of the cache still
+# reaches stderr, which the wrapper replays: the whole note, as one line, and
+# the cache it describes is gone.
+fill_cache
+rc=0
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$d/no-such-dir/note" -- true 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr when its file cannot be written" ;;
+    *) fail "cache size: the note was lost when its file could not be written (rc=$rc, got: $err)" ;;
+esac
+assert_eq "cache size: the note on stderr is the whole note" "$err" \
+    "note: the hash cache ($fc) held 4.1 GiB, past 4 GiB, so it was cleared; this run hashes from scratch."
+assert_eq "cache size: the cache the note on stderr describes is cleared" "$(cache_files)" "0"
+# The descriptors the command inherits: 0, 1 and 2, the locked cache
+# directory, whose lock it then holds, and after a clear that removed db the
+# removed db, whose lock keeps an fclones that opened it just before from
+# writing a snapshot for a database that is gone. A clear that stopped before
+# removing db leaves no descriptor to it, so fclones can lock the db it opens.
+# The engine starts with only 0-2 (test/helpers/stdfds.c), so a descriptor
+# the suite was given is not counted as one the command inherits from it.
+inherited() { # inherited: with-cache-lock's command lists its descriptors
+    HOME="$d/home" "$INJECT/stdfds" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" --note "$d/note" -- \
+        sh -c '/usr/sbin/lsof -a -p $$ -d 0-1023 -F fn; :' </dev/null 2>/dev/null \
+        | awk '/^f/ { fd = substr($0, 2) } /^n/ { printf "%s ", (fd < 3 ? fd : substr($0, 2)) }'
+}
+fill_cache
+assert_eq "cache lock: after a clear the command inherits 0-2, the cache directory and the removed db" \
+    "$(inherited)" "0 1 2 $fc $fc/db "
+fill_cache
+chflags uchg "$fc/snap.0000000000000001"
+held=$(inherited)
+chflags nouchg "$fc/snap.0000000000000001"
+assert_eq "cache lock: after a clear that stopped before db the command inherits 0-2 and the cache directory" \
+    "$held" "0 1 2 $fc "
+# The moments and failures below come from test/inject/files.c, with its
+# state in $d/state (see that file's header).
+cs="$d/state"
+mkdir -p "$cs"
+cache_engine() { # cache_engine ARGS...: the engine with files.c, output in $out, status in $rc
     rc=0
-    err=$(HOME="$d/home" python3 -I "$HERE/../lib/cache_lock.py" --why "$d/why" --note "$note" -- true 2>&1 >/dev/null) || rc=$?
-    case "$rc:$err" in
-        0:*"the hash cache ($fc) held"*"so it was cleared"*) pass "cache size: the note reaches stderr without a note file (${note:-empty})" ;;
-        *) fail "cache size: the note was lost without a note file (${note:-empty}; rc=$rc, got: $err)" ;;
-    esac
+    out=$(HOME="$d/home" DYLD_INSERT_LIBRARIES="$INJECT/files.dylib" INJECT_STATE="$cs" \
+        "$TREE/lib/apfs-dedupe-engine" "$@" 2>&1) || rc=$?
+}
+# An fclones that starts between the clear's lock on db and its listing
+# makes a new db; the clear must see that db is not the one it locked, and
+# remove nothing, or it would pull the database from under that fclones.
+fill_cache
+printf 'readdir\n' >"$cs/hook-on"
+cat >"$cs/hook" <<EOF
+[ "\$1:\$3" = "before:1" ] || exit 0
+printf 'new db\\n' >"$fc/db.new" && mv "$fc/db.new" "$fc/db"
+EOF
+cache_engine clear-cache
+rm "$cs/hook-on" "$cs/hook"
+assert_eq "cache lock: a db replaced before the clear lists the cache leaves it all, as in use" \
+    "$rc|$out|$(cache_files)|$(cat "$fc/db")" \
+    "1|The fclones hash cache at $fc was left in place (a run is using it); run the uninstall again once it has finished to remove it.|67|new db"
+# A cache that cannot be listed cannot be measured; the run says so and goes
+# on with the cache as it is, since only the size check failed.
+printf '5\n' >"$cs/readdir-errno"
+rm -f "$d/note"
+cache_engine with-cache-lock --why "$d/why" --note "$d/note" -- sh -c 'echo ran'
+rm "$cs/readdir-errno"
+assert_eq "cache lock: a listing that fails leaves the cannot-measure note and runs the command" \
+    "$rc|$out|$(cat "$d/note")|$(cache_files)" \
+    "0|ran|note: cannot measure the hash cache ($fc: Input/output error).|67"
+# A lock that fails for any reason but another holder is not contention:
+# with-cache-lock sends the run uncached with the reason, and clear-cache
+# leaves the cache, saying why.
+printf '77\n' >"$cs/flock-errno"
+rm -f "$d/why"
+cache_engine with-cache-lock --why "$d/why" -- sh -c 'echo ran'
+assert_eq "cache lock: a lock that fails, not held elsewhere, runs nothing and gives the reason" \
+    "$rc|$out|$(cat "$d/why")" "73||$fc: No locks available"
+cache_engine clear-cache
+rm "$cs/flock-errno"
+assert_eq "cache lock: clear-cache leaves the cache when its lock fails, not held elsewhere" \
+    "$rc|$out|$(cache_files)" \
+    "1|The fclones hash cache at $fc was left in place (No locks available).|67"
+# with-cache-lock becomes the command it runs, so the caller gets that
+# command's own status, whether it exits or is killed: the wrapper reads any
+# status but the lock's two as fclones'.
+rc=0
+HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- sh -c 'exit 3' || rc=$?
+assert_eq "cache lock: the command's exit status is the caller's" "$rc" "3"
+rc=0
+HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- sh -c 'kill -TERM $$' || rc=$?
+assert_eq "cache lock: the signal that ends the command is the caller's" "$rc" "143"
+# A scanner that cannot be started is a failure the wrapper replays in full
+# and passes on, the same as fclones failing: the engine says so in one line
+# naming itself, with the status a shell gives a command it cannot run.
+printf '#!%s/no-such-interpreter\n' "$d" >"$d/unrunnable"
+chmod +x "$d/unrunnable"
+rc=0
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- "$d/unrunnable" 2>&1) || rc=$?
+assert_eq "cache lock: a command that cannot be run is named on one line" "$rc:$err" \
+    "127:apfs-dedupe-engine: cannot run $d/unrunnable: No such file or directory"
+mkdir -p "$d/unrunnable-scope"
+rc=0
+err=$(HOME="$d/home" APFS_DEDUPE_FCLONES="$d/unrunnable" "$SCRIPT" --scope "$d/unrunnable-scope" 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    "127:"*"apfs-dedupe-engine: cannot run $d/unrunnable: No such file or directory"*"error: fclones exited with status 127")
+        pass "cache lock: the wrapper replays the engine's line and passes the status on"
+        ;;
+    *) fail "cache lock: the wrapper did not replay the engine's line (rc=$rc, got: $err)" ;;
+esac
+rc=0
+# PATH is left as it is: the sanitizer build looks on it for a symbolizer.
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- apfs-dedupe-no-such-command 2>&1) || rc=$?
+assert_eq "cache lock: a command not found on PATH is named on one line" "$rc:$err" \
+    "127:apfs-dedupe-engine: cannot run apfs-dedupe-no-such-command: No such file or directory"
+# An empty command names no program, and is named on one line as well.
+rc=0
+err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- "" 2>&1) || rc=$?
+assert_eq "cache lock: an empty command is named on one line" "$rc:$err" \
+    "127:apfs-dedupe-engine: cannot run : No such file or directory"
+cache_usage="usage: apfs-dedupe-engine with-cache-lock --why FILE [--note FILE] -- COMMAND ARG...
+       apfs-dedupe-engine clear-cache"
+for args in "with-cache-lock" "with-cache-lock --why $d/why" "with-cache-lock --why $d/why --" \
+    "with-cache-lock --why $d/why --note $d/note true" "with-cache-lock --note $d/note --why $d/why -- true" \
+    "clear-cache extra"; do
+    rc=0
+    # shellcheck disable=SC2086  # each case is a list of words
+    err=$(HOME="$d/home" "$TREE/lib/apfs-dedupe-engine" $args 2>&1) || rc=$?
+    assert_eq "cache lock: $args is a usage error" "$rc:$err" "64:$cache_usage"
 done
+# A cache directory that cannot be made is reported with the reason the
+# component that is wrong gives; the reason goes in the --why file and the
+# scan goes on without the cache.
+mkdir -p "$d/mk/readonly" "$d/mk/cache-is-file/Library/Caches" "$d/mk/rel"
+chmod 555 "$d/mk/readonly"
+: >"$d/mk/home-is-file"
+: >"$d/mk/cache-is-file/Library/Caches/fclones"
+for case in "readonly:Permission denied" "home-is-file:Not a directory" "cache-is-file:File exists"; do
+    home="$d/mk/${case%%:*}"
+    rm -f "$d/why"
+    rc=0
+    HOME="$home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
+    assert_eq "cache lock: a cache under ${case%%:*} cannot be made" "$rc:$(cat "$d/why")" \
+        "73:$home/Library/Caches/fclones: ${case#*:}"
+done
+chmod 755 "$d/mk/readonly"
+rc=0
+(cd "$d/mk" && HOME=rel "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true) || rc=$?
+assert_eq "cache lock: a relative HOME is made relative to the working directory" \
+    "$rc:$(test -d "$d/mk/rel/Library/Caches/fclones" && echo made)" "0:made"
+rc=0
+HOME="$d/mk/slashes//" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
+assert_eq "cache lock: a HOME ending in slashes is made" \
+    "$rc:$(test -d "$d/mk/slashes/Library/Caches/fclones" && echo made)" "0:made"
+# A cache path holding a newline or a backslash is written escaped, as a
+# plan line writes a path: the wrapper reads only the first line of the --why
+# file, so a raw newline there would hide the reason, and in a log it would
+# forge a line. Ordinary paths are written as they are.
+nl_home="$d/mk/new
+line"
+: >"$nl_home"
+rc=0
+HOME="$nl_home" "$TREE/lib/apfs-dedupe-engine" with-cache-lock --why "$d/why" -- true || rc=$?
+assert_eq "cache lock: a newline in the cache path is escaped in the reason" "$rc:$(cat "$d/why")" \
+    "73:$d/mk/new\\nline/Library/Caches/fclones: Not a directory"
+bs_home="$d/mk/back\\slash"
+mkdir -p "$bs_home/Library/Caches/fclones"
+: >"$bs_home/Library/Caches/fclones/conf"
+rc=0
+out=$(HOME="$bs_home" "$TREE/lib/apfs-dedupe-engine" clear-cache) || rc=$?
+assert_eq "cache lock: a backslash in the cache path is escaped when the cache is cleared" "$rc:$out" \
+    "0:Removed the fclones hash cache files at $d/mk/back\\\\slash/Library/Caches/fclones."
 # Under the bound, and with only other files large, nothing is said.
 rm -f "$fc"/snap.*
 big="$d/other-big"
@@ -1975,9 +2097,10 @@ else
 fi
 
 # ---- the prefilter: proven clones are not re-hashed, and nothing else changes ----
-# A re-run over a deduped tree used to hash every clone again. The wrapper now
-# lists the scope first (lib/prefilter.py) and offers fclones only one file of
-# each set that shares one data stream; the rest are added back to the report.
+# Without the prefilter a re-run over a deduped tree hashes every clone again.
+# The wrapper lists the scope first (src/prefilter.c) and offers fclones only
+# one file of each set that shares one data stream; the rest are added back to
+# the report.
 # The recording stub below passes everything to the real fclones and keeps what
 # it was given on stdin, which is what proves a file was not hashed.
 REAL_FCLONES=$(command -v fclones)
@@ -2026,7 +2149,7 @@ PATH="$d/bin:$PATH" "$SCRIPT" --scope "$s" --min 1 --apply >/dev/null 2>&1
 if [ "$(ino "$s/plain")" != "$ip" ] && cmp -s "$s/a" "$s/plain"; then pass "prefilter: --apply clones the plain copy"; else fail "prefilter: --apply did not clone the plain copy"; fi
 assert_eq "prefilter: --apply leaves the existing clones alone" "$(ino "$s/a") $(ino "$s/b") $(ino "$s/x/c")" "$ia $ib $ic"
 
-# With nothing to hold back the scan is the plain fclones walk, exactly as before.
+# With nothing to hold back the scan is the plain fclones walk.
 d5="$WORK/prefilter-none"
 mkdir -p "$d5"
 head -c 4096 /dev/urandom >"$d5/a"
@@ -2102,12 +2225,26 @@ if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" >/dev/null
 if APFS_DEDUPE_FCLONES="$d/bin/fclones" "$SCRIPT" --scope "$d4/scope" --no-cache >/dev/null 2>&1 \
     && [ -s "$d/argv" ] && ! grep -qxF -- '--cache' "$d/argv"; then pass "cache: --no-cache runs the pinned scanner without --cache"; else fail "cache: --no-cache did not run the pinned scanner without --cache"; fi
 
-# ---- the apply never destroys a concurrent write ----
-# Python rather than shell: the gaps are microseconds wide, so these cases wrap the
-# engine's own swap and scan to place a real writer in them.
-if ! python3 "$HERE/test_concurrent_writers.py"; then FAILED=1; fi
-if ! python3 "$HERE/test_inspect.py"; then FAILED=1; fi
-if ! python3 "$HERE/test_prefilter.py"; then FAILED=1; fi
+# ---- which files the prefilter withholds from fclones, and why that is safe ----
+if ! sh "$HERE/test_prefilter.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
+
+# ---- the engine's reader takes the report and the shared file as fclones and the prefilter wrote them ----
+if ! sh "$HERE/test_report.sh" "$INJECT/groups"; then FAILED=1; fi
+
+# ---- what the engine's dry-run plans, leaves alone and counts ----
+if ! sh "$HERE/test_apply.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+
+# ---- the engine's apply refuses to start where a swap could not be made safely ----
+if ! sh "$HERE/test_apply_start.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+
+# ---- the file operations a swap is made of ----
+if ! sh "$HERE/test_file_ops.sh" "$INJECT"; then FAILED=1; fi
+
+# ---- what the engine's apply prints and leaves on trees it changes ----
+if ! sh "$HERE/test_apply_trees.sh" "$ENGINE" "$INJECT"; then FAILED=1; fi
+
+# ---- the engine's swaps under faults, writers and unreliable scans ----
+if ! sh "$HERE/test_apply_swap.sh" "$TREE/lib/apfs-dedupe-engine" "$INJECT"; then FAILED=1; fi
 
 # ---- a real run leaves no work files in the tree, and skips its own directory ----
 d="$WORK/workdir"
@@ -2140,53 +2277,32 @@ for n in 1 2; do
     cp "$d/canon$n" "$d/dup$n"
 done
 ino2_before=$(ino "$d/dup2")
-rc=0
-PYTHONPATH="$HERE/../lib" python3 - "$d" "$ENGINE" <<'PY' || rc=$?
-import io, json, os, subprocess, sys
-import apply, writer_scan
-base, engine = sys.argv[1], sys.argv[2]
-work = os.path.join(base, "work")
-
-def group(n):
-    size = os.path.getsize(os.path.join(base, f"canon{n}"))
-    return json.dumps({"header": {"stats": {}}, "groups": [{"file_len": size, "file_hash": "t",
-        "files": [os.path.join(base, f"canon{n}"), os.path.join(base, f"dup{n}")]}]})
-
-seen = {}
-real_scan = writer_scan.scan_writers
-dup1_ino = os.stat(os.path.join(base, "dup1")).st_ino
-
-def second_apply_then_scan(maps):
-    # The settlement scan (maps=False), not the startup self-check, and only once
-    # the first duplicate's original is waiting in the work directory.
-    held = {os.stat(os.path.join(work, n)).st_ino for n in os.listdir(work)}
-    if not seen and not maps and dup1_ino in held:
-        seen["displaced"] = True
-        r = subprocess.run([sys.executable, engine, "--apply", "--work-dir", work],
-                           input=group(2), capture_output=True, text=True, timeout=60)
-        seen["rc"], seen["err"] = r.returncode, r.stderr
-    return real_scan(maps)
-
-writer_scan.scan_writers = second_apply_then_scan
-sys.argv = ["apply.py", "--apply", "--work-dir", work]
-sys.stdin = io.StringIO(group(1))
-sys.stdout = open(os.devnull, "w")
-first = apply.main()
-ok = (first == 0 and seen.get("displaced") and seen.get("rc") == 0
-      and "another apfs-dedupe run is applying in this scope" in seen.get("err", "")
-      and "left by an interrupted run" not in seen.get("err", ""))
-sys.stderr.write(f"seen={seen} first={first}\n")
-sys.exit(0 if ok else 4)
-PY
-if [ "$rc" -eq 0 ]; then
-    pass "work dir: an apply that starts while another holds originals stops, reporting no leftovers"
-else
-    fail "work dir: an apply did not stop for another one holding originals (rc=$rc)"
+# The first apply's first exchange has just put the displaced original in
+# the work directory when its hook starts the second.
+report "$d/canon1" "$d/dup1" >"$d/in1"
+report "$d/canon2" "$d/dup2" >"$d/in2"
+mkdir "$d/state"
+cat >"$d/state/hook" <<EOF
+if [ "\$1 \$2 \$3" = "after renameatx_np 1" ]; then
+    stat -f %i "$d/work"/.apfsdedupe-* >"$d/held"
+    rc=0
+    "$ENGINE" apply --apply --work-dir "$d/work" <"$d/in2" >"$d/second.out" 2>"$d/second.err" || rc=\$?
+    echo "\$rc" >"$d/second.rc"
 fi
+exit 0
+EOF
+echo renameatx_np >"$d/state/hook-on"
+dup1_ino=$(ino "$d/dup1")
+rc=0
+DYLD_INSERT_LIBRARIES="$INJECT/files.dylib" INJECT_STATE="$d/state" "$ENGINE" apply --apply --work-dir "$d/work" \
+    <"$d/in1" >/dev/null 2>&1 || rc=$?
+assert_eq "work dir: an apply that starts while another holds originals stops, reporting no leftovers" \
+    "$rc:$(cat "$d/held" 2>/dev/null):$(cat "$d/second.rc" 2>/dev/null):$(cat "$d/second.err" 2>/dev/null):$(cat "$d/second.out" 2>/dev/null)" \
+    "0:$dup1_ino:0:note: another apfs-dedupe run is applying in this scope (it holds $d/work); this run did nothing.:"
 assert_eq "work dir: the stopped apply swapped nothing" "$(ino "$d/dup2")" "$ino2_before"
 rc=0
-report "$d/canon2" "$d/dup2" | python3 "$ENGINE" --apply --work-dir "$d/work" >/dev/null 2>&1 || rc=$?
-if [ "$rc" -eq 0 ] && [ "$(ino "$d/dup2")" != "$ino2_before" ]; then
+report "$d/canon2" "$d/dup2" | "$ENGINE" apply --apply --work-dir "$d/work" >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$d/dup2" ] && [ "$(ino "$d/dup2")" != "$ino2_before" ]; then
     pass "work dir: once the other run has ended, the apply goes ahead"
 else
     fail "work dir: the apply did not go ahead once the other run had ended (rc=$rc)"
@@ -2205,30 +2321,92 @@ cat >"$d/bin/tmutil" <<'EOF'
 echo com.apple.TimeMachine.2026-12-14-000000.local
 EOF
 chmod +x "$d/bin/fclones" "$d/bin/tmutil"
-# shellcheck disable=SC2016  # expanded by the inner Python
-python3 -I -c 'import fcntl, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
-fcntl.flock(fd, fcntl.LOCK_EX)
-open(sys.argv[2], "w").close()
-time.sleep(300)' "$d/scope/.apfsdedupe-work" "$d/holding" &
-holder=$!
-i=0
-while [ ! -f "$d/holding" ] && [ "$i" -lt 300 ]; do
-    sleep 0.1
-    i=$((i + 1))
-done
+hold_flock "$d/scope/.apfsdedupe-work" "$d/holder"
 rc=0
-err="the lock holder never started"
-if [ -f "$d/holding" ]; then
-    err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
-fi
-kill "$holder" 2>/dev/null || true
-wait "$holder" 2>/dev/null || true
+err=$(PATH="$d/bin:$PATH" "$SCRIPT" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+release_flock "$d/holder"
 case "$rc:$err" in
     *"snapshots may still hold"*) fail "work dir: a stopped apply still gave the snapshot advice (rc=$rc)" ;;
     0:*"another apfs-dedupe run is applying in this scope"*) pass "work dir: a stopped apply ends the wrapper with status 0 and no snapshot advice" ;;
     *) fail "work dir: the wrapper did not end cleanly on a stopped apply (rc=$rc, got: $err)" ;;
 esac
+
+# ---- a reader gone from stdout does not stop the apply's settlement ----
+# A pipe whose reader has closed it (an apply piped into head) fails the
+# write; the run still settles every swap before it says so. Enough
+# duplicates that the plan's lines fill stdout's buffer while swaps wait.
+d="$WORK/stdout-gone"
+mkdir -p "$d/tree"
+printf same >"$d/tree/c"
+files="\"$d/tree/c\""
+i=0
+while [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    printf same >"$d/tree/d$i"
+    files="$files,\"$d/tree/d$i\""
+done
+printf '{"groups":[{"files":[%s]}]}' "$files" >"$d/in"
+mkfifo "$d/gone"
+# The reader closes its end, then says so through the fifo; only then does
+# the engine start, so its first write finds no reader.
+(
+    read -r _ <"$d/gone"
+    rc=0
+    "$ENGINE" apply --apply --verbose --work-dir "$d/work" <"$d/in" 2>"$d/err" || rc=$?
+    echo "$rc" >"$d/rc"
+) | {
+    exec 0<&-
+    echo gone >"$d/gone"
+}
+shared=0
+i=0
+while [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    [ "$("$INJECT/fileops" shares "$d/tree/c" "$d/tree/d$i")" = "ok shares" ] && shared=$((shared + 1))
+done
+# shellcheck disable=SC2012  # every name in the work directory is the run's own, plain ASCII
+assert_eq "output: a reader gone from stdout leaves every swap settled, and the run says it could not write" \
+    "$(cat "$d/rc"):$(tail -n 1 "$d/err"):$(ls -A "$d/work" | wc -l | tr -d ' '):$shared" \
+    "1:error: could not write the summary to standard output:0:600"
+
+# ---- the wrapper passes the apply's status on ----
+# 71 says a run stopped replacing files because a scan could not be relied
+# on; a wrapper that swallowed it would hide the stop from whoever watches
+# the job's exit status, which is the only reason 71 exists. 75 is a run that
+# found another applying in its scope and did nothing, which is no failure.
+# Any other failure is the engine's own status. A stub stands in for the
+# engine's apply, in a copy of the tree, and passes every other subcommand to
+# the real engine.
+d="$WORK/wrapper-status"
+mkdir -p "$d/tree/lib" "$d/bin" "$d/scope"
+cp "$SCRIPT" "$d/tree/"
+cp "$TREE/lib/"*.sh "$d/tree/lib/"
+cat >"$d/tree/lib/apfs-dedupe-engine" <<EOF
+#!/bin/sh
+[ "\$1" = apply ] || exec "$ENGINE" "\$@"
+exit "\$(cat "$d/status")"
+EOF
+cat >"$d/bin/fclones" <<'EOF'
+#!/bin/sh
+printf '{"header":{"stats":{}},"groups":[]}\n'
+EOF
+cat >"$d/bin/tmutil" <<'EOF'
+#!/bin/sh
+echo com.apple.TimeMachine.2026-12-14-000000.local
+EOF
+chmod +x "$d/tree/lib/apfs-dedupe-engine" "$d/bin/fclones" "$d/bin/tmutil"
+# The snapshot advice follows only an apply that finished.
+for case in "0|0|advice" "71|71|" "75|0|" "1|1|" "2|2|" "70|70|"; do
+    echo "${case%%|*}" >"$d/status"
+    rc=0
+    err=$(PATH="$d/bin:$PATH" "$d/tree/apfs-dedupe.sh" --apply --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+    advice=""
+    case "$err" in
+        *"snapshots may still hold"*) advice=advice ;;
+    esac
+    want=${case#*|}
+    assert_eq "wrapper status: an apply that exits ${case%%|*} ends the wrapper with ${want%|*}" "$rc|$advice" "$want"
+done
 
 # Mode bits are not the whole of privacy: an ACL entry, set on the directory or
 # inherited when it was made, can let another user add, rename or remove entries
@@ -2239,7 +2417,7 @@ d="$WORK/acl-workdir"
 mkdir -m 700 "$d"
 chmod +a "everyone allow list,add_file,delete_child" "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d" 2>&1) || rc=$?
 # shellcheck disable=SC2012  # ls -le is how the shell reads a directory's ACL
 acl_after=$(ls -led "$d" | tail -n +2)
 case "$rc:$err" in
@@ -2254,7 +2432,7 @@ d="$WORK/acl-parent"
 mkdir "$d"
 chmod +a "everyone allow list,add_file,delete_child,directory_inherit" "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d/work" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d/work" 2>&1) || rc=$?
 case "$rc:$err" in
     1:*"work directory has ACL entries"*) pass "work dir: one that inherits an ACL entry is refused" ;;
     *) fail "work dir: one that inherits an ACL entry was not refused (rc=$rc, error=$err)" ;;
@@ -2267,7 +2445,7 @@ d="$WORK/acl-unreadable"
 mkdir -m 700 "$d"
 chmod +a "user:$(id -un) deny readsecurity" "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d" 2>&1) || rc=$?
 chmod -N "$d"
 case "$rc:$err" in
     1:*"cannot use work directory $d"*"Permission denied"*) pass "work dir: one whose ACL cannot be read is refused, with the read error" ;;
@@ -2280,7 +2458,7 @@ d="$WORK/shared-workdir"
 mkdir "$d"
 chmod 755 "$d"
 rc=0
-err=$(printf '{"groups":[]}' | python3 "$ENGINE" --apply --work-dir "$d" 2>&1) || rc=$?
+err=$(printf '{"groups":[]}' | "$ENGINE" apply --apply --work-dir "$d" 2>&1) || rc=$?
 case "$rc:$err" in
     1:*"work directory is not private to this user"*)
         pass "work dir: a pre-existing non-private directory is refused"
@@ -2289,9 +2467,9 @@ case "$rc:$err" in
 esac
 
 # ---- an inner scope behind an unlistable directory is still scanned ----
-# The prefilter used to reach a scope nested in another only through the outer
-# walk, which stops at a directory that can be entered but not listed, so the
-# inner scope was never scanned. The clone pair in the outer tree is what makes
+# A prefilter that reached a scope nested in another only through the outer
+# walk would stop at a directory that can be entered but not listed, and never
+# scan the inner scope. The clone pair in the outer tree is what makes
 # the prefilter hand fclones a list instead of the scopes.
 d="$WORK/gated-scope"
 mkdir -p "$d/outer/gate/inner"
@@ -2435,9 +2613,126 @@ case "$rc:$out" in
     *) fail "non-APFS: unexpected response (rc=$rc, got: $out)" ;;
 esac
 expect_unschedulable "uses msdos. An APFS volume is required." \
-    "$HERE/../install-daily.sh" --print --scope "$s"
+    "$TREE/install-daily.sh" --print --scope "$s"
 /usr/bin/hdiutil detach -quiet "$FAT_MOUNT"
 FAT_MOUNT=""
+
+# A scope's name is any account's to choose, and the engine names it in its
+# message: a newline in it must not start a line of its own in the log.
+rc=0
+err=$("$TREE/lib/apfs-dedupe-engine" require-apfs "$d/gone
+error: forged" 2>&1) || rc=$?
+assert_eq "non-APFS: a newline in a scope's name stays escaped in the message" "$rc:$err" \
+    "1:error: cannot determine filesystem for scope $d/gone\\nerror: forged: No such file or directory"
+
+# A scope whose filesystem cannot be read is refused, never taken for APFS.
+# The failure comes from a library dyld loads into the engine, run directly
+# because /bin/sh would drop the variable; WORK is on APFS, so the scope
+# passes unless the library took effect.
+rc=0
+err=$(DYLD_INSERT_LIBRARIES="$INJECT/statfs_eio.dylib" "$TREE/lib/apfs-dedupe-engine" require-apfs "$WORK" 2>&1) || rc=$?
+assert_eq "non-APFS: a scope whose filesystem cannot be read is refused" "$rc:$err" \
+    "1:error: cannot determine filesystem for scope $WORK: Input/output error"
+
+# ---- a copy without src/ whose engine is missing says so, in one line ----
+# It has no source to build, as a Homebrew keg or the system job's copy.
+d="$WORK/unbuilt"
+mkdir -p "$d/lib" "$d/scope"
+cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
+cp "$TREE/lib/"*.sh "$d/lib/"
+unbuilt="1:error: the engine ($d/lib/apfs-dedupe-engine) is missing from this installed copy; install apfs-dedupe again."
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "unbuilt: the wrapper says to install again" "$rc:$err" "$unbuilt"
+rc=0
+err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "unbuilt: the installer says to install again" "$rc:$err" "$unbuilt"
+
+# ---- a checkout builds its engine when it is missing or older than its source ----
+# After a clone, or a pull that changed the source, the engine is not a build
+# of the source beside it, and the run builds it with the checkout's make and
+# goes on. The rest of the suite runs a copy without src/, which has nothing
+# to compare with and is not checked.
+d="$WORK/stale"
+mkdir -p "$d/lib" "$d/scope"
+cp "$TREE/apfs-dedupe.sh" "$TREE/install-daily.sh" "$d/"
+cp "$TREE/lib/"*.sh "$d/lib/"
+cp -R "$HERE/../src" "$HERE/../Makefile" "$d/"
+building="note: building the engine in $d (make)."
+# fresh_engine: whether the engine is there and no build input is newer.
+fresh_engine() {
+    [ -x "$d/lib/apfs-dedupe-engine" ] \
+        && [ -z "$(find "$d/Makefile" "$d/src" -type f -newer "$d/lib/apfs-dedupe-engine")" ]
+}
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a checkout without an engine builds it first and runs" \
+    "$rc:$(printf '%s\n' "$err" | head -n 1):$(fresh_engine && echo fresh)" "0:$building:fresh"
+# Only the build's inputs count: a file Finder or an editor leaves under src/
+# after the build, or a new directory there, would otherwise start a build
+# on every run, the scheduled one included.
+# Dated after the build, whatever the clock's resolution.
+: >"$d/src/.DS_Store"
+: >"$d/src/quote.c~"
+mkdir "$d/src/notes"
+touch -t 203001010000 "$d/src/.DS_Store" "$d/src/quote.c~" "$d/src/notes" "$d/src"
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    "0:"*"$building"*) fail "stale: a file under src/ that is not a build input started a build" ;;
+    "0:"*) pass "stale: a file under src/ that is not a build input builds nothing" ;;
+    *) fail "stale: the run after the build failed (rc=$rc, got: $err)" ;;
+esac
+rm -r "$d/src/.DS_Store" "$d/src/quote.c~" "$d/src/notes"
+# A header is a build input: the engine dated between the rest of the
+# source and the header is older than its source by the header alone. The
+# source is unchanged, so the build that follows gives the same bytes: the
+# engine names no build of its own, as a file name in its signature would.
+cp "$d/lib/apfs-dedupe-engine" "$d/first-build"
+find "$d/Makefile" "$d/src" -type f -exec touch -t 202001010000 {} +
+touch -t 202101010000 "$d/lib/apfs-dedupe-engine"
+touch -t 202201010000 "$d/src/quote.h"
+rc=0
+err=$("$d/install-daily.sh" --print --scope "$d/scope" 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a header changed after the build has the installer build the engine" \
+    "$rc:$err:$(fresh_engine && echo fresh)" "0:$building:fresh"
+if cmp -s "$d/first-build" "$d/lib/apfs-dedupe-engine"; then
+    pass "stale: a build of unchanged source is the same bytes"
+else
+    fail "stale: a build of unchanged source is not the same bytes"
+fi
+# A header written while the engine is compiling, as a pull can, would leave
+# an engine built partly from the old source, so that build is refused, the
+# earlier engine stays, and the next run builds. The stand-in compiler writes
+# the header.
+cat >"$d/cc" <<EOF
+#!/bin/sh
+touch "$d/src/quote.h"
+exec /usr/bin/clang "\$@"
+EOF
+chmod +x "$d/cc"
+# By inode, not bytes: a rebuild of the same source is the same bytes, but a
+# build renamed over the engine is a new file.
+inode=$(stat -f %i "$d/lib/apfs-dedupe-engine")
+make_err=$(make -s -C "$d" CC="$d/cc" all 2>&1 >/dev/null) && make_err="built: $make_err"
+[ "$(stat -f %i "$d/lib/apfs-dedupe-engine")" = "$inode" ] && kept=kept || kept=replaced
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a build whose header changed while it compiled is refused, and the next run builds" \
+    "$(printf '%s\n' "$make_err" | head -n 1):$kept:$(find "$d/lib" -name '.engine-build.*' | wc -l | tr -d ' '):$rc:$(printf '%s\n' "$err" | head -n 1):$(fresh_engine && echo fresh)" \
+    "error: a source file changed while the engine was building; run again.:kept:0:0:$building:fresh"
+# A build that fails says so after make's own error and stops the run.
+printf '#error broken on purpose\n' >>"$d/src/quote.c"
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+case "$rc:$err" in
+    "1:$building"*"broken on purpose"*"error: the engine could not be built (above); fix that, or run make in $d to see it again.")
+        pass "stale: a build that fails stops the run with make's error and one line"
+        ;;
+    *) fail "stale: a build that fails did not stop the run as it should (rc=$rc, got: $err)" ;;
+esac
+assert_eq "stale: a build that fails leaves nothing of its own in lib/" \
+    "$(find "$d/lib" -name '.engine-build.*' | wc -l | tr -d ' ')" "0"
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
@@ -2453,7 +2748,7 @@ echo "Now drawing from 'AC Power'"
 EOF
 chmod +x "$d/bin/fclones" "$d/bin/pmset"
 rc=0
-"$HERE/../install-daily.sh" --print \
+"$TREE/install-daily.sh" --print \
     --scope "$d/dir one" --scope="$d/R&D" >"$d/job.plist" || rc=$?
 assert_eq "install multi-scope: --print accepts both --scope spellings" "$rc" "0"
 if plutil -lint "$d/job.plist" >/dev/null 2>&1; then
@@ -2479,7 +2774,7 @@ else
     fail "install multi-scope: scopes mangled (argv: $(tr '\n' '|' <"$d/argv" 2>/dev/null))"
 fi
 rc=0
-err=$("$HERE/../install-daily.sh" --print --scope "$d/dir one" --scope /dev 2>&1 >/dev/null) || rc=$?
+err=$("$TREE/install-daily.sh" --print --scope "$d/dir one" --scope /dev 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     0:*) fail "install multi-scope: accepted cross-volume scopes" ;;
     *"same volume"*) pass "install multi-scope: cross-volume scopes are refused" ;;
@@ -2502,7 +2797,7 @@ for scope in "$fc" "$fc/sub" "$d/home/Library/Caches/fclones/."; do
         *) fail "scope in cache: the wrapper accepted $scope (rc=$rc, got: $err)" ;;
     esac
     rc=0
-    err=$("$HERE/../install-daily.sh" --print --scope "$scope" 2>&1 >/dev/null) || rc=$?
+    err=$("$TREE/install-daily.sh" --print --scope "$scope" 2>&1 >/dev/null) || rc=$?
     case "$rc:$err" in
         1:*"refusing"*"first scope"*"hash cache"*) pass "scope in cache: the installer refuses $scope" ;;
         *) fail "scope in cache: the installer accepted $scope (rc=$rc, got: $err)" ;;
@@ -2538,7 +2833,7 @@ case "$rc:$err" in
     *) fail "scope in cache: the wrapper accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
 esac
 rc=0
-err=$(HOME="$d/link-home" "$HERE/../install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+err=$(HOME="$d/link-home" "$TREE/install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: the installer refuses the real path of a linked cache" ;;
     *) fail "scope in cache: the installer accepted the real path of a linked cache (rc=$rc, got: $err)" ;;
@@ -2560,7 +2855,7 @@ case "$rc:$err" in
     *) fail "scope in cache: the wrapper accepted a dash-led relative HOME's cache (rc=$rc, got: $err)" ;;
 esac
 rc=0
-err=$(cd "$d" && HOME=-link-home "$HERE/../install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
+err=$(cd "$d" && HOME=-link-home "$TREE/install-daily.sh" --print --scope "$d/store/fclones/sub" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: the installer refuses a dash-led relative HOME's cache" ;;
     *) fail "scope in cache: the installer accepted a dash-led relative HOME's cache (rc=$rc, got: $err)" ;;
@@ -2579,7 +2874,7 @@ fi
 mkdir -p "$d/fc-link-home/Library/Caches" "$d/elsewhere/sub"
 ln -s "$d/elsewhere" "$d/fc-link-home/Library/Caches/fclones"
 rc=0
-err=$(HOME="$d/fc-link-home" "$HERE/../install-daily.sh" --print --scope "$d/elsewhere/sub" 2>&1 >/dev/null) || rc=$?
+err=$(HOME="$d/fc-link-home" "$TREE/install-daily.sh" --print --scope "$d/elsewhere/sub" 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "scope in cache: a cache that is itself a link is refused at its target" ;;
     *) fail "scope in cache: a cache that is itself a link was accepted at its target (rc=$rc, got: $err)" ;;
@@ -2595,7 +2890,7 @@ case "$rc:$err" in
     *) fail "scope in cache: a path the locale cannot decode slipped past (rc=$rc, got: $err)" ;;
 esac
 rc=0
-LC_ALL=ja_JP.eucJP "$HERE/../install-daily.sh" --print --scope "$d/$emoji/plain" >/dev/null 2>&1 || rc=$?
+LC_ALL=ja_JP.eucJP "$TREE/install-daily.sh" --print --scope "$d/$emoji/plain" >/dev/null 2>&1 || rc=$?
 assert_eq "scope in cache: the installer accepts a scope the locale cannot decode outside the cache" "$rc" "0"
 # An uninstall is never refused for the scope its job was installed with, here
 # one inside the cache or one since removed, whichever side of --uninstall it
@@ -2622,9 +2917,9 @@ for order in scope-first uninstall-first; do
     rm -f "$d/launchctl.log"
     rc=0
     if [ "$order" = scope-first ]; then
-        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --scope "$fc/sub" --scope "$d/gone" --uninstall 2>&1) || rc=$?
+        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --scope "$fc/sub" --scope "$d/gone" --uninstall 2>&1) || rc=$?
     else
-        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$d/gone" --scope "$fc/sub" 2>&1) || rc=$?
+        out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --scope "$d/gone" --scope "$fc/sub" 2>&1) || rc=$?
     fi
     if [ "$rc" -eq 0 ] && grep -q '^bootout ' "$d/launchctl.log" 2>/dev/null \
         && [ ! -e "$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist" ]; then
@@ -2646,7 +2941,7 @@ fill_uninstall_cache() {
 uninstall() {
     rc=0
     out=$(UNINSTALL_TEST_STATE="${1:-}" \
-        HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall 2>&1) || rc=$?
+        HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall 2>&1) || rc=$?
 }
 # Keep the plist and its cache while an apply job may still be running.
 agent_plist="$d/uhome/Library/LaunchAgents/com.curlewlabs.apfs-dedupe.daily.plist"
@@ -2677,22 +2972,17 @@ done
 # or touching the job and cache from the preserved home.
 root_case="$d/root-refusal"
 mkdir -p "$root_case/bin" "$root_case/lib"
-cp "$HERE/../apfs-dedupe.sh" "$root_case/"
-cp "$HERE/../lib/"*.sh "$HERE/../lib/"*.py "$root_case/lib/"
+cp "$TREE/apfs-dedupe.sh" "$root_case/"
+cp "$TREE/lib/"*.sh "$root_case/lib/"
 # Substitute only the system UID query in the scratch copy. Do not put a
 # test override in the shipped commands or run the fixture under sudo.
-sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$HERE/../install-daily.sh" >"$root_case/install-daily.sh"
+sed 's|/usr/bin/id -u|printf "%s\\n" 0|' "$TREE/install-daily.sh" >"$root_case/install-daily.sh"
 cat >"$root_case/bin/id" <<EOF
 #!/bin/sh
 printf '%s\n' id >>"$root_case/calls"
 printf '%s\n' 0
 EOF
-cat >"$root_case/bin/python3" <<EOF
-#!/bin/sh
-printf '%s\n' python3 >>"$root_case/calls"
-exit 1
-EOF
-chmod +x "$root_case/bin/id" "$root_case/bin/python3"
+chmod +x "$root_case/bin/id"
 
 expect_root_refusal() {
     action=$1 want=$2
@@ -2700,7 +2990,7 @@ expect_root_refusal() {
     : >"$root_case/calls"
     rm -f "$d/launchctl.log"
     rc=0
-    err=$(HOME="$d/uhome" PATH="$root_case/bin:$d/bin:$PATH" APFS_DEDUPE_PYTHON=python3 \
+    err=$(HOME="$d/uhome" PATH="$root_case/bin:$d/bin:$PATH" \
         /bin/sh "$root_case/install-daily.sh" "$@" 2>&1 >"$root_case/stdout") || rc=$?
     case "$rc:$err" in
         1:*"$want"*) pass "installer root refusal: $action reports the refusal" ;;
@@ -2749,21 +3039,21 @@ assert_eq "uninstall: a cache a run holds keeps its files" "$(entries "$uc")" "b
 # The last action given wins, and only an uninstall skips the scopes: a print
 # after --uninstall still checks and renders them, and the default when none.
 rc=0
-out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$d/other" --print 2>/dev/null) || rc=$?
+out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --scope "$d/other" --print 2>/dev/null) || rc=$?
 real_other=$(cd -- "$d/other" && pwd -P)
 case "$rc:$out" in
     0:*"<string>$real_other</string>"*) pass "install: a print after --uninstall keeps its scope" ;;
     *) fail "install: a print after --uninstall lost its scope (rc=$rc, got: $out)" ;;
 esac
 rc=0
-out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --print 2>/dev/null) || rc=$?
+out=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --print 2>/dev/null) || rc=$?
 real_uhome=$(cd -- "$d/uhome" && pwd -P)
 case "$rc:$out" in
     0:*"<string>--scope</string>"*"<string>$real_uhome</string>"*) pass "install: a print after --uninstall gets the default scope" ;;
     *) fail "install: a print after --uninstall has no default scope (rc=$rc, got: $out)" ;;
 esac
 rc=0
-err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" --uninstall --scope "$fc/sub" --print 2>&1 >/dev/null) || rc=$?
+err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" --uninstall --scope "$fc/sub" --print 2>&1 >/dev/null) || rc=$?
 case "$rc:$err" in
     1:*"refusing"*) pass "install: a print after --uninstall still refuses a scope in the cache" ;;
     *) fail "install: a print after --uninstall accepted a scope in the cache (rc=$rc, got: $err)" ;;
@@ -2776,7 +3066,7 @@ expect_install_refusal() { # Rejected arguments must neither render nor change a
     shift
     rm -f "$d/launchctl.log"
     rc=0
-    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$HERE/../install-daily.sh" "$@" 2>&1 >"$d/refused.plist") || rc=$?
+    err=$(HOME="$d/uhome" PATH="$d/bin:$PATH" "$TREE/install-daily.sh" "$@" 2>&1 >"$d/refused.plist") || rc=$?
     case "$rc:$err" in
         0:*) fail "install: '$*' was accepted" ;;
         *"$want"*)

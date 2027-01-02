@@ -1,4 +1,5 @@
-__pycache__/
-*.pyc
 .apfsdedupe-*
 .DS_Store
+/build/
+/lib/apfs-dedupe-engine
+/lib/.engine-build.*

@@ -16,13 +16,13 @@ fold_path() {
 # in_fclones_cache REAL_PATH: true if REAL_PATH (already resolved, as pwd -P
 # gives it) is at or under a fclones cache. By path, that is any account's
 # Library/Caches/fclones, case ignored, since a case-insensitive volume keeps the
-# case that was typed. By identity, it is the cache of $HOME (relative or not, as
-# lib/cache_lock.py finds it), of the running account and of root, which are
-# the caches a manual, sudo or scheduled run uses: REAL_PATH or a directory above
-# it has the device and inode of one, wherever links or firmlinks put it. A
-# cache this account cannot see (none yet, or under a home it cannot enter) is
-# not compared; a scope, or a directory above it, that cannot be examined counts
-# as inside.
+# case that was typed. By identity, it is the cache of $HOME (relative or not,
+# as the engine's with-cache-lock finds it), of the running account and of root,
+# which are the caches a manual, sudo or scheduled run uses: REAL_PATH or a
+# directory above it has the device and inode of one, wherever links or
+# firmlinks put it. A cache this account cannot see (none yet, or under a home it
+# cannot enter) is not compared; a scope, or a directory above it, that cannot be
+# examined counts as inside.
 in_fclones_cache() {
     _scope=$(fold_path "$1") || return 0
     case "$_scope" in
