@@ -119,12 +119,11 @@ FILE_OPS = src/failure.c src/file_ops.c src/inspect.c src/memory.c src/protect.c
 # root-owned in a user's checkout but the engine; mktemp makes it under a
 # prefix of its own, and it is removed only if it was made.
 #
-# An engine is built from one state of the source or not at all: the run that
-# started a build goes on to use it, and the installer copies it where there
-# is no source to compare it with, so a build whose inputs changed while it
-# compiled, as a pull can change them, is refused. Its inputs are the Makefile
-# and SOURCES and HEADERS, every file of the checkout the compile reads,
-# compared with the find lib/engine.sh compares them with.
+# A build whose inputs changed after it began compiling, as a pull can change
+# them, is refused: the run that started it goes on to use the engine, and the
+# installer copies it where there is no source to compare it with. Its inputs
+# are the Makefile and SOURCES and HEADERS, every file of the checkout the
+# compile reads, compared with the find lib/engine.sh compares them with.
 all:
 	stage=$$(mktemp -d lib/.engine-build.XXXXXX) || exit 1; \
 		touch "$$stage/started" \

@@ -18,13 +18,12 @@
  *   --report-busy      exit 75 rather than 0 when another run holds the work
  *                      directory; the wrapper's, so it knows nothing was done
  *
- * An apply starts, in this order: refusing a macOS before 15, the oldest
- * release the tool is built and tested on; making and checking the work
- * directory; taking its lock, which keeps a second apply out of the same
- * scope for as long as this process lives, without waiting; proving the
- * writer scan works (writer_scan.c); and noting what an earlier run left in
- * the work directory, which is never removed automatically. Each failure is
- * one line and status 1. Then the report is read.
+ * An apply starts, in this order: making and checking the work directory;
+ * taking its lock, which keeps a second apply out of the same scope for as
+ * long as this process lives, without waiting; proving the writer scan works
+ * (writer_scan.c); and noting what an earlier run left in the work directory,
+ * which is never removed automatically. Each failure is one line and
+ * status 1. Then the report is read.
  *
  * Files are inspected in report order, a whole group before any of its
  * duplicates is planned, on the pool's threads ahead of the main thread
