@@ -113,13 +113,22 @@ FILE_OPS = src/failure.c src/file_ops.c src/inspect.c src/memory.c src/protect.c
 # run starting the engine meanwhile could find it absent or part-written: the
 # build is linked in a directory of its own and renamed over the engine, which
 # replaces it whole. It keeps the engine's file name there, since the linker
-# signs the binary under its output's file name.
+# signs the binary under its output's file name. The directory is in lib/, on
+# the engine's volume for the rename, so a build as root leaves nothing
+# root-owned in a user's checkout but the engine; mktemp makes it under a
+# prefix of its own, and it is removed only if it was made.
+#
+# The engine is dated when its build started, not when the link ended:
+# lib/engine.sh builds again when an input is newer than the engine, and a
+# pull during a build could otherwise leave an engine of the old source dated
+# after every file of the new. Anything written during the build is newer.
 all:
-	mkdir lib/apfs-dedupe-engine.$$$$ \
-		&& $(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o lib/apfs-dedupe-engine.$$$$/apfs-dedupe-engine \
-			$(SOURCES) \
-		&& mv -f lib/apfs-dedupe-engine.$$$$/apfs-dedupe-engine lib/apfs-dedupe-engine; \
-		status=$$?; rm -rf lib/apfs-dedupe-engine.$$$$; exit $$status
+	stage=$$(mktemp -d lib/.engine-build.XXXXXX) || exit 1; \
+		touch "$$stage/started" \
+		&& $(CC) $(WARNINGS) $(WERROR) $(RELEASE) -o "$$stage/apfs-dedupe-engine" $(SOURCES) \
+		&& touch -r "$$stage/started" "$$stage/apfs-dedupe-engine" \
+		&& mv -f "$$stage/apfs-dedupe-engine" lib/apfs-dedupe-engine; \
+		status=$$?; rm -rf "$$stage"; exit $$status
 
 # The sanitizer build is never copied into lib/: it is slower, and its runtime
 # takes options from the environment, so it is not a build to install.
@@ -162,6 +171,6 @@ format-check:
 	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS) test/inject/*.[ch] test/helpers/*.c
 
 clean:
-	rm -rf build lib/apfs-dedupe-engine lib/apfs-dedupe-engine.*
+	rm -rf build lib/apfs-dedupe-engine lib/.engine-build.*
 
 .PHONY: all test-build test-tsan analyze format format-check clean

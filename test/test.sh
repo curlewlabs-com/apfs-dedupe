@@ -2701,6 +2701,21 @@ if cmp -s "$d/first-build" "$d/lib/apfs-dedupe-engine"; then
 else
     fail "stale: a build of unchanged source is not the same bytes"
 fi
+# A header written while the engine is compiling, as a pull can, leaves an
+# engine built partly from the old source; it must not be dated after that
+# header, or no run would build it again. The stand-in compiler writes it.
+cat >"$d/cc" <<EOF
+#!/bin/sh
+touch "$d/src/quote.h"
+exec /usr/bin/clang "\$@"
+EOF
+chmod +x "$d/cc"
+make_rc=0
+make -s -C "$d" CC="$d/cc" all >/dev/null 2>&1 || make_rc=$?
+rc=0
+err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
+assert_eq "stale: a header written during a build has the next run build again" \
+    "$make_rc:$rc:$(printf '%s\n' "$err" | head -n 1):$(fresh_engine && echo fresh)" "0:0:$building:fresh"
 # A build that fails says so after make's own error and stops the run.
 printf '#error broken on purpose\n' >>"$d/src/quote.c"
 rc=0
@@ -2712,7 +2727,7 @@ case "$rc:$err" in
     *) fail "stale: a build that fails did not stop the run as it should (rc=$rc, got: $err)" ;;
 esac
 assert_eq "stale: a build that fails leaves nothing of its own in lib/" \
-    "$(find "$d/lib" -name 'apfs-dedupe-engine.*' | wc -l | tr -d ' ')" "0"
+    "$(find "$d/lib" -name '.engine-build.*' | wc -l | tr -d ' ')" "0"
 
 # ---- install-daily.sh repeatable --scope reaches fclones whole & checks vol ---
 d="$WORK/install-multi-scope"
