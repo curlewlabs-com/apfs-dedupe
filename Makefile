@@ -47,8 +47,6 @@ export MACOSX_DEPLOYMENT_TARGET = 15.0
 #   -Wno-switch-default           a switch names every value of its enum, and
 #                                 -Wswitch-enum reports one it leaves out, which
 #                                 a default would hide
-#   -Wno-global-constructors      the test libraries start in a constructor,
-#                                 which is how a library dyld inserts runs first
 #   -Wno-allocator-wrappers       asks, of alloc_array by its name, for Apple's
 #                                 typed-allocation annotation, which needs a
 #                                 typed variant of each allocator
@@ -63,8 +61,11 @@ export MACOSX_DEPLOYMENT_TARGET = 15.0
 # no flexible array member, so each such array is held to its declared size.
 WARNINGS = -std=c17 -Weverything -Wno-padded -Wno-declaration-after-statement \
 	-Wno-pre-c11-compat -Wno-implicit-void-ptr-cast -Wno-c++-keyword -Wno-jump-misses-init \
-	-Wno-nrvo -Wno-switch-default -Wno-global-constructors -Wno-allocator-wrappers \
+	-Wno-nrvo -Wno-switch-default -Wno-allocator-wrappers \
 	-Wno-poison-system-directories -Wno-unknown-warning-option -fstrict-flex-arrays=3
+# For the libraries in test/inject only, which start in a constructor, since
+# that is how a library dyld inserts runs first.
+INJECT_WARNINGS = -Wno-global-constructors
 # Empty for a user's or a packager's build, so that a newer compiler with a new
 # warning cannot stop an install.
 WERROR =
@@ -135,9 +136,11 @@ all:
 test-build:
 	mkdir -p build/sanitize build/test
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -o build/sanitize/apfs-dedupe-engine $(SOURCES)
-	$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/statfs_eio.dylib test/inject/statfs_eio.c
+	$(CC) $(WARNINGS) $(INJECT_WARNINGS) -Werror -dynamiclib -o build/test/statfs_eio.dylib \
+		test/inject/statfs_eio.c
 	for lib in clock files listing procs threads; do \
-		$(CC) $(WARNINGS) -Werror -dynamiclib -o build/test/$$lib.dylib test/inject/$$lib.c || exit 1; \
+		$(CC) $(WARNINGS) $(INJECT_WARNINGS) -Werror -dynamiclib -o build/test/$$lib.dylib \
+			test/inject/$$lib.c || exit 1; \
 	done
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/groups test/helpers/groups.c $(READER)
 	$(CC) $(WARNINGS) -Werror $(SANITIZE) -Isrc -o build/test/writers test/helpers/writers.c \
