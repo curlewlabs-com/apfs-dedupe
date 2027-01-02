@@ -73,10 +73,16 @@ int main(int argc, char **argv) {
          * Listed again until only standard output is left, in case one list
          * does not hold them all. Standard output is open throughout, so an
          * empty list is a failed one, whatever errno says.
+         *
+         * The listings stop at 16, where two are enough when the first holds
+         * every descriptor: something in the process that kept opening one
+         * again would keep the loop going until the CI job's time ran out,
+         * and the bound leaves that descriptor open for the case's lsof to
+         * name instead.
          */
         struct proc_fdinfo fds[64];
         bool closed = true;
-        while (closed) {
+        for (int listings = 0; closed && listings < 16; listings++) {
             errno = 0;
             int size = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds);
             if (size <= 0) {

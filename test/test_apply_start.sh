@@ -364,18 +364,28 @@ mkfifo "$s/bare.out"
 # only those it was started with, since the suite's caller can leave some open
 # (a CI runner hands the suite some) and on the macOS 15 runner one is open in
 # the process that neither the suite gave it nor the writer opened.
-"$BUILT/writer" bare "$s/bare" </dev/null >"$s/bare.out" 2>/dev/null &
+"$BUILT/writer" bare "$s/bare" </dev/null >"$s/bare.out" 2>"$s/bare.err" &
 bare_pid=$!
 # The end of its output is its last descriptor closing.
 cat "$s/bare.out" >/dev/null
-scan "" --maps
-# Each descriptor lsof lists, with its type and name rather than a count, so a
-# failure names the one left open.
-assert_eq "scan: a mapping is found in a process with no descriptors" \
-    "$(lsof -a -p "$bare_pid" -d 0-65535 -F ftn 2>/dev/null | grep -v '^p' | tr '\n' ' '):$(grep -cx "file $(stat -f '%d %i' "$s/bare")" "$OUT")" \
-    ":1"
-kill "$bare_pid"
-wait "$bare_pid" || true
+# Its output also ends if it ended: a failed listing exits 1, and closing a
+# guarded descriptor would have the system kill it. A scan and lsof of a
+# process that is gone would show neither why nor how, so the case names its
+# status and what it wrote instead.
+if kill -0 "$bare_pid" 2>/dev/null; then
+    scan "" --maps
+    # Each descriptor lsof lists, with its type and name rather than a count,
+    # so a failure names the one left open.
+    assert_eq "scan: a mapping is found in a process with no descriptors" \
+        "$(lsof -a -p "$bare_pid" -d 0-65535 -F ftn 2>/dev/null | grep -v '^p' | tr '\n' ' '):$(grep -cx "file $(stat -f '%d %i' "$s/bare")" "$OUT")" \
+        ":1"
+    kill "$bare_pid"
+    wait "$bare_pid" || true
+else
+    bare_rc=0
+    wait "$bare_pid" || bare_rc=$?
+    fail "scan: a mapping is found in a process with no descriptors (the writer ended before the scan, status $bare_rc, stderr '$(cat "$s/bare.err")')"
+fi
 bare_pid=""
 # Without root, the scan cannot read other users' processes, and names each.
 scan ""
