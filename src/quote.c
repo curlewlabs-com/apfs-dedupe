@@ -13,8 +13,10 @@
  *   - every byte of the code points below as \xNN:
  *     - U+2028 and U+2029, the line and paragraph separators, which some
  *       viewers show as the end of a line;
- *     - U+202A to U+202E and U+2066 to U+2069, the bidirectional embeddings,
- *       overrides and isolates, which reorder how the rest of a line is shown.
+ *     - the code points of Unicode's Bidi_Control property, which change the
+ *       order a line is shown in: U+061C, U+200E and U+200F, the invisible
+ *       directional marks, and U+202A to U+202E and U+2066 to U+2069, the
+ *       embeddings, overrides and isolates.
  *
  * So the output is ASCII but for well-formed UTF-8 above U+009F, and the
  * escapes give back the name's bytes.
@@ -27,8 +29,9 @@
 
 /* Whether the well-formed sequence for C is written as \xNN bytes. */
 static bool escaped(uint32_t c) {
-    return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029 ||
-           (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+    return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x061c || c == 0x200e || c == 0x200f ||
+           c == 0x2028 || c == 0x2029 || (c >= 0x202a && c <= 0x202e) ||
+           (c >= 0x2066 && c <= 0x2069);
 }
 
 void print_path(FILE *out, const char *path, size_t len) {

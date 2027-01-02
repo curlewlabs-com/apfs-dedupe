@@ -298,14 +298,16 @@ EOF
 # Past those, a name is written as it is where it is well-formed text above
 # U+009F, and each byte escaped where it is DEL, a C1 control a terminal can
 # take as a command, a bidirectional override that reorders how the line is
-# shown, a line separator a viewer can break the line at, or not UTF-8. The
+# shown or a directional mark that changes the order of what is around it, a
+# line separator a viewer can break the line at, or not UTF-8. The
 # duplicates do not exist, so each is named in a skip line.
 # fclones writes each such byte as \xNN, with the backslash escaped for JSON.
 report "$d/c" "$d/del\\\\x7fx" "$d/c1\\\\xc2\\\\x9bx" "$d/rl\\\\xe2\\\\x80\\\\xaex" "$d/ls\\\\xe2\\\\x80\\\\xa8x" \
-    "$d/bad\\\\xffx" "$d/nb\\\\xc2\\\\xa0x" "$d/zw\\\\xe2\\\\x80\\\\x8bx" "$d/e\\\\xc3\\\\xa9x" >"$IN"
+    "$d/bad\\\\xffx" "$d/nb\\\\xc2\\\\xa0x" "$d/zw\\\\xe2\\\\x80\\\\x8bx" "$d/e\\\\xc3\\\\xa9x" \
+    "$d/alm\\\\xd8\\\\x9cx" "$d/lrm\\\\xe2\\\\x80\\\\x8ex" "$d/rlm\\\\xe2\\\\x80\\\\x8fx" >"$IN"
 engine --verbose
 expect "$ERR" "names: what could forge a line or drive a terminal is escaped by the byte" <<EOF
-checking 9 files in 1 groups...
+checking 12 files in 1 groups...
 skip $d/del\\x7fx: No such file or directory
 skip $d/c1\\xc2\\x9bx: No such file or directory
 skip $d/rl\\xe2\\x80\\xaex: No such file or directory
@@ -314,6 +316,9 @@ skip $d/bad\\xffx: No such file or directory
 skip $d/nb$(printf '\302\240')x: No such file or directory
 skip $d/zw$(printf '\342\200\213')x: No such file or directory
 skip $d/e$(printf '\303\251')x: No such file or directory
+skip $d/alm\\xd8\\x9cx: No such file or directory
+skip $d/lrm\\xe2\\x80\\x8ex: No such file or directory
+skip $d/rlm\\xe2\\x80\\x8fx: No such file or directory
 EOF
 
 # ---- the prefilter's withheld sets ----
