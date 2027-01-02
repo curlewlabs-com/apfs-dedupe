@@ -335,9 +335,10 @@ passing one where the other belongs.
 The tool requires macOS 15+, the oldest release it is built and tested on;
 releases 11 to 14 have every call the apply makes. The `Makefile` builds for
 15 (`MACOSX_DEPLOYMENT_TARGET`), so a call to something newer than 15 is a
-compile-time warning. The engine makes no check of its own: the wrapper
-refuses an older release, in one line, on every run, before it runs the
-engine.
+compile-time warning. The engine makes no check of its own: `apfs-dedupe.sh`
+before a run and `install-daily.sh` before an install refuse an older release
+in one line, and `--uninstall` makes no check, so a copy can be removed on any
+release.
 
 ## Why we re-verify content before clobbering
 

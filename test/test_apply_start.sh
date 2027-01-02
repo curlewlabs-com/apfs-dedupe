@@ -1,15 +1,14 @@
 #!/bin/sh
-# What the compiled engine's apply checks before its first swap: the macOS
-# version, the work directory and its privacy, the lock that keeps a second
-# apply out, the writer probe, and the writer scan with the rule that says
-# when a scan can be relied on.
+# What the compiled engine's apply checks before its first swap: the work
+# directory and its privacy, the lock that keeps a second apply out, the
+# writer probe, what an earlier run left in the work directory, and the
+# writer scan with the rule that says when a scan can be relied on.
 #
 # A swap displaces a user's file, so these cases guard that an apply refuses
-# to start where it could not do that safely: on a release whose clonefile
-# follows symlinks, in a work directory someone else could reach, beside
-# another apply, or with a scan that does not see a writer. The cases that
-# need no injection library require the status, stdout and stderr in full;
-# once the checks pass, the apply is of an empty report.
+# to start where it could not do that safely: in a work directory someone
+# else could reach, beside another apply, or with a scan that does not see a
+# writer. The cases that need no injection library require the status, stdout
+# and stderr in full; once the checks pass, the apply is of an empty report.
 #
 # Run by test/test.sh: sh test/test_apply_start.sh ENGINE BUILT, the engine
 # under test and the directory holding the built libraries and test helpers.

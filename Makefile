@@ -31,8 +31,8 @@ CLANG_FORMAT = /usr/bin/xcrun clang-format
 
 # The oldest macOS the tool is built and tested on. Every compile and link
 # builds for it, so a call to something newer than it is a compile-time
-# warning. The engine makes no check of its own: the wrapper refuses an older
-# release on every run, before it runs the engine.
+# warning. The engine makes no check of its own: apfs-dedupe.sh before a run
+# and install-daily.sh before an install refuse an older release.
 export MACOSX_DEPLOYMENT_TARGET = 15.0
 
 # Every warning clang has, but for these, which are about something the code
