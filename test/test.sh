@@ -2711,8 +2711,11 @@ touch "$d/src/quote.h"
 exec /usr/bin/clang "\$@"
 EOF
 chmod +x "$d/cc"
+# By inode, not bytes: a rebuild of the same source is the same bytes, but a
+# build renamed over the engine is a new file.
+inode=$(stat -f %i "$d/lib/apfs-dedupe-engine")
 make_err=$(make -s -C "$d" CC="$d/cc" all 2>&1 >/dev/null) && make_err="built: $make_err"
-cmp -s "$d/first-build" "$d/lib/apfs-dedupe-engine" && kept=kept || kept=replaced
+[ "$(stat -f %i "$d/lib/apfs-dedupe-engine")" = "$inode" ] && kept=kept || kept=replaced
 rc=0
 err=$("$d/apfs-dedupe.sh" --scope "$d/scope" --no-cache 2>&1 >/dev/null) || rc=$?
 assert_eq "stale: a build whose header changed while it compiled is refused, and the next run builds" \
